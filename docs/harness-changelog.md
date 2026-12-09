@@ -2,6 +2,12 @@
 
 최신이 위. 절차는 `.claude/skills/harness-maintenance`. 의미 변경은 [의미]로 표시.
 
+## 2026-12-09 A~E 반영 독립 검토 (검토 담당)
+- 대상: 커밋 86aa62c. 승인 범위(A~E, ci 주석)와 실제 변경 일치, 범위 초과 없음. frontmatter YAML 파싱 정상, 지원 키만 사용, 스킬 name=디렉터리. pytest/ruff 통과.
+- 사실 확인 (code.claude.com/docs/en/sub-agents, 확인됨): 기본 중첩 깊이 3단. 하위 에이전트 정의의 `tools`에서 `Agent(타입)` 괄호 안 타입 목록은 무시됨(`claude --agent` 주 스레드에서만 유효). 즉 team-lead는 정의된 역할 외의 타입(general-purpose 등)도 고용할 수 있음.
+- 수정 (의미 변경 없음): team-lead의 기준표 사본에 CLAUDE.md 표의 "상태 읽기 방식 비교" 누락을 채우고 원본이 CLAUDE.md임을 표시. team-lead의 승인 주체 표현을 다른 파일과 같게 "헤드(또는 사용자)"로 맞춤. ci.yml 첫 줄 주석의 "초안" 중복 표현 정리. 위 "독립 검토"의 결정 필요 목록에 해소 표시.
+- 제안(미반영, [의미] 후보): team-lead가 고용할 수 있는 타입을 정의된 역할(researcher, implementer, qa-reviewer, harness-manager)로 지시문에서 제한.
+
 ## 2026-12-09 검토 제안 A~E 반영 (실무 담당, sonnet)
 사용자가 채팅에서 "모두 채택"이라고 직접 승인한 의미 변경 5건과 ci 주석 정리. 아래 A~E는 모두 [의미], 승인 주체는 사용자.
 - [의미][사용자 승인] A: 의미 변경은 "제안 -> 헤드(또는 사용자) 승인 -> 반영"으로 통일. harness-manager.md와 harness-maintenance(변경 처리)의 모순 제거, opus/high 검토는 담당자가 직접 하지 않고 헤드에게 고용 요청. CLAUDE.md에도 한 줄 명시.
@@ -27,7 +33,7 @@
   - run-checks: pip 허용 범위가 "ruff만"으로 규칙 5 예외(ruff/pytest)와 어긋나 규칙 5 예외를 참조하도록 맞춤.
   - dd1-save-inspection: "게임 실행 중 원본을 수정하지 않는다"가 규칙 1(항상 수정/삭제 금지)보다 약하게 읽히고, "원본은 열지 않는다"가 1단계(원본 복사)와 어긋나 규칙 1 표현에 맞춤. 디코더(내려받은 외부 도구)는 사용자가 직접 실행하고 에이전트는 허락 없이 실행하지 않는다는 규칙 5 적용을 명시.
   - harness-maintenance 체크리스트 5: 확인된 name/description 제한 추가.
-- 결정 필요(미반영): harness-manager.md("의미 변경은 제안만")와 harness-maintenance("의미 변경은 표시하고 보고", 즉 반영 후 보고)의 모순, opus/high 검토 주체, 직접 수행 예외의 범위(QA 독립성), 팀장 역할 정의, 규칙 5 예외 범위 명확화. 상세는 검토 보고.
+- 결정 필요(미반영): harness-manager.md("의미 변경은 제안만")와 harness-maintenance("의미 변경은 표시하고 보고", 즉 반영 후 보고)의 모순, opus/high 검토 주체, 직접 수행 예외의 범위(QA 독립성), 팀장 역할 정의, 규칙 5 예외 범위 명확화. 상세는 검토 보고. (해소: 위 "검토 제안 A~E 반영" 항목)
 
 ## 2026-12-09 하네스 점검 1차 (harness-manager)
 - 점검: 에이전트 3개의 "하위 인력 고용 시 표를 따른다" 줄이 CLAUDE.md와 중복이라 삭제하고 CLAUDE.md 한 곳으로 모음. researcher의 규칙이 CLAUDE.md 규칙 4, 5와 중복이라 참조로 축약. 스킬 description에 "언제 쓰는지" 보강. CLAUDE.md의 확인 명령 중복 문장 축약.
