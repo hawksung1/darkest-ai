@@ -24,4 +24,5 @@ description: Procedure for regularly inspecting, updating, and optimizing the ha
 - Split harness changes into commits separate from app code changes.
 
 ## Recording
+Also refresh `docs/HANDOFF.md` (the resume file) when a harness change affects roles, decisions, or next steps.
 Add an entry at the top of `docs/harness-changelog.md`: date, what and why, whether it is a meaning change, confirmed facts/unconfirmed facts. Update the unconfirmed list entries when they are resolved.

@@ -1,6 +1,7 @@
 # DD-Advisor (project guide for agents)
 
 An AI that reads, advises on, and can also play Darkest Dungeon 1 (DD1) on its own. Docs and reports are written in English (see "Working language and i18n").
+Resuming work: read `docs/HANDOFF.md` first.
 Design: `docs/design.md`, roadmap: `docs/roadmap.md`, Phase 0 recon results: `docs/phase0-recon.md`.
 
 ## Working language and i18n
@@ -55,5 +56,6 @@ A sub-agent can hire again only if `tools` contains `Agent` or `tools` is omitte
 8. **Separate work that needs experiments**: For checks that need the game, do not guess; write them as procedures in the "user PC experiments" section of `docs/phase0-recon.md`.
 
 ## Commit rules
+- Update `docs/HANDOFF.md` at the end of every work session and after every significant decision/commit; keep it under ~150 lines; it is the first file to read when resuming.
 Commit in meaningful units, and end the message with the Co-Authored-By / Claude-Session lines specified by the session.
 When a harness file changes, update the changelog together, following the `harness-maintenance` skill.

@@ -2,6 +2,10 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-09 Added docs/HANDOFF.md resume file and rule (documentation steward)
+- Added `docs/HANDOFF.md` (goal, roles, decisions, findings, environment, in-flight work, pending decisions, next steps, how to resume) so a session can resume without chat history.
+- CLAUDE.md: pointer line at the top and a rule under "Commit rules" to update HANDOFF.md at the end of every session and after every significant decision/commit, under ~150 lines. harness-maintenance skill: one line in "Recording" to refresh HANDOFF.md when a harness change affects roles/decisions/next steps. No change to rules 1-8, the criteria table, or tool permissions.
+
 ## 2026-12-09 Working language switched to English + i18n policy (harness-team implementer)
 - [meaning][user-approved] The user decided directly in chat: the project's working language is now English (to save tokens), with internationalization (i18n) set up from the start and extra languages added later. Approving party: user.
 - CLAUDE.md: added the section "Working language and i18n" (docs, code comments, commit messages, agent instructions, and inter-agent reports in English; the head's replies to the user stay in Korean; product strings go through message-key lookup with an English default catalog; game names/text identified by the game's internal English IDs, never displayed text). The old sentence "docs and reports are written in Korean" was replaced accordingly.
