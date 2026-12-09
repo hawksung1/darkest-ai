@@ -1,6 +1,6 @@
 ---
 name: dd1-save-inspection
-description: DD1 세이브(profile_N, persist.*.json)를 안전하게 복사해 디코딩하고 갱신 시점을 기록하는 절차. 사용자 PC에서 사용자가 직접 수행하는 실험용.
+description: DD1 세이브(profile_N, persist.*.json)를 복사본으로 디코딩하고 동작별 갱신 시점을 기록하는 절차. 게임이 있는 사용자 PC에서 사용자가 직접 하는 실험(E2~E4)에 사용.
 ---
 안전 원칙: 원본은 열지 않는다. 항상 복사본으로 작업한다. 게임 실행 중 원본을 수정하지 않는다.
 

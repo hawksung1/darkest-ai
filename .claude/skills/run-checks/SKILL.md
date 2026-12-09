@@ -1,6 +1,6 @@
 ---
 name: run-checks
-description: DD-Advisor의 테스트와 린트를 실행하고 결과를 확인하는 절차. 코드를 바꾼 뒤, 커밋 전에 사용.
+description: DD-Advisor의 pytest, ruff check, ruff format --check를 실행해 통과를 확인하는 절차. 코드나 설정을 바꾼 뒤 커밋 전에 사용.
 ---
 저장소 루트에서 순서대로 실행한다.
 
