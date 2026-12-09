@@ -130,25 +130,14 @@ Safety rules that are always active in auto-play (planned):
 
 ## Developer guide
 
-### Current state (what exists today)
-The repository still contains an early Python schema draft (`src/dd_advisor/`, `tests/`). It will be ported to Rust and then removed (see ADR 0001, follow-ups). Until then:
+### Build and checks
+The repository is a Rust cargo workspace (ADR 0001; crates under `crates/`, layout in `CLAUDE.md`). Only placeholders and the core types exist so far. Toolchain: Rust stable via `rust-toolchain.toml` (MSRV 1.97); on Windows use the MSVC toolchain.
 
 ```
-pip install -e ".[dev]"
-python -m pytest tests -q
-ruff check src tests
-ruff format --check src tests
-```
-
-### Planned Rust build (not set up yet)
-Target layout and toolchain are in ADR 0001 section 4.2. Planned commands once the Cargo workspace exists:
-
-```
-# Windows, MSVC Rust toolchain (stable)
-cargo build --release -p dd-advisor     # shipped exe
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo clippy --workspace -- -D warnings
-cargo fmt --check
+cargo build --release -p dd-app          # shipped exe: target/release/dd-advisor.exe
 cargo run --release -p dd-train          # training tool (not shipped)
 ```
 

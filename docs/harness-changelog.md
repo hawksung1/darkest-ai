@@ -2,6 +2,12 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-09 Harness switched from Python to Rust/cargo (language verifier, ADR 0001 follow-up 1)
+- [meaning][user-requested] The user asked the head to verify the language, pick one and proceed; the head instructed this switch together with the ADR 0001 acceptance. Approving party: user (via head). Needs the usual opus/high review at the next harness review.
+- CLAUDE.md: "Structure" now lists the cargo workspace crates and a dependency-check line; "Commands" are `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; rule 5 exception changed from "pip-install pytest/ruff from PyPI" to "cargo fetches the crates declared in the workspace from crates.io; rustup installs the toolchain/components in `rust-toolchain.toml`; new crates follow the dependency check; anything else needs user permission".
+- `run-checks` skill rewritten for the three cargo commands (plus a note that Windows-only code is checked by the Windows CI job). `.github/workflows/ci.yml`: Python matrix replaced by an ubuntu-latest + windows-latest matrix running fmt/clippy/test, plus a Windows release build of `dd-app`. README developer section updated.
+- Not changed: `.claude/skills/dd1-save-inspection` still describes the Java tool route (ADR follow-up 2, separate task).
+
 ## 2026-12-09 Added docs/HANDOFF.md resume file and rule (documentation steward)
 - Added `docs/HANDOFF.md` (goal, roles, decisions, findings, environment, in-flight work, pending decisions, next steps, how to resume) so a session can resume without chat history.
 - CLAUDE.md: pointer line at the top and a rule under "Commit rules" to update HANDOFF.md at the end of every session and after every significant decision/commit, under ~150 lines. harness-maintenance skill: one line in "Recording" to refresh HANDOFF.md when a harness change affects roles/decisions/next steps. No change to rules 1-8, the criteria table, or tool permissions.
