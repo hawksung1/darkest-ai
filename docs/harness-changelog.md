@@ -69,3 +69,8 @@ Five meaning changes that the user directly approved in chat with "adopt all", p
 - [meaning][head-approved] Deleted team-lead's copy of the hiring criteria table and replaced it with the reference "follow the hiring criteria table in CLAUDE.md" (to prevent the tables drifting apart).
 - [meaning][head-approved] Fixed run-checks's allowed pip command to the single `pip install -e ".[dev]"` (deleted "etc.", matching the rule 5 exception scope).
 - To check at the next harness review: these 3 items have not yet received an opus/high review.
+
+## 2026-12-09 Translated remaining Korean docs to English (docs translator)
+- [format] Translated `docs/phase0-recon.md`, `docs/research/game-install-inventory.md`, and `docs/research/r1-r3-followup.md` to English with no change in meaning, numbers, code, or paths. Evidence labels are now [Confirmed]/[Partial]/[Unconfirmed]/[Speculation]/[Seen directly].
+- Added a one-line working-language rule to CLAUDE.md (all repo files, agent prompts, reports and commit messages are English; Korean only in chat replies to the user).
+- Intentionally remaining Hangul (quoted data, not translated): the former Korean marker names in the 2026-12-09 language-switch entry above, and Korean YouTube video titles in the source table of `docs/research/prior-art-and-data-sources.md`.

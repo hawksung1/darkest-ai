@@ -7,6 +7,7 @@ Design: `docs/design.md`, roadmap: `docs/roadmap.md`, Phase 0 recon results: `do
 ## Working language and i18n
 - Working language is English: all docs, code comments, commit messages, agent instructions, and reports between agents are written in English. The head's replies to the user stay in Korean (the user reads Korean).
 - Product: every user-visible string goes through a message-key lookup with an English default catalog, so locale files can be added later. Extra languages are added later; the i18n mechanism is set up from the start.
+- All repo files, agent prompts, reports and commit messages are English; Korean is used only in chat replies to the user.
 - Game names and text are identified by the game's internal English IDs, never by displayed text, so the tool works with any game language.
 
 ## Structure

@@ -1,41 +1,41 @@
-# Phase 0 정찰 결과
+# Phase 0 Recon Results
 
-표기: [확인됨] 1차 출처(문서/README)에서 직접 읽음, [부분] 커뮤니티 글 등 2차 출처 또는 한 사람의 보고, [추측] 근거 부족.
-웹 내용은 요약이며 저작권 글은 인용하지 않았다. 작성일 2026-12-09. 이 클라우드에는 게임이 없어 실제 파일은 보지 못했다.
+Labels: [Confirmed] read directly from a primary source (docs/README), [Partial] secondary source such as a community post, or a single person's report, [Speculation] insufficient evidence.
+Web content is summarized and copyrighted text is not quoted. Written 2026-12-09. The game is not present in this cloud environment, so no actual game files were inspected.
 
-## 1. 데이터 파일 구조 (영웅/몬스터/스킬)
-- [확인됨] 모드는 설치 폴더 구조를 그대로 따른다 (예: `heroes/<class>/<class>.info.darkest`). 전역 규칙은 `shared/rules.json`. 출처: Steam 공식 모딩 가이드 (steamcommunity.com/sharedfiles/filedetails/?id=819597757, 2017년 글, 일부 구식이라고 표시됨).
-- [확인됨] `.info.darkest`에 영웅/몬스터의 스탯, 스킬, 생성 정보가 있고 `.art.darkest`는 애니메이션/효과 연결이다. 몬스터에는 `monster_brain`(AI id), 선제권, 전투 보정 등이 있다.
-- [확인됨] 전투 스킬 필드: launch(사용 가능 랭크), target(대상 랭크, `@` 아군, `~` 전체, `?` 랜덤 접두), atk/crit, dmg(무기 피해 %), move, heal, effect(레벨당 최대 4개), per_battle_limit 등. 합법 행동 필터의 재료가 된다.
-- [부분] 몬스터 AI는 "desire" 규칙(스킬 선택/대상 선택 조건)으로 정의된다. 커뮤니티 데이터마이닝 목록(Steam 가이드 id 1095670238)이 효과/버프/스킬 파라미터를 정리했으나 일부 섹션은 미완성이고 가이드가 스팀에서 제거됐다는 안내가 있다.
-- [미확인] 실제 설치 폴더의 정확한 파일 목록, DLC(Crimson Court, Shieldbreaker, Color of Madness) 데이터 위치, 파서가 처리해야 할 파일 포맷(`.darkest`는 텍스트 키-값으로 추정되나 확인 못 함). → 실험 E1.
+## 1. Data file structure (heroes/monsters/skills)
+- [Confirmed] Mods follow the install folder structure as-is (e.g. `heroes/<class>/<class>.info.darkest`). Global rules are in `shared/rules.json`. Source: official Steam modding guide (steamcommunity.com/sharedfiles/filedetails/?id=819597757, a 2017 post, marked as partly outdated).
+- [Confirmed] `.info.darkest` holds stats, skills, and generation info for heroes/monsters, and `.art.darkest` links animations/effects. Monsters have `monster_brain` (AI id), initiative, battle modifiers, etc.
+- [Confirmed] Combat skill fields: launch (ranks it can be used from), target (target ranks, with prefixes `@` allies, `~` all, `?` random), atk/crit, dmg (weapon damage %), move, heal, effect (up to 4 per level), per_battle_limit, etc. These are the ingredients of the legal-action filter.
+- [Partial] Monster AI is defined by "desire" rules (conditions for skill selection/target selection). A community data-mining list (Steam guide id 1095670238) organized effect/buff/skill parameters, but some sections are incomplete and a notice says the guide was removed from Steam.
+- [Unconfirmed] The exact file list of an actual install folder, the data location of the DLCs (Crimson Court, Shieldbreaker, Color of Madness), and the file formats the parser must handle (`.darkest` is presumed to be text key-value but this was not confirmed). -> Experiment E1.
 
-## 2. 세이브 형식
-- [확인됨] 세이브는 `.json` 확장자지만 바이너리(DSON)이다. 디코더: robojumper/DarkestDungeonSaveEditor (Java 8+, MIT 라이선스, decode/encode/names 명령, 이름 파일로 해시를 문자열로 복원). Rust 구현 `ddsavelib` 0.1.1 (docs.rs): 바이너리<->JSON 변환, `Unhasher`, `name_hash`. 라이선스는 해당 페이지에서 확인 못 함.
-- [확인됨] DSON 명세 (`docs/dson.md`): 리틀엔디언, 64바이트 헤더(매직 `01 B1 00 00`), 객체 메타(meta1)와 필드 메타(meta2) 블록, 데이터 블록. 문자열 이름은 `hash = hash*53 + byte`(32비트)로 해시되어 저장되는 경우가 많다. 필드 크기는 저장되지 않고 오프셋 간격으로 추론하며 타입 추론에 일부 하드코딩 이름이 있다. 일부 변수는 아직 미식별.
-- [확인됨] 해석: 디코딩은 읽기 전용으로 충분하다. 재인코딩은 이름 파일 없이 디코딩한 JSON만 안전하다 (우리 프로젝트는 쓰기를 하지 않으므로 해당 없음).
-- [부분] 위치(Windows/Steam): `Steam\userdata\<ID>\262060\remote\profile_N\` (N=슬롯). 폴더 안에 `persist.game.json`, `persist.roster.json`, `persist.estate.json`, `persist.upgrades.json`, `persist.quest.json`, `persist.campaign_log.json`, `persist.town_event.json` 등. 파일별 역할은 대부분 커뮤니티 추정. `persist.game.json`에 raid 진행 플래그(in-raid, 던전 값)가 있다는 보고가 있고(소프트락 해결 가이드), `persist.raid`가 최근 행동 기록을 담는다는 한 사용자의 주장이 있다 [부분, 한 명의 주장]. 게임이 `backup` 폴더를 만드는 시점에 대한 보고도 있다 (종료 후 재로드 시).
-- [미확인] 전투 중 상태(적 배치, 스트레스, 턴 순서)가 세이브에 어느 시점에 기록되는지. 던전 중 종료/재개 시 복원 지점. → 실험 E2~E4.
+## 2. Save format
+- [Confirmed] Saves have a `.json` extension but are binary (DSON). Decoder: robojumper/DarkestDungeonSaveEditor (Java 8+, MIT license, decode/encode/names commands, restores hashes to strings using a names file). Rust implementation `ddsavelib` 0.1.1 (docs.rs): binary<->JSON conversion, `Unhasher`, `name_hash`. The license could not be confirmed on that page.
+- [Confirmed] DSON spec (`docs/dson.md`): little-endian, 64-byte header (magic `01 B1 00 00`), object meta (meta1) and field meta (meta2) blocks, data block. String names are often stored hashed with `hash = hash*53 + byte` (32-bit). Field sizes are not stored and are inferred from offset gaps, and type inference relies on some hardcoded names. Some variables are still unidentified.
+- [Confirmed] Interpretation: read-only decoding is sufficient. Re-encoding is only safe for JSON decoded without a names file (not applicable, since our project does not write).
+- [Partial] Location (Windows/Steam): `Steam\userdata\<ID>\262060\remote\profile_N\` (N = slot). The folder contains `persist.game.json`, `persist.roster.json`, `persist.estate.json`, `persist.upgrades.json`, `persist.quest.json`, `persist.campaign_log.json`, `persist.town_event.json`, etc. The role of each file is mostly community speculation. There is a report that `persist.game.json` holds raid progress flags (in-raid, dungeon values) (soft-lock fix guide), and one user claims `persist.raid` holds a record of recent actions [Partial, single person's claim]. There are also reports about when the game creates the `backup` folder (on reload after exit).
+- [Unconfirmed] When in-combat state (enemy placement, stress, turn order) is written to the save. The restore point when quitting/resuming mid-dungeon. -> Experiments E2~E4.
 
-## 3. 상태 읽기 방식 후보의 현실성
-| 방식 | 평가 | 근거 |
+## 3. Realism of candidate state-reading approaches
+| Approach | Assessment | Basis |
 |---|---|---|
-| A 세이브 읽기 | 마을/로스터/업그레이드/원정 준비는 현실적 [확인됨: 디코더 존재]. 전투 중 실시간성은 미확인 | DSON 디코더 존재, 갱신 시점 정보 없음 |
-| B 화면 캡처 + 비전 | 게임이 렌더링한 모든 정보를 얻는 유일한 보편 경로. 해상도/UI 스케일/언어에 의존. LLM 비전은 느리고 비용 | [추측] 아직 DD1 사례를 못 찾음 |
-| C 메모리/DLL | 실시간 가능성은 있으나 업데이트와 안정성에 취약, 위험이 큼 | [추측]. DD1 모드는 데이터 모드뿐이라 코드 주입 공식 경로 없음 [부분: 가이드가 데이터/에셋만 다룸] |
-- 참고 [확인됨]: Orak 벤치마크(arXiv 2506.03610)는 DD1을 "첫 원정 완료" 과제로 쓰고 상태를 텍스트로 LLM에 준다. 보고된 점수는 모델별로 0~93 범위. 단 상태 추출 방법은 논문 요약에서 확인하지 못했다. 실제 구현을 확인하려면 Orak 저장소를 읽어야 한다 (미조사, 후속 과제 R1).
-- 잠정 결론: A로 마을/영속 상태 + (전투는 실험 결과에 따라) B 보완. C는 보류.
+| A Save reading | Realistic for town/roster/upgrades/expedition prep [Confirmed: decoder exists]. Real-time use during combat is unconfirmed | DSON decoder exists, no information on update timing |
+| B Screen capture + vision | The only universal path to all information the game renders. Depends on resolution/UI scale/language. LLM vision is slow and costly | [Speculation] no DD1 precedent found yet |
+| C Memory/DLL | Real-time is possible but fragile against updates and stability, high risk | [Speculation]. DD1 mods are data-only, so there is no official code-injection path [Partial: the guide covers only data/assets] |
+- Note [Confirmed]: the Orak benchmark (arXiv 2506.03610) uses DD1 for a "complete the first expedition" task and gives the state to the LLM as text. Reported scores range from 0 to 93 depending on the model. However, the state extraction method could not be confirmed from the paper summary. Verifying the actual implementation requires reading the Orak repository (not yet investigated, follow-up task R1).
+- Tentative conclusion: A for town/persistent state + (depending on experiment results, for combat) B as a supplement. C is on hold.
 
-## 4. 사용자 PC에서 해야 할 실험 (게임 필요)
-공통: 세이브 폴더는 먼저 통째로 복사해 백업하고 복사본으로만 작업한다. 게임/세이브를 수정하지 않는다. 절차 상세는 `.claude/skills/dd1-save-inspection`.
-- **E1 데이터 폴더 목록**: 설치 폴더에서 `dir /s /b *.darkest *.json` 결과를 텍스트로 저장해 공유. 기대: heroes/monsters/campaign/shared 구조와 DLC 위치.
-- **E2 디코딩 가능 여부**: 복사본 `profile_N`의 `persist.*.json`을 DarkestDungeonSaveEditor/ddsavelib로 디코딩, 이름 파일(`names`로 설치 폴더에서 생성) 적용. 기록: 성공 여부, 필드 목록, 모르는 필드.
-- **E3 던전 중 갱신 시점**: 던전 입장 후 (a)입장 직후 (b)방 이동 (c)전투 시작 (d)스킬 1회 사용 (e)전투 종료 (f)퇴각 각각의 전후로 폴더의 파일 수정 시각/크기 기록, 바뀐 파일을 디코딩해 diff. 기대: 전투 중 어떤 필드가 바뀌는지.
-- **E4 종료/재개**: 전투 중 게임을 종료(Alt+F4가 아닌 정상 종료와 강제 종료 각각)했다가 재개했을 때 복원되는 지점 기록.
-- **E5 화면 캡처 가능성**: 창 모드/전체화면에서 스크린샷 1920x1080 몇 장(전투, 던전 지도, 마을)을 공유. 확인: HP바/스트레스/스킬 버튼 위치의 일관성, 해상도별 차이, UI 언어(한국어 클라이언트 여부).
-- **E6 입력 가능성(Phase 2 전)**: 게임이 백그라운드/관리자 권한 여부에서 OS 클릭/키 입력을 받는지 수동으로 확인.
+## 4. Experiments to run on the user's PC (game required)
+Common: first copy the whole save folder as a backup and work only on the copy. Do not modify the game/saves. See `.claude/skills/dd1-save-inspection` for detailed procedure.
+- **E1 Data folder listing**: save the output of `dir /s /b *.darkest *.json` in the install folder as text and share it. Expected: heroes/monsters/campaign/shared structure and DLC locations.
+- **E2 Decodability**: decode the `persist.*.json` files of a copied `profile_N` with DarkestDungeonSaveEditor/ddsavelib, applying a names file (generated from the install folder with `names`). Record: success or not, field list, unknown fields.
+- **E3 In-dungeon update timing**: after entering a dungeon, record the file modification times/sizes in the folder before and after each of (a) right after entry (b) room move (c) combat start (d) one skill use (e) combat end (f) retreat, and diff the decoded changed files. Expected: which fields change during combat.
+- **E4 Quit/resume**: record the restore point when the game is quit during combat (a normal quit rather than Alt+F4, and a forced quit, each) and then resumed.
+- **E5 Screen capture feasibility**: share a few 1920x1080 screenshots (combat, dungeon map, town) in windowed/fullscreen mode. Check: consistency of HP bar/stress/skill button positions, differences per resolution, UI language (whether it is a Korean client).
+- **E6 Input feasibility (before Phase 2)**: manually check whether the game accepts OS click/key input in the background/with admin privileges.
 
-## 5. 후속 조사 과제 (사용자 PC 불필요)
-- R1 Orak 저장소에서 DD1 상태 추출/행동 인터페이스 방식 확인.
-- R2 `.darkest` 포맷 명세와 몬스터 brain 문서(커뮤니티 외부 문서) 확인.
-- R3 ddsavelib 라이선스와 파이썬에서 호출하는 방법(CLI 호출 vs 포팅) 검토.
+## 5. Follow-up research tasks (no user PC needed)
+- R1 Check how DD1 state extraction/action interface works in the Orak repository.
+- R2 Check the `.darkest` format spec and monster brain documentation (external community docs).
+- R3 Review the ddsavelib license and how to call it from Python (CLI call vs porting).
