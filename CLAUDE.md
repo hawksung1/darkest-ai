@@ -23,6 +23,16 @@ ruff format --check src tests
 ```
 변경을 끝내기 전에 위 세 가지(pytest, ruff check, ruff format --check)를 모두 돌린다.
 
+## 하위 에이전트 고용 기준 (model / effort를 반드시 명시, 기본값 금지)
+| 일의 성격 | model | effort |
+|---|---|---|
+| 단순 수집/정리/파일 생성/포맷팅 | haiku 또는 sonnet | low |
+| 일반 조사, 문서 작성, 코드 구현 | sonnet | medium |
+| 설계 판단, 상태 읽기 방식 비교, 최종 리뷰/QA | opus | high |
+| 가장 어려운 아키텍처 판단, 충돌하는 조사 결과 조정 | opus | high 이상 (xhigh는 정말 필요할 때만) |
+
+역할별 기본값은 `.claude/agents/*.md` frontmatter (researcher=sonnet/medium, implementer=sonnet/medium, qa-reviewer=opus/high). 고용 시 "누구에게 왜 그 값을 줬는지" 한 줄씩 기록한다. 하위 에이전트가 다시 고용할 때도 이 표를 따른다. 비용 대비 효과가 낮은 곳에 높은 모델을 쓰지 않는다.
+
 ## 규칙 (반드시 지킨다)
 1. **읽기 전용 원칙**: 게임 파일, 세이브, 설치 폴더를 수정/삭제하지 않는다. 세이브는 복사본으로만 연다. 코드의 StateSource도 읽기 전용이다.
 2. **합법 행동 필터 필수**: 모든 Brain의 출력은 `enforce_legal`을 통과해야 Output으로 간다. 우회하는 경로를 만들지 않는다.
