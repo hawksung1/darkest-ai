@@ -11,4 +11,4 @@ description: DD-Advisor의 pytest, ruff check, ruff format --check를 실행해 
 규칙:
 - 셋 다 통과한 출력을 직접 본 뒤에만 "통과"라고 보고한다.
 - 실패 시 테스트를 지우거나 약화하지 말고 원인을 고친다.
-- ruff/pytest가 없으면 pip 설치는 허용(CLAUDE.md 규칙 5의 예외). 그 외 외부 도구 설치는 사용자에게 묻는다.
+- dev 의존성(pytest, ruff)이 없으면 CLAUDE.md 규칙 5의 예외 범위 안에서만 pip 설치한다(`pip install -e ".[dev]"` 등). 그 외 외부 도구 설치는 사용자에게 묻는다.

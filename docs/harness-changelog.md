@@ -2,6 +2,16 @@
 
 최신이 위. 절차는 `.claude/skills/harness-maintenance`. 의미 변경은 [의미]로 표시.
 
+## 2026-12-09 검토 제안 A~E 반영 (실무 담당, sonnet)
+사용자가 채팅에서 "모두 채택"이라고 직접 승인한 의미 변경 5건과 ci 주석 정리. 아래 A~E는 모두 [의미], 승인 주체는 사용자.
+- [의미][사용자 승인] A: 의미 변경은 "제안 -> 헤드(또는 사용자) 승인 -> 반영"으로 통일. harness-manager.md와 harness-maintenance(변경 처리)의 모순 제거, opus/high 검토는 담당자가 직접 하지 않고 헤드에게 고용 요청. CLAUDE.md에도 한 줄 명시.
+- [의미][사용자 승인] B: "고용 불가 시 직접 수행" 예외를 기준표상 같거나 낮은 등급(sonnet 이하)의 일로 제한. QA와 opus 등급은 헤드에게 돌려보내 고용 요청. 구현자의 자기 QA 금지 명시.
+- [의미][사용자 승인] C: .claude/agents/team-lead.md 추가 (tools에 Agent 포함, sonnet/high; high는 헤드 판단). 지시문에 고용 기준표, 구역 규칙, 재고용 시 model/effort 명시, 팀원 결과 직접 검증, 의미 변경은 제안만. CLAUDE.md 역할 목록, 구조(헤드->팀장->팀원), 재고용 가능 역할 문장 갱신. 다른 역할의 tools는 변경 없음.
+- [의미][사용자 승인] D: CLAUDE.md 규칙 5 예외를 "pyproject의 dev 의존성(pytest, ruff)과 그 빌드/전이 의존성의 PyPI pip 설치"로 명확화. run-checks가 이 예외 범위를 참조하도록 수정.
+- [의미][사용자 승인] E: researcher tools에 Edit 추가, 덧붙일 때 Edit 사용 지침 추가. 그 외 권한 변경 없음.
+- 의미 변경 아님: .github/workflows/ci.yml 첫 줄 주석의 "GitHub 계정 미연결"을 "푸시 권한 확인 전까지 초안"으로 사실에 맞게 수정.
+- 미해결: 팀장이 실제로 팀원을 재고용하는지는 환경(실행 환경의 깊이 제한)에서 첫 사용 때 확인 필요 (미확인).
+
 ## 2026-12-09 하네스 독립 검토 (검토 담당, opus)
 - 사실 확인 (공식 문서 code.claude.com/docs/en/sub-agents, /skills, agentskills.io/specification을 직접 읽음, 확인됨):
   - 에이전트 frontmatter: 필수 `name`, `description`. 선택 `tools`, `disallowedTools`, `model`, `effort`, `permissionMode`, `maxTurns`, `skills`, `mcpServers`, `hooks`, `memory`, `background`, `isolation`, `color` 등. 모르는 키는 조용히 무시됨.
