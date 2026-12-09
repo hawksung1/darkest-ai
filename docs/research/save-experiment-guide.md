@@ -13,42 +13,73 @@ Status of automation (checked 2026-12-09): the assistant cannot see or control t
 - Save folder: `<Steam folder>\userdata\<your Steam ID>\262060\remote\<profile_N>`. If you cannot find it, in Steam right-click Darkest Dungeon, Manage, Browse local files, go up to the Steam folder and open `userdata`.
 
 ## 1. Start the recorder (automated part)
-1. Start the game, choose the empty slot, start a new game, and see which folder appears (`profile_1` or `profile_2`). If you are unsure which slot is which, tell the assistant before going on.
-2. Open PowerShell, change the first line to your real path, paste the whole block, press Enter. Leave this window open and visible (do not close it, do not press keys in it while it runs).
+1. Start the game, choose the empty slot, start a new game, and note which folder appears (`profile_1` or `profile_2`): open File Explorer at `F:\steam\userdata`, open the one numbered folder, then `262060\remote`. If you are unsure which slot is which, tell the assistant before going on.
+2. Open PowerShell (Start menu, type "PowerShell"). Do NOT run it as administrator (a normal window is right).
+3. Copy the whole block below and paste it into the PowerShell window, then press Enter once if it does not start by itself. The Steam ID is found automatically; you only edit the two lines marked CHANGE, and only if they are wrong for you: `$steam` (your Steam library folder, default `F:\steam`) and `$slot` (the NEW slot folder, `profile_1` or `profile_2`; the script refuses `profile_0`). If it prints `STOP: ...`, nothing was recorded: read the message and tell the assistant.
+4. Leave the window open and visible. Do not click inside it (clicking can freeze it; if that happens, press Esc or Enter once) and do not close it while you play.
 
 ```powershell
-$src = "F:\steam\userdata\<ID>\262060\remote\profile_1"   # CHANGE: your ID and the NEW slot folder
-$out = "$HOME\dd-watch"
-New-Item -ItemType Directory -Force "$out\versions" | Out-Null
-$log = "$out\changes.log"
-$prev = @{}
-$end = (Get-Date).AddMinutes(90)
-function Utc { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fff") + "Z" }
-"$(Utc) START watching $src" | Add-Content $log
-while ((Get-Date) -lt $end) {
-  $cur = @{}
-  if (Test-Path $src) {
-    foreach ($f in Get-ChildItem $src -File -Recurse -ErrorAction SilentlyContinue) {
-      $rel = $f.FullName.Substring($src.Length + 1)
-      try { $h = (Get-FileHash $f.FullName -Algorithm SHA256 -ErrorAction Stop).Hash }
-      catch { if ($prev.ContainsKey($rel)) { $cur[$rel] = $prev[$rel] }; continue }
-      $cur[$rel] = $h
-      if ($prev[$rel] -ne $h) {
-        $ts = Utc
-        $kind = if ($prev.ContainsKey($rel)) { "CHANGED" } else { "NEW" }
-        "$ts $kind $rel size=$($f.Length) mtime=$($f.LastWriteTimeUtc.ToString('o')) sha256=$h" | Add-Content $log
-        $copy = "$out\versions\" + ($ts -replace '[:]', '') + "__" + ($rel -replace '\\', '__')
-        try { Copy-Item $f.FullName $copy -ErrorAction Stop } catch { "$ts COPYFAILED $rel" | Add-Content $log }
+& {
+  $steam = "F:\steam"      # CHANGE only if your Steam folder is elsewhere
+  $slot  = "profile_1"     # CHANGE to the NEW slot folder (profile_1 or profile_2). Never profile_0.
+  $maxMinutes = 90; $maxFileBytes = 5MB; $maxTotalBytes = 1GB
+  if ($slot -notmatch '^profile_[1-9][0-9]*$') { Write-Host "STOP: `$slot must be profile_1, profile_2, ... (never profile_0)."; return }
+  $ids = @(Get-ChildItem -LiteralPath "$steam\userdata" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^[0-9]+$' -and $_.Name -ne '0' })
+  if ($ids.Count -ne 1) { Write-Host "STOP: expected exactly one numbered folder in $steam\userdata but found $($ids.Count). Tell the assistant."; return }
+  $src = Join-Path $ids[0].FullName "262060\remote\$slot"
+  if (-not (Test-Path -LiteralPath $src -PathType Container)) { Write-Host "STOP: folder not found (start the new game first): $($src.Replace($ids[0].Name,'<ID>'))"; return }
+  $shown = $src.Replace($ids[0].Name, '<ID>')
+  $out = Join-Path $env:USERPROFILE "dd-watch"
+  New-Item -ItemType Directory -Force -Path (Join-Path $out "versions") | Out-Null
+  $log = Join-Path $out "changes.log"
+  $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $prev = @{}; $total = 0L
+  $end = (Get-Date).AddMinutes($maxMinutes)
+  function Utc { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fff") + "Z" }
+  "$(Utc) START watching $shown" | Add-Content -Path $log
+  Write-Host "Recording to $out for up to $maxMinutes minutes. Press Ctrl+C to stop."
+  try {
+    while ((Get-Date) -lt $end) {
+      $cur = @{}
+      foreach ($f in @(Get-ChildItem -LiteralPath $src -File -Recurse -ErrorAction SilentlyContinue)) {
+        $rel = $f.FullName.Substring($src.Length + 1)
+        $bytes = $null
+        if ($f.Length -gt $maxFileBytes) { $h = "TOOBIG-$($f.Length)" }
+        else {
+          try {
+            $fs = [System.IO.File]::Open($f.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+            try { $ms = New-Object System.IO.MemoryStream; $fs.CopyTo($ms); $bytes = $ms.ToArray() } finally { $fs.Dispose() }
+            $h = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '')
+          } catch { if ($prev.ContainsKey($rel)) { $cur[$rel] = $prev[$rel] }; continue }
+        }
+        $cur[$rel] = $h
+        if ($prev[$rel] -ne $h) {
+          $ts = Utc
+          $kind = if ($prev.ContainsKey($rel)) { "CHANGED" } else { "NEW" }
+          "$ts $kind $rel size=$($f.Length) mtime=$($f.LastWriteTimeUtc.ToString('o')) sha256=$h" | Add-Content -Path $log
+          if ($null -eq $bytes) { "$ts SKIPPED_TOO_BIG $rel" | Add-Content -Path $log }
+          elseif ($total + $bytes.Length -gt $maxTotalBytes) { "$ts SKIPPED_DISK_CAP $rel" | Add-Content -Path $log }
+          else {
+            $copy = Join-Path $out ("versions\" + ($ts -replace ':', '') + "__" + ($rel -replace '\\', '__'))
+            try { [System.IO.File]::WriteAllBytes($copy, $bytes); $total += $bytes.Length } catch { "$ts COPYFAILED $rel" | Add-Content -Path $log }
+          }
+        }
       }
+      foreach ($k in @($prev.Keys)) { if (-not $cur.ContainsKey($k)) { "$(Utc) DELETED $k" | Add-Content -Path $log } }
+      $prev = $cur
+      Start-Sleep -Seconds 1
     }
+  } finally {
+    $sha.Dispose()
+    "$(Utc) END (stopped or finished)" | Add-Content -Path $log
+    Write-Host "Recorder stopped."
   }
-  foreach ($k in @($prev.Keys)) { if (-not $cur.ContainsKey($k)) { "$(Utc) DELETED $k" | Add-Content $log } }
-  $prev = $cur
-  Start-Sleep -Seconds 1
 }
-"$(Utc) END" | Add-Content $log
 ```
-It checks every second, writes one line per change to `%USERPROFILE%\dd-watch\changes.log` (UTC time to the millisecond, file, size, hash) and keeps a copy of every new version of every file in `%USERPROFILE%\dd-watch\versions`. It stops itself after 90 minutes, or press Ctrl+C in that window when you are finished.
+What it does: every second it reads each file in that one slot folder (read-only, in a way that lets the game keep reading and writing; it never locks, edits, renames or deletes anything there), and writes one line per new/changed/deleted file to `%USERPROFILE%\dd-watch\changes.log` (UTC time to the millisecond, file, size, SHA-256). It keeps a copy of every new version in `%USERPROFILE%\dd-watch\versions`, named `<time>__<file>`. It touches nothing else: no network, no installs, no settings, nothing left running after it stops. It stops by itself after 90 minutes, or press Ctrl+C in that window when you are finished.
+
+Disk use: the save files are small (tens to a few hundred KB each), so 90 minutes normally adds well under 100 MB. Hard limits: files over 5 MB are logged but not copied, and copying stops at 1 GB in total. Files that already exist when you start are logged as `NEW`. A version captured while the game was mid-write may be incomplete; the next line for that file will be the finished one.
 
 ## 2. Play (manual part)
 Play normally but slowly: about 10 seconds between actions, so the recorder can tell the steps apart. Keep a plain text file (Notepad) open and write the TIME (your PC clock, hh:mm:ss) next to each action below. Only the order and the rough time matter; you do not need to write what the screen shows (but a quick note like "round 2, hero 3 acting" helps).
@@ -72,10 +103,7 @@ B. Forced quit (only if you accept the risk; use the NEW slot only). Same, but c
 ## 4. When you are done
 1. Press Ctrl+C in the recorder window (or let it finish).
 2. Tell the assistant you are done and paste/attach your notes text file.
-3. Zip `%USERPROFILE%\dd-watch` (right-click, Send to, Compressed folder) if asked to share it. Do not share your Steam ID publicly: file names inside the zip do not contain it, but the first line of `changes.log` holds your path, so replace the ID with `<ID>` first.
+3. Zip `%USERPROFILE%\dd-watch` (right-click, Send to, Compressed folder) if asked to share it. Your Steam ID is already replaced with `<ID>` in `changes.log` and does not appear in file names, so the zip is safe to share.
 
 ## 5. What the team will do with it
 Compare your notes with `changes.log`: which file changes at which step and how many seconds later, what battle information each version holds (round, whose turn, enemy list, HP, stress), and what survives quitting. This decides whether the advisor can read battle state from the save files alone. The files that matter most: `persist.game.json`, `persist.roster.json`, and, only while inside a dungeon, `persist.raid.json` and `persist.map.json`.
-
-## 6. Optional: assistant-side polling (not needed)
-The assistant can also poll the folder in repeated 3-minute commands while it is active, but gaps between commands make it a weaker recorder than the PowerShell block above. Prefer the block.
