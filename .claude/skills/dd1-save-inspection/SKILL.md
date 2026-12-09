@@ -1,13 +1,13 @@
 ---
 name: dd1-save-inspection
-description: DD1 세이브(profile_N, persist.*.json)를 복사본으로 디코딩하고 동작별 갱신 시점을 기록하는 절차. 게임이 있는 사용자 PC에서 사용자가 직접 하는 실험(E2~E4)에 사용.
+description: Procedure for decoding DD1 saves (profile_N, persist.*.json) from copies and recording when each action updates them. Use for the experiments (E2-E4) that the user performs directly on their PC where the game is installed.
 ---
-안전 원칙: 원본 폴더는 복사만 하고 수정/삭제하지 않는다(CLAUDE.md 규칙 1). 디코딩과 분석은 복사본으로만 한다. 디코더는 내려받은 외부 도구이므로 사용자가 자기 PC에서 직접 실행하고, 에이전트는 사용자 허락 없이 실행하지 않는다(규칙 5).
+Safety principle: only copy the original folder; never modify or delete it (CLAUDE.md rule 1). Do decoding and analysis only on copies. The decoder is a downloaded external tool, so the user runs it directly on their own PC, and the agent does not run it without the user's permission (rule 5).
 
-위치(Windows/Steam, 커뮤니티 보고): `...\Steam\userdata\<ID>\262060\remote\profile_N\` (N=슬롯). Steam Cloud 동기화에 주의.
+Location (Windows/Steam, community reports): `...\Steam\userdata\<ID>\262060\remote\profile_N\` (N = slot). Watch out for Steam Cloud sync.
 
-절차:
-1. 게임을 끈 상태에서 `profile_N` 폴더를 통째로 복사해 둔다 (백업).
-2. 디코더(DarkestDungeonSaveEditor Java 도구 또는 ddsavelib)로 복사본을 JSON으로 디코딩한다. 이름 파일(`names` 명령으로 설치/모드 폴더에서 생성)을 쓰면 해시가 문자열로 보인다. 디코딩 결과를 다시 인코딩해 게임에 쓰지 않는다.
-3. 갱신 시점 기록: 한 동작(방 이동, 전투 시작, 스킬 1회, 퇴각) 전후로 폴더의 파일 수정 시각과 크기를 기록하고, 바뀐 파일만 디코딩해 diff한다.
-4. 기록 표: 시각 / 게임 내 동작 / 바뀐 파일 / 바뀐 필드.
+Procedure:
+1. With the game closed, copy the whole `profile_N` folder as a backup.
+2. Decode the copy to JSON with a decoder (the DarkestDungeonSaveEditor Java tool or ddsavelib). Using a names file (generated from the install/mod folders with the `names` command) makes hashes appear as strings. Do not re-encode the decoded result and write it to the game.
+3. Record update timing: before and after one action (room move, combat start, one skill use, retreat), record the file modification times and sizes in the folder, then decode only the changed files and diff them.
+4. Record table: time / in-game action / changed files / changed fields.
