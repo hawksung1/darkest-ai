@@ -1,0 +1,14 @@
+---
+name: run-checks
+description: DD-Advisor의 테스트와 린트를 실행하고 결과를 확인하는 절차. 코드를 바꾼 뒤, 커밋 전에 사용.
+---
+저장소 루트에서 순서대로 실행한다.
+
+1. `python -m pytest tests -q`  (pyproject의 pythonpath=src 덕분에 설치 없이 동작)
+2. `ruff check src tests`
+3. `ruff format --check src tests`  (실패하면 `ruff format src tests` 후 diff 확인)
+
+규칙:
+- 셋 다 통과한 출력을 직접 본 뒤에만 "통과"라고 보고한다.
+- 실패 시 테스트를 지우거나 약화하지 말고 원인을 고친다.
+- ruff가 없으면 `pip install ruff`는 허용(개발 도구). 그 외 외부 도구 설치는 사용자에게 묻는다.

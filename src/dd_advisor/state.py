@@ -2,6 +2,7 @@
 
 The schema is a first draft; Phase 0 findings will reshape it.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

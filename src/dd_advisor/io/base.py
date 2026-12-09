@@ -1,4 +1,5 @@
 """Boundaries to the outside world. Implementations come after Phase 0."""
+
 from __future__ import annotations
 
 from typing import Protocol

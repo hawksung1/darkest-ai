@@ -16,7 +16,5 @@ def enforce_legal(ranked: list[RankedAction], legal: list[Action]) -> list[Ranke
     """
     legal_keys = {(a.kind, tuple(sorted(a.params.items()))) for a in legal}
     return [
-        r
-        for r in ranked
-        if (r.action.kind, tuple(sorted(r.action.params.items()))) in legal_keys
+        r for r in ranked if (r.action.kind, tuple(sorted(r.action.params.items()))) in legal_keys
     ]
