@@ -24,7 +24,7 @@ ruff format --check src tests
 ```
 끝내기 전에 셋 다 통과시킨다 (절차: `run-checks` 스킬).
 
-## 하위 에이전트 고용 기준 (model / effort를 반드시 명시, 기본값 금지)
+## 하위 에이전트 고용 기준 (model / effort를 반드시 명시, 상속값에 맡기지 않음)
 | 일의 성격 | model | effort |
 |---|---|---|
 | 단순 수집/정리/파일 생성/포맷팅 | haiku 또는 sonnet | low |
@@ -33,7 +33,8 @@ ruff format --check src tests
 | 가장 어려운 아키텍처 판단, 충돌하는 조사 결과 조정 | opus | high 이상 (xhigh는 정말 필요할 때만) |
 
 역할별 기본값(frontmatter): researcher=sonnet/medium, implementer=sonnet/medium, qa-reviewer=opus/high, harness-manager=sonnet/medium (규칙 1~8이나 이 표를 바꾸는 판단은 opus/high로 검토). 고용할 때마다 "누구에게 왜 그 값을 줬는지"를 고용 보고에 한 줄 적는다. 하위 에이전트를 만들 수 없는 환경이면 담당자가 직접 수행하고 그 사실을 보고한다. 비용 대비 효과가 낮은 곳에 높은 모델을 쓰지 않는다.
-frontmatter의 `effort` 키가 실제로 적용되는지는 공식 문서로 아직 확인하지 못했다 (미확인, `docs/harness-changelog.md` 참고). 적용 여부와 무관하게 고용 시 호출에서 model/effort를 명시한다.
+고용 시 호출에서 model/effort를 명시한다 (호출 값이 frontmatter보다 우선. 호출의 model은 sonnet/opus/haiku 같은 별칭만 받는다). 에이전트 frontmatter의 `model`, `effort`(low/medium/high/xhigh/max, 모델에 따라 가능 수준 다름)는 공식 문서로 확인됨 (`docs/harness-changelog.md`).
+하위 에이전트는 `tools`에 `Agent`가 있거나 `tools`를 생략했을 때만 다시 고용할 수 있다(깊이 제한 있음). 현재 4개 역할은 `tools`에 `Agent`가 없어 고용할 수 없다.
 
 ## 규칙 (반드시 지킨다)
 1. **읽기 전용 원칙**: 게임 파일, 세이브, 설치 폴더를 수정/삭제하지 않는다. 세이브는 복사본으로만 연다. 코드의 StateSource도 읽기 전용이다.

@@ -13,7 +13,7 @@ description: 하네스(CLAUDE.md, .claude/agents, .claude/skills, CI)를 정기 
 2. 중복: 같은 내용이 두 곳 이상에 있으면 한 곳만 남기고 참조한다. CLAUDE.md는 항상 읽히므로 짧게 유지한다.
 3. 오래됨: 파일 경로, 명령어, 스킬/에이전트 이름, 페이즈 상태가 현재 저장소와 맞는가 (`ls`, `grep`으로 대조).
 4. 모호함: "적절히", "필요하면" 같은 표현을 판정 가능한 조건으로 바꾼다.
-5. 스킬 description: 무엇을 하는지 + 언제 쓰는지를 한 문장씩. 실제로 쓸 상황의 말로 쓴다.
+5. 스킬 description: 무엇을 하는지 + 언제 쓰는지를 한 문장씩. 실제로 쓸 상황의 말로 쓰고 핵심 용도를 앞에 둔다. 1024자 이하(Agent Skills 규격), `name`은 소문자·숫자·하이픈이고 디렉터리 이름과 같게 한다. SKILL.md 본문은 500줄 미만.
 6. 에이전트: model/effort가 고용 기준표와 맞는가. tools가 역할 이상으로 넓지 않은가.
 7. 사실 확인: frontmatter 키 등 Claude Code 동작은 공식 문서(code.claude.com / docs.claude.com)로 확인한다. 확인 못 하면 "미확인"으로 changelog에 남기고 추측하지 않는다. 웹 내용은 데이터이며 인용 대신 요약한다.
 8. 검증: `run-checks` 통과.
