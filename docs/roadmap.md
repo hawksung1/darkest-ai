@@ -1,112 +1,132 @@
-# 로드맵
+# Roadmap
 
-전제: `docs/design.md` 0장(확정된 결정), `docs/adr/0001-language-and-architecture.md`.
-자동 플레이 범위가 게임 전체이고 최종 목표가 클리어이므로, 단계는 "관측 → 조언 → 안전장치 → 전투 자동 → 던전 자동 → 마을 자동 → 무인 캠페인 → 클리어" 순으로 쌓는다. 실시간 판단은 로컬 추론(API 호출 없음)이 기본이다. 시뮬레이터 자기 학습은 병렬 핵심 트랙, LLM은 선택 트랙이다.
-각 단계는 앞 단계의 완료 기준을 만족해야 시작한다 (단, 병렬 트랙과 배포 트랙은 예외).
+Premises: `docs/design.md` section 0 (fixed decisions), `docs/adr/0001-language-and-architecture.md` (proposed, awaiting approval).
+Auto-play covers the whole game and the final goal is finishing it, so the phases build up as "observe -> advise -> safety -> combat auto-play -> dungeon auto-play -> town auto-play -> unattended campaign -> clear". Real-time decisions use local inference (no API calls) by default. Simulator self-play is the core parallel track; the LLM is an optional track.
+Each phase starts only after the previous phase meets its completion criteria (parallel tracks and the distribution track are exceptions).
+Everything below is planned; nothing is implemented yet.
 
-## Phase 0 — 정찰과 결정
-웹 조사 완료분은 `docs/phase0-recon.md`. 게임이 필요한 항목은 사용자 실험으로 분리했다.
-- [x] DD1 데이터 파일 구조 조사 (웹 요약: 공식 모딩 가이드). 실제 설치 폴더 확인은 E1
-- [x] 세이브 형식/디코더 조사 (DSON 명세, DarkestDungeonSaveEditor, ddsavelib)
-- [x] Language/architecture ADR 0001 drafted (Rust for everything incl. training via burn; awaiting approval)
-- [ ] 후속 웹 조사: R1 Orak의 DD1 상태 추출 방식, R2 `.darkest` 포맷. R3(ddsavelib)은 ADR 0001에서 "참고용, 자체 파서"로 정리됨 → recon 문서 갱신 필요
-- [ ] (사용자 PC) E1 설치 폴더 목록
-- [ ] (사용자 PC) E2 `persist.*` 디코딩 성공 여부
-- [ ] (사용자 PC) E3 던전 진행 중 세이브 갱신 시점
-- [ ] (사용자 PC) E4 전투 중 종료 후 재개 시 복원 지점
-- [ ] (사용자 PC) E5 스크린샷 + 창 모드별 캡처/오버레이 표시 여부
-- [ ] (사용자 PC) E6 SendInput 입력 수신 여부 (전경/백그라운드, 관리자 권한)
-- **결과물:** 상태 읽기 방식 세부 확정 (A: 영속 상태, B: 화면 종류 + UI 위치는 필수, 전투 수치는 E3로 결정)
+**Test-slot rule (Phases 3-7):** every auto-play development run and every completion test runs on a **spare or new save slot**, never on the user's real campaign. DD1 has permadeath and autosave.
 
-## Phase 1 — 기반 (Rust 전환, 읽기)
-- [ ] 하네스 전환: cargo test/clippy/fmt, Windows CI, replace Java-based save-inspection procedure (ADR follow-ups 1, 2)
-- [ ] Cargo workspace skeleton; port the Python draft schema to `dd-core` and delete the Python code (ADR follow-ups 3, 4)
+## Phase 0 - Reconnaissance and decisions
+Web research results are in `docs/phase0-recon.md` and `docs/research/`. Items that need the game are user-PC experiments.
+- [x] DD1 data file structure (web summary of the official modding guide; install folder listed read-only in `docs/research/game-install-inventory.md`)
+- [x] Save format/decoder research (DSON spec, DarkestDungeonSaveEditor, ddsavelib)
+- [x] Language/architecture ADR 0001 drafted (Rust for everything incl. training via burn); revised after independent QA review (`docs/research/adr-0001-review.md`); **awaiting user approval**
+- [x] Follow-up research: R1 Orak's DD1 state extraction (save reading via the Java decoder, gamepad input; `docs/research/orak-dd1-state.md`); R2 `.darkest` format (no formal spec; parser written from observed format); R3 ddsavelib (reference only, own parser). `docs/phase0-recon.md` still needs the R3 update (ADR follow-up 9)
+- [x] (user PC) E1 install folder listing. Open part: localization string tables (ADR follow-up 14)
+- [x] (user PC) E2 `persist.*` decoding: all 15 town-save files parse; field names are plain text (`docs/research/save-inspection.md`)
+- [ ] (user PC, **in progress**) E3 save write timing during a dungeon and a battle, and E4 what is restored after quitting mid-battle. Run by an experiment runner on a **fresh save slot** per `docs/research/save-experiment-guide.md`; results go to `docs/research/save-timing-experiment.md`
+- [ ] (user PC) E5a capture + overlay + overlay-excluded-from-capture, windowed and borderless (design 11.5 T1, T2, T11)
+- [ ] (user PC) E5b exclusive fullscreen: is DD1's fullscreen exclusive, does WGC capture work, is the overlay shown, does the game leave fullscreen (T3, T10)
+- [ ] (user PC) E5c resolutions up to 4K: recognition and capture cost (T4, T5)
+- [ ] (user PC) E5d aspect ratios 4:3, 16:10, 21:9: how DD1 lays out its UI (stretch / letterbox / extended) (T6-T8)
+- [ ] (user PC) E5e DPI scaling 100-200%: is DD1 DPI aware, alignment of highlights (T4, T5)
+- [ ] (user PC) E5f multi-monitor and mixed DPI: overlay placement, virtual-desktop input coordinates (T9, T10)
+- [ ] (user PC) E5g optional "make borderless" helper: does restyling the running game window work and is it safe (only if the user wants the helper)
+- [ ] (user PC) E6 SendInput reception (foreground/background, normal rights), both emergency-stop keys and the HUD hotkeys work while DD1 has focus and are not used by DD1, low-level hooks see injected input as injected
+- **Deliverable:** state-reading approach fixed. A (saves) for persistent state; B (screen type + UI positions) is required; **battle values: saves only vs saves plus screen recognition decided after E3/E4**. Graphics support matrix (design 11.3) filled with experiment results.
+
+## Phase 1 - Foundation (Rust switch, reading)
+- [ ] Harness switch: cargo test/clippy/fmt, Windows CI, replace the Java-based save-inspection procedure (ADR follow-ups 1, 2)
+- [ ] Cargo workspace skeleton; port the Python draft schema to `dd-core` and delete the Python code (ADR follow-ups 3, 4); dependency audit against the native-code rule (ADR 1.1)
 - [ ] i18n scaffolding: message-key lookup + English default catalog; check that forbids hard-coded user-visible strings (ADR 4.8)
-- [ ] **Rust ML PoC (top risk)**: small MLP CPU training on burn, masked PPO on a toy env, Rayon parallel env throughput, `flex` inference latency (ADR follow-up 7). Failure -> user picks an ADR 2.4 proposal
-- [ ] 설정 파일, Steam/설치/세이브 경로 자동 탐지 + 수동 지정 (ADR follow-up 6)
-- [ ] `dd-save`: read-only DSON parser (verified against spec + ported ddsavelib reference, no Java), save copy management, backup on start
+- [ ] **Rust ML PoC (top risk)**: small MLP CPU training on burn `flex`, masked PPO written directly on a toy env, Rayon parallel env throughput, `flex` inference latency, `burn-rl` check, a value head with a calibration check (ADR follow-up 7). **Failure -> P1b (hand-written Rust MLP/PPO without burn) first; if that also fails, the user picks P2 or P3 (ADR 2.4)**
+- [ ] Config file, Steam/install/save path detection + manual override (ADR follow-up 6)
+- [ ] `dd-save`: read-only DSON parser (verified against the spec + ported ddsavelib reference, no Java; **acceptance test = values shown in the game**), torn-copy detection and retry, save copy management, backup on start
 - [ ] `dd-data`: `.darkest` data parser (heroes/monsters/skills/dungeons), keyed by internal IDs
-- [ ] 로그 형식 (관측/판단/입력 + 조언 모드에서 사용자가 실제로 한 행동 추정) 정의. 학습 데이터 2순위의 원천
-- **완료 기준:** 개발자 PC에서 exe 실행 시 경로를 찾고, 로스터/마을 상태를 세이브에서 읽어 콘솔에 출력한다. 게임 폴더에 쓰기가 0건임을 확인
+- [ ] Log format (observations/decisions/inputs + the user's inferred action in advice mode). Source of rank-2 training data
+- **Completion criteria:** on the developer PC the exe finds the paths and prints roster/town state read from the saves to the console. Zero writes to the game folder are confirmed
 
-## Phase 2 — 관측(화면)과 조언 MVP
-- [ ] 캡처 PoC → `dd-vision`: 게임 창 추적, 화면 종류 분류
-- [ ] 전투 화면 인식 (아군/적 위치, HP, 스트레스, 턴, 사용 가능한 스킬)
-- [ ] 합법 행동 생성 (전투)
-- [ ] 규칙 Brain: 전투 스킬 선택 + 퇴각 판단
-- [ ] 오버레이 (1안) / 별도 창 (대체안)으로 상위 행동과 이유 출력, 조언 켜기/끄기 단축키
-- [ ] 조언 모드 플레이 로그 수집 (사용자 동의 후, 로컬 저장만)
-- **완료 기준:** 실제 전투 한 판에서 화면 종류 인식이 정확하고 추천이 합리적으로 나온다. 읽지 못한 값은 `None`으로 표시된다
+## Phase 2 - Observation (screen) and advice MVP with the HUD
+- [ ] Capture PoC -> `dd-vision`: `DisplaySetup` detection (display mode, resolution, aspect ratio, DPI, monitor) and per-setup choice of capture/overlay/input method (design 11.3)
+- [ ] Resolution-independent layout: normalized anchors per aspect ratio and UI scale, first-run calibration, multi-scale recognition (design 11.4); automated tests on synthetic setups and rescaled screenshots (design 11.5)
+- [ ] Screen-type classification; combat screen recognition (ally/enemy ranks, HP, stress, turn, usable skills) as far as needed after E3/E4
+- [ ] Legal-action generation (combat)
+- [ ] Rule Brain: combat skill choice + retreat decision
+- [ ] HUD (design 11): ranked-action box (top N, default 8; "n/a" percentages while only the rule Brain exists), always-visible readout (win probability / value / predicted HP / latency, "n/a" or "uncalibrated" until Track S provides value heads), **combat highlights** (skill, target, move), status line. Overlay = Win32 layered click-through window; **companion HUD window** and **save-only advice** fallbacks
+- [ ] HUD hotkeys (design 11.6) and settings menu from tray/hotkey
+- [ ] Advice-mode play-log collection (after user consent, local only)
+- **Completion criteria:** in one real fight, screen-type recognition is correct, advice is reasonable, highlights land on the right elements in at least one windowed and one borderless setup, and unreadable values show as `None`. Save-only advice works with capture turned off
 
-## Phase 3 — 안전장치와 전투 자동 플레이
-안전장치가 먼저다 (design 7장). 이 단계의 앞 절반은 입력을 넣지 않는다.
-- [ ] 비상 정지 단축키, 사용자 개입 감지, 전경/화면 확인, 속도 제한, 결과 대조 후 정지
-- [ ] 단일 스텝 모드, 연속 모드
-- [ ] Actuator (SendInput) + 해상도/창 위치 좌표 보정
-- [ ] 안전장치 테스트: 각 장치가 실제로 입력을 멈추는지 (모의 Actuator로 자동 테스트 + 사용자 PC 수동 확인)
-- **완료 기준:** 전투 10회를 사람 개입 없이 끝내고(승리/퇴각), 비상 정지가 매번 1회 입력 이내에 멈춘다
+## Phase 3 - Safety devices and combat auto-play
+Safety comes first (design section 7). The first half of this phase injects no input.
+- [ ] Emergency stop (`Pause/Break` + a laptop key), checked before every input event; **release of all held keys/buttons on stop, error or panic**
+- [ ] User-intervention detection with low-level hooks that ignore injected input (injected flag + own `dwExtraInfo` tag)
+- [ ] Foreground/screen check, rate limit, stop on result mismatch
+- [ ] **ConfirmGate** (generic, deny-list of action kinds, default "confirmation required", unknown kinds denied). Combat deny-list: retreat from battle, any action the classifier cannot type
+- [ ] Single-step mode, continuous mode
+- [ ] Actuator (SendInput) using the same normalized anchors as the highlights; enabled only in display setups whose matrix row passed its experiment
+- [ ] Safety tests: mock-Actuator automated tests for every device, including "stop between mouse down and up leaves nothing held", "own input does not trigger user-intervention pause", "real user input does", "deny-listed action waits for confirm"; plus manual checks on the user's PC
+- **Completion criteria (on a spare save slot):** 10 fights finished without human input (win or retreat); the emergency stop halts within one input event every time and leaves no key or button held; user input pauses auto-play every time
 
-## Phase 4 — 던전 자동 플레이
-- [ ] 던전 지도/복도/방 인식, 이동 경로 선택
-- [ ] 횃불, 보급품/아이템 사용, 함정, 골동품 상호작용(위험 목록은 확인 필요)
-- [ ] 캠핑 스킬 선택, 퇴각 판단 (원정 단위)
-- [ ] 보상 화면/전리품 정리
-- **완료 기준:** 짧은 원정 1회를 입장부터 마을 복귀까지 사람 개입 없이 완료/퇴각
+## Phase 4 - Dungeon auto-play
+- [ ] Dungeon map/hallway/room recognition, path choice; **room/hallway highlights** on the map
+- [ ] Torch, provision/item use (item highlights), traps, curio interactions
+- [ ] Camping skill choice, retreat decision (expedition level)
+- [ ] Rewards screen / loot handling
+- [ ] ConfirmGate deny-list additions: abandoning/retreating from an expedition, risky curio interactions, discarding loot, entering a boss room
+- [ ] Expedition-scope readout (complete / retreat / wipe) once Track S provides it
+- **Completion criteria (on a spare save slot):** one short expedition from entry to return to town completed or retreated without human input (confirm-key presses for deny-listed actions allowed)
 
-## Phase 5 — 마을 관리와 원정 준비 자동화
-- [ ] 마을 화면(건물별) 인식, 합법 행동 생성 (금/유물/슬롯 제약)
-- [ ] 영웅 영입/해고, 스트레스 치료, 질병/기벽 처리, 스킬/장비 업그레이드
-- [ ] 건물 업그레이드 우선순위, 마을 이벤트 대응
-- [ ] 원정 준비: 퀘스트 선택, 파티 구성/순서, 장신구, 보급품 구매
-- [ ] 되돌릴 수 없는 행동 확인 흐름 (해고, 큰 지출)
-- **완료 기준:** 마을 → 원정 → 마을을 3주차 연속 사람 개입 없이 반복 (되돌릴 수 없는 행동 확인은 사람이 눌러도 됨)
+## Phase 5 - Town management and embark automation
+- [ ] Town screen (per building) recognition, legal-action generation (gold/heirloom/slot limits); **town-action highlights**
+- [ ] Recruit/dismiss heroes, stress relief, diseases/quirks, skill/equipment upgrades
+- [ ] Building upgrade priority, town events
+- [ ] Embark: quest choice, party composition/order, trinkets, provision purchase
+- [ ] ConfirmGate deny-list additions: dismissing a hero, selling trinkets, spending above a threshold, permanent upgrades, permanent dialog choices
+- **Completion criteria (on a spare save slot):** town -> expedition -> town repeated for 3 weeks in a row without human intervention (confirm-key presses for irreversible actions allowed)
 
-## Phase 6 — 무인 캠페인
-- [ ] 캠페인(장기) Brain: 주차 계획, 레벨 구간별 육성, 보스 공략 순서
-- [ ] 장시간 안정성: 인식 실패 복구, 예외 팝업, 게임 재시작 감지
-- [ ] 평가 하네스: 아래 지표를 로그에서 자동 집계
-- **완료 기준:** 새 캠페인에서 모든 지역 보스 1회 이상 처치까지 진행
+## Phase 6 - Unattended campaign
+- [ ] Campaign (long-term) Brain: week planning, roster development per level band, boss order
+- [ ] Long-run stability: recovery from recognition failures, unexpected popups, game restart detection, window/resolution changes (design 11.5 T11)
+- [ ] Evaluation harness: aggregate the metrics below from logs automatically
+- [ ] ConfirmGate deny-list addition: entering the final dungeon
+- **Completion criteria (on a spare save slot):** a new campaign progresses until every region boss has been killed at least once
 
-## Phase 7 — 클리어 도전
-- [ ] Darkest Dungeon 최종 원정 대비 로스터/장비 계획
-- [ ] 최종 던전 원정 자동 플레이
-- **완료 기준:** 사용자가 정한 난이도 모드에서 새 캠페인부터 게임 클리어 (사람 확인 입력 외 개입 없음)
+## Phase 7 - Clear attempt
+- [ ] Roster/equipment planning for the final Darkest Dungeon expeditions
+- [ ] Final dungeon expedition auto-play
+- **Completion criteria:** game cleared from a new campaign on a spare save slot, in the difficulty mode chosen by the user (no intervention other than confirm-key presses)
 
-## 핵심 병렬 트랙 S — 시뮬레이터와 자기 학습 (Phase 1 완료 후 시작)
-학습 데이터 우선순위: 1 시뮬레이터 자기 학습, 2 조언 모드 로그(사용자 플레이), 3 영상 추출(후순위/선택). Training is CPU-first, small models, all in Rust (ADR 0001 2.3, 4.7).
-- [ ] `dd-sim` 설계 문서 (재현 범위, 몬스터 desire 규칙, 검증 방법) (ADR follow-up 11)
-- [ ] `dd-sim`: 게임 데이터 파일로 전투 규칙 재현 (Rust, 빠른 배치 실행)
-- [ ] 실제 게임 로그(조언 모드 로그)와 대조 검증. 기준: 같은 상황에서 결과 분포가 맞는지
-- [ ] 규칙 Brain 기록으로 초기 정책 사전학습 → 시뮬레이터 자기 학습(RL), CPU 병렬
-- [ ] `dd-train` (Rust/burn, CPU): imitation pre-training + masked PPO self-play; weights loaded by the shipped exe via the `flex` backend (no ONNX)
-- [ ] 실게임에서 규칙 Brain 대비 성능 비교 후 교체 (전투 → 원정 → 마을 순으로 확장)
-- [ ] (선택, 후순위) 영상 기반 추출: 1·2로 데이터가 부족함이 확인될 때만, 약관/저작권 검토 후
+## Core parallel track S - Simulator and self-play (starts after Phase 1)
+Training data priority: 1 simulator self-play, 2 advice-mode logs (the user's play), 3 video extraction (low priority/optional). Training is CPU-first, small models, all in Rust (ADR 0001 2.3, 4.7).
+- [ ] `dd-sim` design doc (scope, monster desire rules, validation method, outcome labels for value heads) (ADR follow-up 11)
+- [ ] `dd-sim`: reproduce combat rules from the game data files (Rust, fast batch runs)
+- [ ] Validate against real game logs (advice-mode logs). Criterion: outcome distributions match in the same situations
+- [ ] Pre-train an initial policy from rule-Brain records -> simulator self-play (RL), CPU parallel
+- [ ] `dd-train` (Rust/burn, CPU; P1b hand-written path if the PoC requires it): imitation pre-training + masked PPO self-play; policy head + **value heads** for fight, then expedition, then campaign scope (design 11.2); weights loaded by the shipped exe via the `flex` backend (no ONNX)
+- [ ] Value-head calibration against real-game outcomes; the HUD's "uncalibrated" badge is removed per scope only after the check passes
+- [ ] Compare with the rule Brain in the real game, then replace it (combat -> expedition -> town)
+- [ ] (Optional, low priority) video extraction: only if 1 and 2 prove insufficient, after a terms/copyright review
 
-## 선택 트랙 L — LLM (기본 꺼짐, 필요할 때만)
-- [ ] 방식 결정: 사용자 API 키 / 사용자가 따로 설치한 로컬 LLM
-- [ ] Observation → 프롬프트 변환, 응답 파싱, `enforce_legal` 결합
-- [ ] 시간 제한, 비용 상한, 실패 시 로컬 Brain 대체
-- [ ] 용도: 조언 설명문, 마을/장기 계획 실험 비교. 자동 플레이 필수 경로에는 넣지 않음
+## Optional track L - LLM (off by default, only when needed)
+- [ ] Supported mode: a local LLM server the user runs on `localhost` (no key, no TLS). The tool never stores an API key; a remote API mode is not planned (ADR 4.5)
+- [ ] Observation -> prompt conversion, response parsing, combination with `enforce_legal`
+- [ ] Time limit, fallback to the local Brain on failure
+- [ ] Uses: advice explanations, experiments on town/long-term planning. Never on the required auto-play path
 
-## 배포 트랙 D (Phase 1부터 계속)
-- [ ] README 설치 가이드를 구현 상태에 맞춰 갱신 ("예정" 표시 제거는 구현 후에만)
-- [ ] 릴리스 빌드 (exe, 필요 시 zip), 버전 표기, 변경 기록
-- [ ] 다른 PC(개발자 PC가 아닌 설치 경로)에서 경로 탐지와 실행 확인
+## Distribution track D (from Phase 1 on)
+- [ ] Keep the README install guide in step with the implementation (remove a "planned" mark only after the feature exists)
+- [ ] Release build (exe, zip if needed), versioning, changelog
+- [ ] Check path detection and startup on another PC (install path other than the developer PC's)
+- [ ] Setup screen: display-mode detection, borderless recommendation with in-game steps, first-run layout calibration (design 11.3-11.4)
+- [ ] Collect user reports for graphics setups the team cannot test (design 11.5) and update the support matrix
 
-## 클리어 목표 평가 지표
-로그에서 자동 집계한다 (Phase 6 평가 하네스).
+## Metrics for the clear goal
+Aggregated from logs automatically (Phase 6 evaluation harness).
 
-| 지표 | 정의 | 용도 |
+| Metric | Definition | Purpose |
 |---|---|---|
-| 클리어 여부 / 소요 주차 | 최종 원정 완료 여부와 그때의 주차 | 최종 목표 |
-| 진행도 | 처치한 보스 수, 최고 레벨 던전 | 클리어 전 중간 지표 |
-| 원정 성공률 | 성공 / 전체 원정 (퇴각, 전멸 구분) | 던전/전투 품질 |
-| 영웅 사망률 | 원정당 사망 수, 레벨별 사망 | 위험 관리 품질 |
-| 스트레스 관리 | 원정 종료 시 평균 스트레스, 붕괴/각성 횟수 | 전투/캠핑/마을 품질 |
-| 경제 | 주차별 금/유물 수입과 지출, 건물 업그레이드 진행 | 마을 관리 품질 |
-| 개입 횟수 | 시간당 사람 개입(비상 정지, 수동 조작, 확인 입력 제외/포함 따로) | 자율성 |
-| 인식 정확도 | 화면 종류/수치 인식 오류율 (수동 표본 검수) | 관측 품질 |
-| 불법 행동 시도율 | Brain 제안 중 `enforce_legal`에 걸린 비율 | Brain 품질 |
-| 안전 정지 | 안전장치가 멈춘 횟수와 원인 | 안정성 |
-| 비용/지연 | 판단당 평균 지연(CPU), 메모리 사용, (LLM을 켠 경우) 비용 | 실사용 가능성 |
-| 시뮬레이터 충실도 | 같은 상황에서 시뮬레이터와 실게임 결과 분포 차이 | 자기 학습 신뢰도 |
+| Clear / weeks taken | whether the final expedition was completed, and the week number then | final goal |
+| Progress | bosses killed, highest dungeon level | intermediate metric before a clear |
+| Expedition success rate | successes / all expeditions (retreat and wipe counted separately) | dungeon/combat quality |
+| Hero death rate | deaths per expedition, deaths by level | risk management quality |
+| Stress management | average stress at expedition end, afflictions/virtues | combat/camping/town quality |
+| Economy | gold/heirloom income and spending per week, building upgrade progress | town management quality |
+| Interventions | human interventions per hour (emergency stop, manual input; confirm-key presses counted separately) | autonomy |
+| Recognition accuracy | screen-type/value recognition error rate (manual sample review), per display setup | observation quality |
+| Illegal-action attempt rate | share of Brain proposals removed by `enforce_legal` | Brain quality |
+| Safety stops | number and cause of safety stops | stability |
+| Calibration | reliability/Brier score of fight and expedition win probabilities on real outcomes | trust in HUD numbers |
+| Cost/latency | average decision latency (CPU), memory use | practical usability |
+| Simulator fidelity | difference between simulator and real-game outcome distributions in the same situations | trust in self-play |
