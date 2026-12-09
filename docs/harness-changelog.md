@@ -47,3 +47,9 @@
   - 미확인: 스킬 frontmatter 지원 키와 description 길이 제한, 권장 구조
   - 미확인: 하위 에이전트가 다시 하위 에이전트를 만들 수 있는지 (환경 제약으로 현재는 불가로 운영)
   - 조치: `effort` 키는 제거하지 않고 유지(무시되어도 해가 없음). 다음 점검 때 공식 문서로 확인하고 이 항목을 갱신한다.
+
+## 2026-12-09 team-lead/run-checks 권한 좁히기 3건 (헤드 승인)
+- [의미][헤드 승인] team-lead가 고용할 수 있는 대상을 researcher, implementer, qa-reviewer, harness-manager로 제한하고 general-purpose 등은 고용 금지로 명시. 서브에이전트 tools의 Agent(타입) 제한이 무시되므로 지시문 규칙으로 둠(tools 목록은 불변).
+- [의미][헤드 승인] team-lead의 고용 기준표 사본을 삭제하고 "CLAUDE.md의 고용 기준표를 따른다" 참조로 대체(표 어긋남 방지).
+- [의미][헤드 승인] run-checks의 pip 허용 명령을 `pip install -e ".[dev]"` 한 가지로 확정("등" 삭제, 규칙 5 예외 범위와 일치).
+- 다음 하네스 검토 때 확인 필요: 이 3건은 아직 opus/high 검토를 받지 않았음.
