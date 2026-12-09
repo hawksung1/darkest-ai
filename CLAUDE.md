@@ -17,8 +17,8 @@ StateSource -> Observation -> Brain -> RankedActions -> (enforce_legal) -> Outpu
 - `src/dd_advisor/brain/base.py`: Brain protocol, `enforce_legal` (legal-action filter)
 - `src/dd_advisor/io/base.py`: StateSource / Output protocols
 - `tests/`: pytest
-- `.claude/agents/`: role definitions (team-lead, researcher, implementer, qa-reviewer, harness-manager)
-- `.claude/skills/`: repeatable procedures (dd1-data-research, dd1-save-inspection, run-checks, harness-maintenance)
+- `.claude/agents/`: role definitions (team-lead, researcher, implementer, qa-reviewer, harness-manager, docs-lead, scribe)
+- `.claude/skills/`: repeatable procedures (dd1-data-research, dd1-save-inspection, run-checks, harness-maintenance, docs-upkeep)
 - `docs/harness-changelog.md`: change history of the harness (CLAUDE.md, agents, skills, CI)
 
 ## Commands
@@ -35,15 +35,16 @@ All three must pass before finishing (procedure: `run-checks` skill).
 |---|---|---|
 | Simple collection/cleanup/file generation/formatting | haiku or sonnet | low |
 | General research, writing docs, implementing code | sonnet | medium |
+| Recording progress/decisions in docs (docs-lead sonnet/medium; scribe haiku or sonnet/low) | haiku or sonnet | low (scribe), medium (docs-lead) |
 | Design judgment, comparing state-reading approaches, final review/QA | opus | high |
 | Hardest architecture judgment, reconciling conflicting research results | opus | high or above (xhigh only when truly needed) |
 
-Per-role defaults (frontmatter): team-lead=sonnet/high, researcher=sonnet/medium, implementer=sonnet/medium, qa-reviewer=opus/high, harness-manager=sonnet/medium. For every hire, write one line in the hiring report saying who got which value and why. Do not use a higher model where the cost-benefit is low.
+Per-role defaults (frontmatter): team-lead=sonnet/high, researcher=sonnet/medium, implementer=sonnet/medium, qa-reviewer=opus/high, harness-manager=sonnet/medium, docs-lead=sonnet/medium, scribe=haiku/low. For every hire, write one line in the hiring report saying who got which value and why. Do not use a higher model where the cost-benefit is low.
 Structure: head (user session) -> team-lead -> team members (researcher, implementer, qa-reviewer, etc.). When re-hiring, the team-lead states model/effort explicitly and directly verifies the re-hired members' results.
 Exception for environments where sub-agents cannot be created: the assignee performs directly only work of the same or lower tier than itself in the criteria table (sonnet or below) and reports that fact. QA/review and opus-tier work must not be done directly; send it back to the head and request a hire. An implementer QA-ing its own work is prohibited.
 Meaning changes to the harness (rules 1-8, the criteria table, tool permissions) are handled only in the order "proposal -> head (or user) approval -> applied". The assignee does not finalize them directly; if an opus/high review is needed, ask the head to hire for it.
 When hiring, state model/effort in the call (call values take precedence over frontmatter. The call's model accepts only aliases such as sonnet/opus/haiku). The agent frontmatter `model` and `effort` (low/medium/high/xhigh/max; available levels vary by model) are confirmed by official documentation (`docs/harness-changelog.md`).
-A sub-agent can hire again only if `tools` contains `Agent` or `tools` is omitted (default depth 3 levels). Only `team-lead` has `Agent` in `tools`; the other roles cannot hire.
+A sub-agent can hire again only if `tools` contains `Agent` or `tools` is omitted (default depth 3 levels). Only `team-lead` and `docs-lead` have `Agent` in `tools`; the other roles cannot hire. `docs-lead` hires only `scribe` (instruction-based limit).
 
 ## Rules (must be followed)
 1. **Read-only principle**: Do not modify or delete game files, saves, or the install folder. Open saves only as copies. The code's StateSource is also read-only.
@@ -54,6 +55,9 @@ A sub-agent can hire again only if `tools` contains `Agent` or `tools` is omitte
 6. **Safety devices first for automated input**: Do not build an Actuator without an emergency-stop key and a single-step mode.
 7. **No push/accounts**: Do not push to a remote, create repositories, or enter credentials without user permission. Commits are local only.
 8. **Separate work that needs experiments**: For checks that need the game, do not guess; write them as procedures in the "user PC experiments" section of `docs/phase0-recon.md`.
+
+## Documentation team
+- After each completed agent task batch, the head (or team-lead) triggers `docs-lead` with the batch's reports. `docs-lead` (hiring `scribe` as needed) keeps `docs/HANDOFF.md`, `docs/decision-log.md`, the roadmap status table, the ADR index, and `docs/research/INDEX.md` current, following the `docs-upkeep` skill. They never edit code and never mark a decision accepted without a recorded approval.
 
 ## Commit rules
 - Update `docs/HANDOFF.md` at the end of every work session and after every significant decision/commit; keep it under ~150 lines; it is the first file to read when resuming.

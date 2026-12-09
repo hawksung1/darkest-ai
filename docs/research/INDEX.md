@@ -1,0 +1,15 @@
+# Research index
+
+One row per file in `docs/research/`. Status: `planned`, `in progress`, `done`. Procedure: `.claude/skills/docs-upkeep`.
+
+| File | Date | Purpose | Status |
+|---|---|---|---|
+| [adr-0001-review.md](adr-0001-review.md) | 2026-12-09 | Independent QA review of ADR 0001, design, roadmap, README | done |
+| [game-install-inventory.md](game-install-inventory.md) | 2026-12-09 | Read-only inventory of the DD1 install folder (written in Korean; to be translated) | done |
+| [orak-dd1-state.md](orak-dd1-state.md) | 2026-12-09 | How the Orak benchmark extracts DD1 state (code read, not run) | done |
+| [r1-r3-followup.md](r1-r3-followup.md) | 2026-12-09 | Follow-up on Orak, .darkest format docs, and related questions R1-R3 (written in Korean; to be translated) | done |
+| [save-experiment-guide.md](save-experiment-guide.md) | 2026-12-09 | Beginner guide for save-timing experiments E3/E4 (user PC) | done (experiment results pending) |
+| [save-inspection.md](save-inspection.md) | 2026-12-09 | Read-only save inspection (E2) and game info (E1 supplement) | done |
+| [training-speedup.md](training-speedup.md) | 2026-12-09 | Ways to cut RL training wall-clock time under the fixed design decisions | in progress |
+| `prior-art-and-data-sources.md` (not yet in repo) | 2026-12-09 | Prior art and available data sources for DD1 AI and training data | in progress |
+| `save-timing-experiment.md` (not yet in repo) | - | Results of the save-timing experiment E3/E4 (referenced by ADR 0001 4.6) | planned |

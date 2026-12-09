@@ -1,0 +1,39 @@
+# Decision log
+
+One row per decision, newest last within each group. Details stay in the source doc. Status: `proposed`, `accepted`, `rejected`, `superseded`. Procedure: `.claude/skills/docs-upkeep`. Seeded 2026-12-09 from `docs/design.md`, `docs/adr/0001-language-and-architecture.md`, and `docs/harness-changelog.md`.
+
+## Product decisions (source: docs/design.md section 0.1)
+| ID | Date | Decision | Status | Approver | Source |
+|---|---|---|---|---|---|
+| D-001 | 2026-12-09 | U1: target is DD1 via Steam, unmodified, Windows | accepted | user | design.md 0.1 |
+| D-002 | 2026-12-09 | U2: lightest, most optimized language (Rust proposed in ADR 0001, see D-020) | accepted (principle) | user | design.md 0.1 |
+| D-003 | 2026-12-09 | U3: auto-play covers the whole game; final goal is to finish the game | accepted | user | design.md 0.1 |
+| D-004 | 2026-12-09 | U4: both advice mode and auto-play mode | accepted | user | design.md 0.1 |
+| D-005 | 2026-12-09 | U5: other people must be able to install and use it | accepted | user | design.md 0.1 |
+| D-006 | 2026-12-09 | U6: local inference by default; no API calls; LLM optional and off | accepted | user | design.md 0.1 |
+| D-007 | 2026-12-09 | U7: weak local GPU, so CPU-first training with small models | accepted | user | design.md 0.1 |
+| D-008 | 2026-12-09 | U8: data priority simulator self-play > own play logs > video extraction | accepted | user | design.md 0.1 |
+| D-009 | 2026-12-09 | U9: one language for the whole project, no other runtime | accepted | user | design.md 0.1 |
+| D-010 | 2026-12-09 | U10: English working language; i18n set up from day one | accepted | user | design.md 0.1; harness-changelog.md |
+| D-011 | 2026-12-09 | U11: read-only toward game files and saves | accepted | user | design.md 0.1; CLAUDE.md rule 1 |
+| D-012 | 2026-12-09 | U12: UI works like spire-advisor's (ranked box, win probability, highlights, hotkeys) | accepted | user (via head) | design.md 0.1, section 11 |
+| D-013 | 2026-12-09 | U13: support many graphics setups (windowed/borderless/fullscreen, up to 4K) | accepted | user (via head) | design.md 0.1, 11.3-11.5 |
+
+## Architecture decisions (source: ADR 0001, status Proposed)
+| ID | Date | Decision | Status | Approver | Source |
+|---|---|---|---|---|---|
+| D-020 | 2026-12-09 | Rust as the single language, Windows x64, single process | proposed | pending user | ADR 0001 section 3 |
+| D-021 | 2026-12-09 | burn for training and inference; pure-Rust `flex` backend in the shipped exe; masked PPO on burn | proposed | pending user | ADR 0001 2.3-2.4, 3 |
+| D-022 | 2026-12-09 | Own read-only DSON save parser in stable Rust; no Java tool | proposed | pending user | ADR 0001 section 3 |
+| D-023 | 2026-12-09 | Win32 layered window overlay; Windows Graphics Capture; SendInput; RegisterHotKey plus hooks | proposed | pending user | ADR 0001 4.3, 5 |
+| D-024 | 2026-12-09 | burn `cpu` backend (vendored LLVM/MLIR) only as a dev-only exception, needs user confirmation | proposed | pending user | ADR 0001 1.1 |
+| D-025 | 2026-12-09 | Second stop key `Ctrl+Shift+Backspace` (provisional), to be checked by experiment E6 | proposed | pending user | ADR 0001 4.1 |
+| D-026 | 2026-12-09 | Battle-state reading (saves only vs saves plus screen) decided after the save-timing experiment | proposed (deferred) | pending experiment results | ADR 0001 4.6, follow-up 15; design.md section 2 |
+
+## Harness decisions (source: docs/harness-changelog.md)
+| ID | Date | Decision | Status | Approver | Source |
+|---|---|---|---|---|---|
+| D-040 | 2026-12-09 | Working language switched to English with i18n policy | accepted | user | harness-changelog.md |
+| D-041 | 2026-12-09 | Review proposals A-E (approval flow, perform-directly limits, team-lead role, rule 5 scope, researcher Edit) | accepted | user | harness-changelog.md |
+| D-042 | 2026-12-09 | team-lead hires only researcher, implementer, qa-reviewer, harness-manager; criteria table kept only in CLAUDE.md; run-checks pip command fixed | accepted | head | harness-changelog.md |
+| D-043 | 2026-12-09 | Documentation team (docs-lead, scribe, docs-upkeep skill) added | accepted | user (via head request) | harness-changelog.md |
