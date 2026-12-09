@@ -30,7 +30,7 @@ Web research results are in `docs/phase0-recon.md` and `docs/research/`. Items t
 - [ ] Harness switch: cargo test/clippy/fmt, Windows CI, replace the Java-based save-inspection procedure (ADR follow-ups 1, 2)
 - [ ] Cargo workspace skeleton; port the Python draft schema to `dd-core` and delete the Python code (ADR follow-ups 3, 4); dependency audit against the native-code rule (ADR 1.1)
 - [ ] i18n scaffolding: message-key lookup + English default catalog; check that forbids hard-coded user-visible strings (ADR 4.8)
-- [ ] **Rust ML PoC (top risk)**: small MLP CPU training on burn `flex`, masked PPO written directly on a toy env, Rayon parallel env throughput, `flex` inference latency, `burn-rl` check, a value head with a calibration check (ADR follow-up 7). **Failure -> P1b (hand-written Rust MLP/PPO without burn) first; if that also fails, the user picks P2 or P3 (ADR 2.4)**
+- [ ] **Rust ML PoC (top risk)**: small MLP CPU training on burn `flex`, masked PPO written directly on a toy env, Rayon parallel env throughput, `flex` inference latency, `burn-rl` check, a value head with a calibration check (ADR follow-up 7). Includes benchmark B3 of `docs/research/training-speedup.md`: burn `flex` vs a hand-written fused MLP (2x128, 2x256, batched); if hand-written is several times faster, the policy net uses the P1b path for speed. **Failure -> P1b (hand-written Rust MLP/PPO without burn) first; if that also fails, the user picks P2 or P3 (ADR 2.4)**
 - [ ] Config file, Steam/install/save path detection + manual override (ADR follow-up 6)
 - [ ] `dd-save`: read-only DSON parser (verified against the spec + ported ddsavelib reference, no Java; **acceptance test = values shown in the game**), torn-copy detection and retry, save copy management, backup on start
 - [ ] `dd-data`: `.darkest` data parser (heroes/monsters/skills/dungeons), keyed by internal IDs
@@ -42,7 +42,7 @@ Web research results are in `docs/phase0-recon.md` and `docs/research/`. Items t
 - [ ] Resolution-independent layout: normalized anchors per aspect ratio and UI scale, first-run calibration, multi-scale recognition (design 11.4); automated tests on synthetic setups and rescaled screenshots (design 11.5)
 - [ ] Screen-type classification; combat screen recognition (ally/enemy ranks, HP, stress, turn, usable skills) as far as needed after E3/E4
 - [ ] Legal-action generation (combat)
-- [ ] Rule Brain: combat skill choice + retreat decision
+- [ ] Rule Brain: combat skill choice + retreat decision. Written against `dd-core` types so the same code runs inside `dd-sim` (baseline and imitation teacher for Track S)
 - [ ] HUD (design 11): ranked-action box (top N, default 8; "n/a" percentages while only the rule Brain exists), always-visible readout (win probability / value / predicted HP / latency, "n/a" or "uncalibrated" until Track S provides value heads), **combat highlights** (skill, target, move), status line. Overlay = Win32 layered click-through window; **companion HUD window** and **save-only advice** fallbacks
 - [ ] HUD hotkeys (design 11.6) and settings menu from tray/hotkey
 - [ ] Advice-mode play-log collection (after user consent, local only)
@@ -88,16 +88,20 @@ Safety comes first (design section 7). The first half of this phase injects no i
 - [ ] Final dungeon expedition auto-play
 - **Completion criteria:** game cleared from a new campaign on a spare save slot, in the difficulty mode chosen by the user (no intervention other than confirm-key presses)
 
-## Core parallel track S - Simulator and self-play (starts after Phase 1)
+## Core parallel track S - Simulator and self-play (starts inside Phase 1, as soon as `dd-data` parses heroes, monsters, skills, effects and monster brains)
 Training data priority: 1 simulator self-play, 2 advice-mode logs (the user's play), 3 video extraction (low priority/optional). Training is CPU-first, small models, all in Rust (ADR 0001 2.3, 4.7).
-- [ ] `dd-sim` design doc (scope, monster desire rules, validation method, outcome labels for value heads) (ADR follow-up 11)
-- [ ] `dd-sim`: reproduce combat rules from the game data files (Rust, fast batch runs)
-- [ ] Validate against real game logs (advice-mode logs). Criterion: outcome distributions match in the same situations
-- [ ] Pre-train an initial policy from rule-Brain records -> simulator self-play (RL), CPU parallel
-- [ ] `dd-train` (Rust/burn, CPU; P1b hand-written path if the PoC requires it): imitation pre-training + masked PPO self-play; policy head + **value heads** for fight, then expedition, then campaign scope (design 11.2); weights loaded by the shipped exe via the `flex` backend (no ONNX)
+Speed plan, benchmarks B1-B8 and wall-clock estimates: `docs/research/training-speedup.md`. The simulator and its validation, not compute, are the critical path, so the track starts early and training is gated on benchmarks. Throughput targets below are planning targets, revised after the PoC.
+- [ ] `dd-sim` design doc (scope, monster desire rules, validation method, outcome labels for value heads, per-fight episodes and truncation, RNG streams) (ADR follow-up 11)
+- [ ] `dd-sim` v0: combat rules from the game data files (base-game heroes, first dungeon's monsters), fixed-size per-fight state, rank bit masks, zero allocation per step, Rayon batch runs, named portable PRNG per env with separate streams per purpose; mechanics it cannot model are flagged and their fights excluded (no guessing). **Acceptance:** B1 at least 200k steps/s per core with a random legal policy; B2 zero allocations per step; B6 bit-identical replays for the same seed across runs and thread counts
+- [ ] Shared `dd-core` pieces used identically by sim, rule Brain, trainer and exe: legal-action mask (same code as `enforce_legal`), fixed action encoding, feature extractor with per-action consequence features (hit chance, expected damage, kill chance)
+- [ ] Validate against real game logs (advice-mode logs and save-timing runs): mechanic-level checks (hit, crit, damage, effects, monster skill/target frequencies) and replay tests from logged pre-fight states. Criterion: no mechanic outside its tolerance and logged outcomes inside the simulated distributions (B8). Training results count as evidence only for mechanics that passed
+- [ ] Rule-Brain bootstrap: the rule Brain runs in the sim; behavior cloning + DAgger relabeling from it (B5: BC start reaches 90% of the rule Brain's win rate at least 2x faster than from scratch)
+- [ ] `dd-train` (Rust/burn, CPU; P1b hand-written path if the PoC requires it or is much faster): masked PPO on per-fight episodes with a decaying teacher (kickstarting) term, start-state sampling, curriculum with hard-fight mining, potential-based shaping; policy head + **value heads** for fight, then expedition, then campaign scope (design 11.2); weights loaded by the shipped exe (no ONNX). **Acceptance:** B4 at least 10k trained steps/s on an 8-core CPU; the combat model beats the rule Brain in the sim on a fixed held-out fight set, compared on paired seeds
 - [ ] Value-head calibration against real-game outcomes; the HUD's "uncalibrated" badge is removed per scope only after the check passes
-- [ ] Compare with the rule Brain in the real game, then replace it (combat -> expedition -> town)
-- [ ] (Optional, low priority) video extraction: only if 1 and 2 prove insufficient, after a terms/copyright review
+- [ ] Compare with the rule Brain in the real game, then replace it (combat first). Optional test-time search (chance-aware rollouts with value-head leaves) within the latency budget (B7)
+- [ ] Combat-outcome surrogate (distribution of win/retreat/wipe, HP and stress lost, deaths), checked against full-sim fights; expedition layer trained or searched over the surrogate, with periodic full-sim checks (feeds Phase 4)
+- [ ] Town/embark/campaign: rules + search over a coarse model first; learned models only where rules clearly lose (feeds Phases 5-6)
+- [ ] (Optional, low priority) search-based training (few-simulation, chance-aware) only if PPO plateaus; offline RL from user logs; video extraction only if 1 and 2 prove insufficient, after a terms/copyright review
 
 ## Optional track L - LLM (off by default, only when needed)
 - [ ] Supported mode: a local LLM server the user runs on `localhost` (no key, no TLS). The tool never stores an API key; a remote API mode is not planned (ADR 4.5)
@@ -130,3 +134,4 @@ Aggregated from logs automatically (Phase 6 evaluation harness).
 | Calibration | reliability/Brier score of fight and expedition win probabilities on real outcomes | trust in HUD numbers |
 | Cost/latency | average decision latency (CPU), memory use | practical usability |
 | Simulator fidelity | difference between simulator and real-game outcome distributions in the same situations | trust in self-play |
+| Training throughput | simulator steps/s per core and trained steps/s per machine (benchmarks B1, B4 in `docs/research/training-speedup.md`) | training speed |
