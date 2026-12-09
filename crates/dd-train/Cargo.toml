@@ -1,0 +1,16 @@
+[package]
+name = "dd-train"
+description = "Training binary (self-play, imitation, evaluation); not shipped"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dd-core.workspace = true
+dd-sim.workspace = true
+dd-brain.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,7 @@
+# "stable" rather than an exact version: the MSRV floor is `rust-version` in
+# Cargo.toml (1.97). An exact pin makes rustup download a separate toolchain,
+# which fails in sandboxes without access to static.rust-lang.org.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

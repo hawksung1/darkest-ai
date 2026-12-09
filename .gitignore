@@ -1,3 +1,6 @@
-__pycache__/
-*.egg-info/
-.pytest_cache/
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Local experiment output (never commit saves or game data)
+*.profraw

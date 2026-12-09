@@ -1,0 +1,21 @@
+[package]
+name = "dd-app"
+description = "Shipped advisor executable (overlay, hotkeys, capture, input, wiring)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dd-advisor"
+path = "src/main.rs"
+
+[dependencies]
+dd-core.workspace = true
+dd-data.workspace = true
+dd-save.workspace = true
+dd-brain.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.97"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/hawksung1/darkest-ai"
+publish = false
+
+# Shared dependency versions. Add crates here only when a member uses them,
+# and only after checking them against ADR 0001 section 1.1 (no bundled C/C++
+# in the shipped exe). See docs/research/language-verification.md section 5.
+[workspace.dependencies]
+dd-core = { path = "crates/dd-core" }
+dd-data = { path = "crates/dd-data" }
+dd-save = { path = "crates/dd-save" }
+dd-sim = { path = "crates/dd-sim" }
+dd-brain = { path = "crates/dd-brain" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+# Shipped exe: small and fast. panic stays "unwind" so the act thread can
+# release held keys/buttons on a panic path (ADR 0001 section 4.1).
+lto = "fat"
+codegen-units = 1
+strip = true
+
+[profile.dev.package."*"]
+# Optimize dependencies in dev builds so simulator/ML tests run at usable speed.
+opt-level = 2
