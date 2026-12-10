@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use dd_core::{RankedAction, enforce_legal};
 use dd_sim::action::{NUM_ACTIONS, PASS};
@@ -115,9 +115,20 @@ fn turn_order_invariants() {
     }
 }
 
+type OwnedKey = (
+    String,
+    std::collections::BTreeMap<String, dd_core::ParamValue>,
+);
+
+fn owned_key(a: &dd_core::Action) -> OwnedKey {
+    let (k, p) = a.key();
+    (k.to_owned(), p.clone())
+}
+
 #[test]
 fn core_actions_agree_with_enforce_legal() {
     let (c, scs) = common::setup();
+    let mut dropped = 0;
     for sc in &scs {
         for seed in 0..30 {
             for s in common::random_episode(&c, sc, seed) {
@@ -126,19 +137,34 @@ fn core_actions_agree_with_enforce_legal() {
                 }
                 let legal = legal_core_actions(&c, &s);
                 let m = mask(&c, &s);
-                assert_eq!(legal.len(), m.count_ones() as usize);
+                let masked: BTreeSet<_> = (0..NUM_ACTIONS as u8)
+                    .filter(|a| m & (1 << a) != 0)
+                    .map(|a| owned_key(&to_core_action(&c, &s, a)))
+                    .collect();
                 let ranked: Vec<RankedAction> = (0..NUM_ACTIONS as u8)
                     .map(|a| RankedAction::new(to_core_action(&c, &s, a), 1.0))
                     .collect();
-                let kept = enforce_legal(ranked, &legal);
-                assert_eq!(
-                    kept.len(),
-                    legal.len(),
-                    "illegal action survived or legal dropped"
-                );
+                let kept: BTreeSet<_> = enforce_legal(ranked, &legal)
+                    .iter()
+                    .map(|r| owned_key(&r.action))
+                    .collect();
+                // Exactly the masked actions survive, as a set.
+                assert_eq!(kept, masked);
+                // Every illegal index whose core form differs from all legal
+                // ones is dropped.
+                for a in 0..NUM_ACTIONS as u8 {
+                    if m & (1 << a) == 0 {
+                        let key = owned_key(&to_core_action(&c, &s, a));
+                        if !masked.contains(&key) {
+                            assert!(!kept.contains(&key), "illegal {a} survived");
+                            dropped += 1;
+                        }
+                    }
+                }
             }
         }
     }
+    assert!(dropped > 0, "illegal actions were exercised");
 }
 
 #[test]

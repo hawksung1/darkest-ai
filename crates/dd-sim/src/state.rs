@@ -164,6 +164,8 @@ pub struct BattleState {
     pub outcome: Outcome,
     /// Retreat attempts so far.
     pub retreat_attempts: u8,
+    /// This fight allows the retreat action (scenario flag).
+    pub retreat_allowed: bool,
     /// Round cap.
     pub max_rounds: u16,
     /// Random streams.

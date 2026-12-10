@@ -4,6 +4,7 @@
 //! locals only: no heap allocation.
 
 use crate::content::{Content, MAX_MONSTER_SKILLS, NONE16, Op, ResistKind, Side, StatKind};
+use crate::rules::{DamageRounding, DurationTick, SimRules};
 use crate::state::{
     BattleState, BuffInst, Dot, MAX_BUFFS, MAX_DOTS, MAX_QUEUE, NO_SLOT, Outcome, PERMANENT, SIDE,
     SLOTS, flag,
@@ -113,13 +114,21 @@ pub fn prot_factor(c: &Content, s: &BattleState, skill: u16, target: usize) -> f
     1.0 - p.clamp(0.0, c.rules.prot_cap)
 }
 
-/// Final integer damage from a pre-protection amount [unverified rounding].
+/// Final integer damage from a pre-protection amount: rounding and minimum
+/// from [`SimRules::damage_rounding`] / [`SimRules::min_damage`] (both
+/// [unverified] switches).
 #[inline]
-pub fn final_damage(raw: f32, factor: f32) -> i16 {
+pub fn final_damage(r: &SimRules, raw: f32, factor: f32) -> i16 {
     if raw <= 0.0 {
         return 0;
     }
-    ((raw * factor).round() as i16).max(1)
+    let x = raw * factor;
+    let v = match r.damage_rounding {
+        DamageRounding::Nearest => x.round(),
+        // The epsilon keeps f32 noise (7.9999995 for 8) from losing a point.
+        DamageRounding::Floor => (x + 1e-4).floor(),
+    };
+    (v as i16).max(r.min_damage)
 }
 
 fn crit_mult(c: &Content, s: &BattleState, perf: usize) -> f32 {
@@ -300,11 +309,26 @@ pub fn add_stress(c: &Content, s: &mut BattleState, slot: usize, amount: i16) {
         if s.rng.combat.chance(r.virtue_chance) {
             s.flags[slot] |= flag::VIRTUOUS;
             s.stress[slot] = r.virtue_stress.min(after);
+            // The rest of the party gets a small stress heal [wiki].
+            if r.virtue_party_relief > 0 {
+                for h in 0..SIDE {
+                    if h != slot && s.occupied(h) {
+                        add_stress(c, s, h, -r.virtue_party_relief);
+                    }
+                }
+            }
         } else {
             s.flags[slot] |= flag::AFFLICTED;
         }
     }
     if s.stress[slot] >= r.max_stress {
+        // A virtuous hero has no heart attack: the virtue breaks and stress
+        // drops [wiki].
+        if s.has(slot, flag::VIRTUOUS) {
+            s.flags[slot] &= !flag::VIRTUOUS;
+            s.stress[slot] = r.virtue_break_stress;
+            return;
+        }
         s.stress[slot] = r.heart_attack_stress;
         s.flags[slot] |= flag::HA_RECOVERY;
         if s.has(slot, flag::DEATHS_DOOR) {
@@ -507,8 +531,16 @@ pub fn apply_effect(c: &Content, s: &mut BattleState, perf: usize, target: usize
 
 // ------------------------------------------------------- skill resolution ----
 
-/// Targets of a use of `skill` aimed at `aim` (a slot; ignored for area/self).
-fn targets(c: &Content, s: &BattleState, perf: usize, skill: u16, aim: usize) -> ([u8; 4], usize) {
+/// Units hit by a use of `skill` by `perf` aimed at slot `aim` (ignored for
+/// area and self skills), after guard redirection: the exact list
+/// resolution uses. `out[..n]` are slots.
+pub fn targets(
+    c: &Content,
+    s: &BattleState,
+    perf: usize,
+    skill: u16,
+    aim: usize,
+) -> ([u8; 4], usize) {
     let sk = &c.skills[skill as usize];
     let mut out = [NO_SLOT; 4];
     let mut n = 0;
@@ -549,15 +581,53 @@ fn targets(c: &Content, s: &BattleState, perf: usize, skill: u16, aim: usize) ->
     (out, n)
 }
 
+/// Riposte of `t` against `attacker` after an attack with `skill` [wiki]:
+/// only against damaging attacks that can be riposted, also when the attack
+/// missed, never by a stunned unit. It resolves before the attack's on-hit
+/// effects (the wiki says a riposte that kills the attacker stops them; the
+/// order for stuns is inferred from that) [unverified order].
+fn riposte(
+    c: &Content,
+    s: &mut BattleState,
+    attacker: usize,
+    skill: u16,
+    t: usize,
+    damaging: bool,
+) {
+    let sk = &c.skills[skill as usize];
+    if !sk.can_be_riposted || !damaging {
+        return;
+    }
+    if BattleState::side_of(attacker) == BattleState::side_of(t)
+        || !s.active(attacker)
+        || !s.active(t)
+        || s.riposte[t] == 0
+        || s.has(t, flag::STUNNED)
+    {
+        return;
+    }
+    let rip = if s.has(t, flag::HERO) {
+        c.heroes[s.class[t] as usize].riposte
+    } else {
+        c.monsters[s.class[t] as usize].riposte
+    };
+    if rip != NONE16 {
+        // Riposte skills cannot be riposted, so this recurses once at most.
+        attack_one(c, s, t, rip, attacker);
+    }
+}
+
 fn attack_one(c: &Content, s: &mut BattleState, perf: usize, skill: u16, t: usize) {
     let sk = &c.skills[skill as usize];
+    let damaging = damage_range(c, s, perf, skill).is_some();
     let p_hit = hit_chance(c, s, perf, skill, t);
     let hit = s.rng.combat.chance(p_hit);
     if !hit {
         s.miss_streak[perf] = s.miss_streak[perf].saturating_add(1);
+        riposte(c, s, perf, skill, t, damaging);
         for &e in &sk.effects[..sk.n_effects as usize] {
             let ed = &c.effects[e as usize];
-            if !ed.on_performer && ed.on_miss {
+            if !ed.on_performer && ed.on_miss && s.active(perf) && s.occupied(t) {
                 apply_effect(c, s, perf, t, e);
             }
         }
@@ -573,7 +643,7 @@ fn attack_one(c: &Content, s: &mut BattleState, perf: usize, skill: u16, t: usiz
         } else {
             rolled
         };
-        let dmg = final_damage(raw, prot_factor(c, s, skill, t));
+        let dmg = final_damage(&c.rules, raw, prot_factor(c, s, skill, t));
         apply_damage(c, s, t, dmg, perf);
     }
     if crit {
@@ -601,11 +671,13 @@ fn attack_one(c: &Content, s: &mut BattleState, perf: usize, skill: u16, t: usiz
             stress_others(c, s, t, comp);
         }
     }
-    // A unit killed by this hit (gone, or now a corpse) takes no effects.
+    riposte(c, s, perf, skill, t, damaging);
+    // A unit killed by this hit (gone, or now a corpse) takes no effects; an
+    // attacker killed by the riposte applies none [wiki].
     let killed = !s.occupied(t) || (!corpse_before && s.has(t, flag::CORPSE));
     for &e in &sk.effects[..sk.n_effects as usize] {
         let ed = &c.effects[e as usize];
-        if !ed.on_performer && ed.on_hit && !killed && s.occupied(t) {
+        if !ed.on_performer && ed.on_hit && !killed && s.occupied(t) && s.active(perf) {
             apply_effect(c, s, perf, t, e);
         }
     }
@@ -620,10 +692,14 @@ pub fn use_skill(c: &Content, s: &mut BattleState, perf: usize, entry: usize, ai
     if !s.has(perf, flag::HERO) {
         let def = &c.monsters[s.class[perf] as usize];
         let cd = def.brain.cooldown.get(entry).copied().unwrap_or(0);
-        s.ready_round[perf][entry] = s.round + u16::from(cd);
+        s.ready_round[perf][entry] = s.round.saturating_add(u16::from(cd));
     }
     for &t in &tgts[..n] {
         let t = t as usize;
+        // A performer killed mid-skill (by a riposte) stops [unverified].
+        if !s.active(perf) {
+            break;
+        }
         if !s.occupied(t) {
             continue;
         }
@@ -641,31 +717,12 @@ pub fn use_skill(c: &Content, s: &mut BattleState, perf: usize, entry: usize, ai
             }
         }
     }
-    if s.occupied(perf) {
-        for &e in &sk.effects[..sk.n_effects as usize] {
-            if c.effects[e as usize].on_performer && s.occupied(perf) {
-                apply_effect(c, s, perf, perf, e);
-            }
+    for &e in &sk.effects[..sk.n_effects as usize] {
+        if c.effects[e as usize].on_performer && s.active(perf) {
+            apply_effect(c, s, perf, perf, e);
         }
     }
-    // Riposte: opponents that were attacked counter with their riposte skill.
-    if sk.attack && sk.can_be_riposted {
-        for &t in &tgts[..n] {
-            let t = t as usize;
-            if !s.active(perf) || !s.active(t) || s.riposte[t] == 0 {
-                continue;
-            }
-            let rip = if s.has(t, flag::HERO) {
-                c.heroes[s.class[t] as usize].riposte
-            } else {
-                c.monsters[s.class[t] as usize].riposte
-            };
-            if rip != NONE16 {
-                attack_one(c, s, t, rip, perf);
-            }
-        }
-    }
-    if s.occupied(perf) {
+    if s.active(perf) {
         let d = i32::from(sk.self_back) - i32::from(sk.self_fwd);
         if d != 0 {
             shift(s, perf, d);
@@ -837,8 +894,10 @@ fn tick_dots(c: &Content, s: &mut BattleState, slot: usize) {
     }
 }
 
-/// End-of-turn duration ticks for `slot`.
-pub fn end_turn(s: &mut BattleState, slot: usize) {
+/// Counts down the buffs, mark and riposte of `slot` and the guards it
+/// gives; called once per turn of `slot` at the point
+/// [`SimRules::duration_tick`] names.
+pub fn tick_durations(s: &mut BattleState, slot: usize) {
     if s.occupied(slot) {
         for b in s.buffs[slot].iter_mut() {
             if let Some(x) = b {
@@ -860,6 +919,14 @@ pub fn end_turn(s: &mut BattleState, slot: usize) {
                 s.guard_by[g] = NO_SLOT;
             }
         }
+    }
+}
+
+/// End-of-turn hook of `slot` (ticks durations under
+/// [`DurationTick::TurnEnd`]).
+pub fn end_turn(c: &Content, s: &mut BattleState, slot: usize) {
+    if c.rules.duration_tick == DurationTick::TurnEnd {
+        tick_durations(s, slot);
     }
 }
 
@@ -885,9 +952,12 @@ pub fn advance(c: &Content, s: &mut BattleState) {
         if !s.active(slot) {
             continue;
         }
+        if c.rules.duration_tick == DurationTick::TurnStart {
+            tick_durations(s, slot);
+        }
         if s.has(slot, flag::STUNNED) {
             s.flags[slot] &= !flag::STUNNED;
-            end_turn(s, slot);
+            end_turn(c, s, slot);
             continue;
         }
         if s.has(slot, flag::HERO) {
@@ -897,7 +967,7 @@ pub fn advance(c: &Content, s: &mut BattleState) {
         if let Some((entry, aim)) = monster_choice(c, s, slot) {
             use_skill(c, s, slot, entry, aim);
         }
-        end_turn(s, slot);
+        end_turn(c, s, slot);
         check_end(s);
     }
 }

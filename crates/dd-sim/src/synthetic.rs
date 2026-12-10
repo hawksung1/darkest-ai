@@ -212,6 +212,7 @@ pub fn scenarios() -> Vec<Scenario> {
         heroes: party(),
         monsters: m.iter().map(|s| (*s).to_owned()).collect(),
         max_rounds: None,
+        allow_retreat: true,
     };
     vec![
         fight(&["syn_grunt", "syn_grunt", "syn_caster", "syn_caster"]),

@@ -28,13 +28,15 @@ pub mod synthetic;
 #[cfg(test)]
 mod tests;
 
-pub use action::{NUM_ACTIONS, SimAction, legal_core_actions, mask, to_core_action};
+pub use action::{
+    NUM_ACTIONS, SimAction, action_targets, legal_core_actions, mask, to_core_action,
+};
 pub use batch::BatchEnv;
 pub use content::Content;
 pub use env::{Env, ScriptedPolicy, StepResult, random_legal, step};
 pub use obs::{BasicEncoder, ObsEncoder, Preview, preview};
 pub use reward::{DefaultReward, RewardFn};
 pub use rng::{Pcg32, Seed};
-pub use rules::SimRules;
+pub use rules::{DamageRounding, DurationTick, SimRules};
 pub use scenario::{CompiledScenario, HeroSpec, Scenario, ScenarioError, compile};
 pub use state::{BattleState, Outcome};

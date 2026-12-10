@@ -27,23 +27,34 @@ fn different_seeds_give_different_traces() {
 }
 
 #[test]
-fn copied_state_replays_the_same_future() {
-    let (c, scs) = common::setup();
-    let trace = common::random_episode(&c, &scs[1], 5);
-    let mid = trace[trace.len() / 2];
-    // Replaying from a copy with the same actions reaches the same end state:
-    // re-derive the actions by searching the one-step successors.
-    let mut s = mid;
-    let mut copy = mid;
+fn a_diverging_copy_leaves_the_original_future_intact() {
+    let (c, scs) = common::setup_no_retreat();
     let reward = DefaultReward::default();
-    let mut rng = Pcg32::new(3, 3);
-    while !s.outcome.is_over() {
-        let a = random_legal(dd_sim::mask(&c, &s), &mut rng).unwrap();
-        dd_sim::step(&c, &mut s, a, &reward).unwrap();
-        dd_sim::step(&c, &mut copy, a, &reward).unwrap();
-        assert_eq!(s, copy);
+    let mut diverged = 0;
+    for seed in 0..10 {
+        let (trace, actions) = common::random_episode_with_actions(&c, &scs[1], seed);
+        if actions.len() < 2 {
+            continue;
+        }
+        let k = actions.len() / 2;
+        let mid = trace[k];
+        // Play the copy with other actions to the end ...
+        let mut copy = mid;
+        let mut rng = Pcg32::new(seed + 1000, 3);
+        while !copy.outcome.is_over() {
+            let a = random_legal(dd_sim::mask(&c, &copy), &mut rng).unwrap();
+            dd_sim::step(&c, &mut copy, a, &reward).unwrap();
+        }
+        diverged += usize::from(copy != *trace.last().unwrap());
+        // ... then the original, from the same point with the recorded
+        // actions, still reproduces the recorded trace state by state.
+        let mut s = mid;
+        for (i, &a) in actions[k..].iter().enumerate() {
+            dd_sim::step(&c, &mut s, a, &reward).unwrap();
+            assert_eq!(s, trace[k + i + 1], "seed {seed} step {i}");
+        }
     }
-    assert_eq!(trace[trace.len() / 2], mid, "the original is untouched");
+    assert!(diverged > 0, "the copies really took a different path");
 }
 
 fn run_batch(threads: usize) -> (Vec<dd_sim::BattleState>, Vec<f32>, Vec<f32>) {
@@ -102,4 +113,64 @@ fn batch_reports_illegal_actions() {
     );
     let err = b.step(&[200, dd_sim::action::PASS, 200, 200]).unwrap_err();
     assert_eq!(err.env, 0);
+}
+
+#[test]
+fn done_envs_keep_their_final_observation() {
+    let (c, scs) = common::setup();
+    let c = Arc::new(c);
+    let mut b = BatchEnv::new(
+        c.clone(),
+        Arc::new(scs),
+        BasicEncoder,
+        DefaultReward::default(),
+        9,
+        8,
+    );
+    let dim = b.dim();
+    let mut policy = Pcg32::new(5, 5);
+    let mut checked = 0;
+    for _ in 0..200 {
+        let before: Vec<dd_sim::BattleState> = b.envs.iter().map(|e| e.state).collect();
+        let actions: Vec<u8> = b
+            .envs
+            .iter()
+            .map(|e| random_legal(e.mask, &mut policy).unwrap())
+            .collect();
+        b.step(&actions).unwrap();
+        for (i, e) in b.envs.iter().enumerate() {
+            if !e.done {
+                continue;
+            }
+            // Replay the same transition on a copy and encode its end state.
+            let mut s = before[i];
+            dd_sim::step(&c, &mut s, actions[i], &DefaultReward::default()).unwrap();
+            assert!(s.outcome.is_over());
+            let mut want = vec![0.0; dim];
+            dd_sim::ObsEncoder::encode(&BasicEncoder, &c, &s, &mut want);
+            assert_eq!(&b.final_obs[i * dim..(i + 1) * dim], &want[..]);
+            assert!(!e.stalled);
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "some episodes ended");
+}
+
+#[test]
+fn envs_without_any_hero_decision_are_flagged_stalled() {
+    let (c, _) = common::setup();
+    // A round cap of 0 truncates every episode before the first decision.
+    let mut sc = dd_sim::synthetic::scenarios().remove(0);
+    sc.max_rounds = Some(0);
+    let cs = dd_sim::compile(&c, &sc, true).unwrap();
+    let b = BatchEnv::new(
+        Arc::new(c),
+        Arc::new(vec![cs]),
+        BasicEncoder,
+        DefaultReward::default(),
+        1,
+        3,
+    );
+    assert_eq!(b.stalled_envs().collect::<Vec<_>>(), [0, 1, 2]);
+    assert!(b.envs.iter().all(|e| e.mask == 0));
 }

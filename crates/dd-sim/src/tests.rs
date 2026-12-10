@@ -53,10 +53,10 @@ fn hit_chance_follows_formula_and_clamps() {
 
 #[test]
 fn protection_and_rounding() {
-    assert_eq!(sim::final_damage(10.0, 0.8), 8);
-    assert_eq!(sim::final_damage(0.2, 0.2), 1);
-    assert_eq!(sim::final_damage(0.0, 1.0), 0);
     let c = synthetic::content();
+    assert_eq!(sim::final_damage(&c.rules, 10.0, 0.8), 8);
+    assert_eq!(sim::final_damage(&c.rules, 0.2, 0.2), 1);
+    assert_eq!(sim::final_damage(&c.rules, 0.0, 1.0), 0);
     let s = fight(&c, &["syn_brute"]);
     let strike = s.skills[0][0];
     assert!((sim::prot_factor(&c, &s, strike, 4) - 0.8).abs() < 1e-6);
@@ -127,11 +127,49 @@ fn lineup_shift_and_size_two_ranks() {
 }
 
 #[test]
-fn stress_resolve_check_and_heart_attack() {
-    let c = synthetic::content();
+fn resolve_check_outcome_follows_virtue_chance() {
+    let mut c = synthetic::content();
+    // Forced affliction: no virtue, stress stays at 100.
+    c.rules.virtue_chance = 0.0;
     let mut s = fight(&c, &["syn_grunt"]);
     sim::add_stress(&c, &mut s, 0, 100);
-    assert!(s.has(0, flag::AFFLICTED) || s.has(0, flag::VIRTUOUS));
+    assert!(s.has(0, flag::AFFLICTED) && !s.has(0, flag::VIRTUOUS));
+    assert_eq!(s.stress[0], 100);
+    // Forced virtue: stress set to 45, the others get the party relief.
+    c.rules.virtue_chance = 1.0;
+    let mut s = fight(&c, &["syn_grunt"]);
+    s.stress[1] = 20;
+    sim::add_stress(&c, &mut s, 0, 100);
+    assert!(s.has(0, flag::VIRTUOUS) && !s.has(0, flag::AFFLICTED));
+    assert_eq!(s.stress[0], c.rules.virtue_stress);
+    assert_eq!(s.stress[1], 20 - c.rules.virtue_party_relief);
+    assert_eq!(s.stress[2], 0, "relief never goes below zero");
+}
+
+#[test]
+fn virtuous_hero_at_max_stress_loses_the_virtue_instead_of_a_heart_attack() {
+    let c = synthetic::content();
+    let mut s = fight(&c, &["syn_grunt"]);
+    s.flags[1] |= flag::VIRTUOUS;
+    s.stress[1] = 190;
+    let hp = s.hp[1];
+    sim::add_stress(&c, &mut s, 1, 30);
+    assert!(!s.has(1, flag::VIRTUOUS));
+    assert_eq!(s.stress[1], c.rules.virtue_break_stress);
+    assert_eq!(s.hp[1], hp, "no heart attack");
+    assert!(!s.has(1, flag::DEATHS_DOOR | flag::HA_RECOVERY));
+    // A virtuous hero already at Death's Door survives too.
+    let mut s = fight(&c, &["syn_grunt"]);
+    s.flags[1] |= flag::VIRTUOUS | flag::DEATHS_DOOR;
+    s.hp[1] = 0;
+    s.stress[1] = 199;
+    sim::add_stress(&c, &mut s, 1, 5);
+    assert!(s.occupied(1) && s.stress[1] == 0);
+}
+
+#[test]
+fn stress_resolve_check_and_heart_attack() {
+    let c = synthetic::content();
     let mut s = fight(&c, &["syn_grunt"]);
     s.stress[2] = 150;
     s.flags[2] |= flag::AFFLICTED;
@@ -237,4 +275,224 @@ fn summoned_unit_waits_for_the_next_round() {
     );
     assert!(!s.has(free, flag::SPAWNED));
     assert!(s.queue[..s.queue_len as usize].contains(&(free as u8)));
+}
+
+// ------------------------------------------------------------- riposte ----
+
+/// Guard (slot 0) with riposte up; `miss_streak[0]` is a sentinel that any
+/// riposte roll (hit resets it, miss increments it) changes.
+fn riposte_ready(c: &Content, monsters: &[&str]) -> BattleState {
+    let mut s = fight(c, monsters);
+    s.riposte[0] = 2;
+    s.miss_streak[0] = 5;
+    s
+}
+
+fn skill_of(s: &BattleState, slot: usize, entry: usize) -> usize {
+    s.skills[slot][entry] as usize
+}
+
+#[test]
+fn damaging_attacks_are_riposted_even_when_dodged() {
+    let c = synthetic::content();
+    for _ in 0..20 {
+        let mut s = riposte_ready(&c, &["syn_grunt"]);
+        sim::use_skill(&c, &mut s, 4, 0, 0); // club on the guard
+        assert_ne!(s.miss_streak[0], 5, "riposte rolled");
+    }
+}
+
+#[test]
+fn stunned_units_do_not_riposte() {
+    let c = synthetic::content();
+    let mut s = riposte_ready(&c, &["syn_grunt"]);
+    s.flags[0] |= flag::STUNNED;
+    sim::use_skill(&c, &mut s, 4, 0, 0);
+    assert_eq!(s.miss_streak[0], 5, "no riposte while stunned");
+}
+
+#[test]
+fn non_damaging_attacks_do_not_trigger_riposte() {
+    let mut c = synthetic::content();
+    let s0 = riposte_ready(&c, &["syn_grunt"]);
+    let club = skill_of(&s0, 4, 0);
+    c.skills[club].dmg = Some((0, 0));
+    let mut s = s0;
+    sim::use_skill(&c, &mut s, 4, 0, 0);
+    assert_eq!(
+        s.miss_streak[0], 5,
+        "no riposte against a zero-damage attack"
+    );
+}
+
+#[test]
+fn riposte_resolves_before_the_attacks_on_hit_effects() {
+    let mut c = synthetic::content();
+    // A slam that always hits and always stuns: the riposte still happens,
+    // because it resolves before the stun lands.
+    let s0 = riposte_ready(&c, &["syn_brute"]);
+    let slam = skill_of(&s0, 4, 0);
+    c.skills[slam].atk = 5.0;
+    let stun = c.effects.iter().position(|e| e.name == "Syn Stun").unwrap();
+    c.effects[stun].chance = 5.0;
+    let mut s = s0;
+    sim::use_skill(&c, &mut s, 4, 0, 0);
+    assert!(s.has(0, flag::STUNNED));
+    assert_ne!(s.miss_streak[0], 5, "riposte before the stun");
+
+    // A riposte that kills the attacker stops its on-hit effects (the hex
+    // stress effect never lands).
+    let mut c = synthetic::content();
+    let mut s = riposte_ready(&c, &["syn_caster"]);
+    let hex = skill_of(&s, 4, 0);
+    c.skills[hex].atk = 5.0;
+    c.skills[hex].crit_valid = false;
+    let rip = c.heroes[s.class[0] as usize].riposte as usize;
+    c.skills[rip].atk = 5.0;
+    s.hp[4] = 1;
+    sim::use_skill(&c, &mut s, 4, 0, 0);
+    assert!(!s.active(4), "the riposte killed the caster");
+    assert_eq!(s.stress[0], 0, "no stress from the hex");
+}
+
+// ----------------------------------------------------------- durations ----
+
+#[test]
+fn guard_with_duration_one_redirects_the_next_enemy_attack() {
+    for tick in [crate::DurationTick::TurnStart, crate::DurationTick::TurnEnd] {
+        let mut c = synthetic::content();
+        c.rules.duration_tick = tick;
+        let g = c
+            .effects
+            .iter()
+            .position(|e| e.name == "Syn Guard")
+            .unwrap();
+        c.effects[g].ops[0] = crate::content::Op::Guard { rounds: 1 };
+        let mut s = fight(&c, &["syn_grunt"]);
+        s.actor = 0;
+        s.round = 1;
+        // "cover" (entry 2) on the rogue at rank 2 (target index 1).
+        let a = 2 * 4 + 1;
+        assert_ne!(action::mask(&c, &s) & (1 << a), 0);
+        action::apply(&c, &mut s, a).unwrap();
+        let club = s.skills[4][0];
+        let (t, n) = sim::targets(&c, &s, 4, club, 1);
+        if tick == crate::DurationTick::TurnStart {
+            assert_eq!((s.guard_by[1], s.guard_rounds[1]), (0, 1));
+            assert_eq!((t[0], n), (0, 1), "the guard takes the hit");
+            // It expires when the guard's next turn starts.
+            sim::tick_durations(&mut s, 0);
+            assert_eq!(s.guard_by[1], NO_SLOT);
+        } else {
+            // v0 rule kept behind the switch: gone in the same turn.
+            assert_eq!(s.guard_by[1], NO_SLOT);
+            assert_eq!((t[0], n), (1, 1));
+        }
+    }
+}
+
+#[test]
+fn self_applied_riposte_survives_its_own_turn() {
+    let mut c = synthetic::content();
+    let r = c
+        .effects
+        .iter()
+        .position(|e| e.name == "Syn Riposte")
+        .unwrap();
+    c.effects[r].ops[0] = crate::content::Op::Riposte { rounds: 1 };
+    let mut s = fight(&c, &["syn_grunt"]);
+    s.actor = 2; // archer, "parry" is entry 3 (self skill, index 0)
+    s.round = 1;
+    action::apply(&c, &mut s, 3 * 4).unwrap();
+    assert_eq!(s.riposte[2], 1, "still up for the enemies' turns");
+    sim::tick_durations(&mut s, 2);
+    assert_eq!(s.riposte[2], 0);
+}
+
+#[test]
+fn durations_tick_when_the_owner_starts_its_turn() {
+    let (mut c, _) = (synthetic::content(), ());
+    c.rules.allow_retreat = false;
+    let cs = compile(&c, &synthetic::scenarios()[0], true).unwrap();
+    let reward = crate::DefaultReward::default();
+    for seed in 0..20 {
+        let mut s = cs.spawn(&c, Seed::single(seed));
+        let me = s.actor as usize;
+        s.mark[me] = 1;
+        // The mark survives the owner's own turn ...
+        let mut t = s;
+        action::apply(&c, &mut t, PASS).unwrap();
+        assert_eq!(t.mark[me], 1);
+        // ... and is gone when the owner's next turn starts.
+        while !s.outcome.is_over() {
+            crate::step(&c, &mut s, PASS, &reward).unwrap();
+            if s.actor as usize == me {
+                assert_eq!(s.mark[me], 0, "seed {seed}");
+                break;
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------- rule switches ----
+
+#[test]
+fn damage_rounding_is_a_switch() {
+    let mut c = synthetic::content();
+    assert_eq!(c.rules.damage_rounding, crate::DamageRounding::Nearest);
+    assert_eq!(sim::final_damage(&c.rules, 10.0, 0.75), 8);
+    c.rules.damage_rounding = crate::DamageRounding::Floor;
+    assert_eq!(sim::final_damage(&c.rules, 10.0, 0.75), 7);
+    // f32 noise does not lose a point under Floor.
+    assert_eq!(sim::final_damage(&c.rules, 10.0, 1.0 - 0.2), 8);
+    c.rules.min_damage = 0;
+    assert_eq!(sim::final_damage(&c.rules, 1.0, 0.9), 0);
+}
+
+#[test]
+fn retreat_is_a_per_fight_flag() {
+    let c = synthetic::content();
+    let mut sc = synthetic::scenarios().remove(0);
+    for allow in [true, false] {
+        sc.allow_retreat = allow;
+        let cs = compile(&c, &sc, true).unwrap();
+        let s = cs.spawn(&c, Seed::single(1));
+        assert!(s.outcome == Outcome::Ongoing);
+        let m = action::mask(&c, &s);
+        assert_eq!(m & (1 << RETREAT) != 0, allow);
+        assert_ne!(m & (1 << PASS), 0);
+        if !allow {
+            let mut t = s;
+            assert!(action::apply(&c, &mut t, RETREAT).is_err());
+        }
+    }
+}
+
+#[test]
+fn round_cap_near_u16_max_is_rejected() {
+    let c = synthetic::content();
+    let mut sc = synthetic::scenarios().remove(0);
+    sc.max_rounds = Some(u16::MAX);
+    assert!(matches!(
+        compile(&c, &sc, true),
+        Err(crate::ScenarioError::BadShape(_))
+    ));
+}
+
+#[test]
+fn action_targets_match_resolution_including_guard() {
+    let c = synthetic::content();
+    let mut s = fight(&c, &["syn_grunt", "syn_caster"]);
+    s.actor = 0;
+    s.round = 1;
+    // Caster (slot 5) guarded by the grunt (slot 4): "strike" at rank 2
+    // (action 1) hits the grunt.
+    s.guard_by[5] = 4;
+    s.guard_rounds[5] = 2;
+    let (t, n) = action::action_targets(&c, &s, 1);
+    assert_eq!((t[0], n), (4, 1));
+    let skill = s.skills[0][0];
+    assert_eq!(sim::targets(&c, &s, 0, skill, 5), (t, n));
+    // Non-skill actions have no targets.
+    assert_eq!(action::action_targets(&c, &s, PASS).1, 0);
 }

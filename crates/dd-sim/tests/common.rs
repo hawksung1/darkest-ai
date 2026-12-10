@@ -24,14 +24,26 @@ pub fn setup_no_retreat() -> (Content, Vec<CompiledScenario>) {
 
 /// Plays one episode with a random legal policy; returns every state seen.
 pub fn random_episode(c: &Content, sc: &CompiledScenario, seed: u64) -> Vec<BattleState> {
+    random_episode_with_actions(c, sc, seed).0
+}
+
+/// Like [`random_episode`], also returning the action taken in each state
+/// (`actions[i]` leads from `states[i]` to `states[i + 1]`).
+pub fn random_episode_with_actions(
+    c: &Content,
+    sc: &CompiledScenario,
+    seed: u64,
+) -> (Vec<BattleState>, Vec<u8>) {
     let mut s = sc.spawn(c, Seed::single(seed));
     let mut policy = Pcg32::new(seed, 99);
     let reward = DefaultReward::default();
     let mut trace = vec![s];
+    let mut actions = Vec::new();
     while !s.outcome.is_over() {
         let a = random_legal(mask(c, &s), &mut policy).expect("non-empty mask");
         step(c, &mut s, a, &reward).expect("legal action");
+        actions.push(a);
         trace.push(s);
     }
-    trace
+    (trace, actions)
 }

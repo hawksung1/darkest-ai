@@ -63,7 +63,7 @@ pub fn mask(c: &Content, s: &BattleState) -> u32 {
     }
     m |= u32::from(move_mask(c, s, actor)) << MOVE_BASE;
     m |= 1 << PASS;
-    if c.rules.allow_retreat {
+    if c.rules.allow_retreat && s.retreat_allowed {
         m |= 1 << RETREAT;
     }
     m
@@ -89,12 +89,7 @@ pub fn apply(c: &Content, s: &mut BattleState, a: u8) -> Result<(), ActionError>
     let actor = s.actor as usize;
     match SimAction::decode(a).ok_or(ActionError::Illegal(a))? {
         SimAction::Skill { entry, target } => {
-            let skill = &c.skills[s.skills[actor][entry as usize] as usize];
-            let aim = match skill.side {
-                Side::SelfOnly => actor,
-                Side::Enemy => s.at_rank(1, target + 1) as usize,
-                Side::Ally => s.at_rank(0, target + 1) as usize,
-            };
+            let aim = aim_of(c, s, actor, entry, target);
             sim::use_skill(c, s, actor, entry as usize, aim);
         }
         SimAction::Move { rank } => {
@@ -111,10 +106,43 @@ pub fn apply(c: &Content, s: &mut BattleState, a: u8) -> Result<(), ActionError>
             }
         }
     }
-    sim::end_turn(s, actor);
+    sim::end_turn(c, s, actor);
     s.actor = NO_SLOT;
     sim::check_end(s);
     Ok(())
+}
+
+/// Slot a skill entry of `actor` is aimed at for target index `target`
+/// (the slot at rank `target + 1` on the skill's side; the actor for self
+/// skills). May be `NO_SLOT` for an empty rank.
+fn aim_of(c: &Content, s: &BattleState, actor: usize, entry: u8, target: u8) -> usize {
+    let skill = &c.skills[s.skills[actor][entry as usize] as usize];
+    match skill.side {
+        Side::SelfOnly => actor,
+        Side::Enemy => s.at_rank(1, target + 1) as usize,
+        Side::Ally => s.at_rank(0, target + 1) as usize,
+    }
+}
+
+/// Units that skill action `a` of the current actor would affect, after
+/// guard redirection: the same list [`apply`] resolves (`out[..n]` are
+/// slots). Empty for non-skill actions, empty skill entries or when no hero
+/// is acting; legality is not checked (use [`mask`]).
+pub fn action_targets(c: &Content, s: &BattleState, a: u8) -> ([u8; 4], usize) {
+    let empty = ([NO_SLOT; 4], 0);
+    if s.actor == NO_SLOT {
+        return empty;
+    }
+    let actor = s.actor as usize;
+    let Some(SimAction::Skill { entry, target }) = SimAction::decode(a) else {
+        return empty;
+    };
+    let skill = s.skills[actor][entry as usize];
+    if skill == NONE16 {
+        return empty;
+    }
+    let aim = aim_of(c, s, actor, entry, target);
+    sim::targets(c, s, actor, skill, aim)
 }
 
 /// The `dd_core` form of an action index for the current actor

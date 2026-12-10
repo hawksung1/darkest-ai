@@ -207,6 +207,8 @@ pub struct SkillDef {
     pub can_be_riposted: bool,
     /// Reasons this skill cannot be simulated.
     pub unsupported: Vec<String>,
+    /// Absent values read as a neutral number (reported, never silent).
+    pub approximated: Vec<String>,
 }
 
 /// One weapon level.
@@ -271,6 +273,8 @@ pub struct HeroDef {
     pub ha_recovery: Vec<BuffDelta>,
     /// Class-level reasons this class cannot be simulated.
     pub unsupported: Vec<String>,
+    /// Class-level simplifications.
+    pub approximated: Vec<String>,
 }
 
 /// A compiled monster brain.
@@ -339,9 +343,12 @@ pub struct MonsterDef {
 /// Notes from compiling content.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ContentReport {
-    /// `rules.json` keys that were absent; the rule they feed is disabled or
-    /// uses the documented fallback.
+    /// `rules.json` keys that were absent; the rule they feed is disabled.
+    /// Strict scenarios reject these unless allow-listed.
     pub missing_rules: Vec<&'static str>,
+    /// `rules.json` keys that were absent and replaced by a documented
+    /// fallback number (`SimRules::fallback`); reported as approximated.
+    pub fallback_rules: Vec<&'static str>,
     /// Free-form notes.
     pub notes: Vec<String>,
 }
@@ -365,6 +372,9 @@ pub struct Content {
     pub monster_index: BTreeMap<String, u16>,
     /// Compile notes.
     pub report: ContentReport,
+    /// Keys of `report.missing_rules` the user accepts as "rule off" in
+    /// strict scenarios (explicit allow-list; empty by default).
+    pub allowed_missing_rules: Vec<String>,
 }
 
 fn mask(r: RankSet) -> u8 {
@@ -389,12 +399,12 @@ impl Content {
     pub fn from_game_data(data: &GameData, base: SimRules) -> Content {
         let mut report = ContentReport::default();
         let rules = match &data.rules {
-            Some(r) => base.with_data(r, &mut report.missing_rules),
+            Some(r) => base.with_data(r, &mut report.missing_rules, &mut report.fallback_rules),
             None => {
                 report
                     .notes
                     .push("shared/rules.json missing: every data rule disabled".into());
-                base.without_data()
+                base.without_data(&mut report.missing_rules, &mut report.fallback_rules)
             }
         };
         let monster_ids: BTreeMap<String, u16> = data
@@ -427,6 +437,7 @@ impl Content {
             hero_index,
             monster_index: b.monster_ids,
             report,
+            allowed_missing_rules: Vec::new(),
         }
     }
 
@@ -451,6 +462,38 @@ impl Content {
         }
         out
     }
+
+    /// Simplifications of a skill (absent values read as neutral numbers).
+    pub fn skill_approximated(&self, skill: u16) -> Vec<String> {
+        self.skills[skill as usize].approximated.clone()
+    }
+
+    /// Monsters an effect list can bring into a fight (`Op::Summon`).
+    pub fn summons_of(&self, effects: &[u16]) -> Vec<u16> {
+        let mut out = Vec::new();
+        for &e in effects {
+            let ed = &self.effects[e as usize];
+            for op in &ed.ops[..ed.n_ops as usize] {
+                if let Op::Summon(m) = *op {
+                    out.push(m);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Ops whose effect lasts for `.duration` rounds.
+fn needs_duration(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Bleed { .. }
+            | Op::Blight { .. }
+            | Op::Mark { .. }
+            | Op::Guard { .. }
+            | Op::Riposte { .. }
+            | Op::Buff { .. }
+    )
 }
 
 impl Builder<'_> {
@@ -485,10 +528,25 @@ impl Builder<'_> {
                 false
             }
         };
-        let default_rounds = self.rules.default_buff_rounds;
-        let rounds = e.duration.map_or(default_rounds, |d| d.clamp(0, 255) as u8);
+        // Durations: a missing or out-of-range `.duration` is reported where
+        // an op needs one (never replaced by a default round count).
+        let rounds = match e.duration {
+            Some(d) if (0..=254).contains(&d) => d as u8,
+            Some(d) => {
+                why.push(format!("duration {d}"));
+                0
+            }
+            None => 0,
+        };
         let p = &e.params;
-        let int = |k: &str| p.int(k).map(|v| v.clamp(-30_000, 30_000) as i16);
+        // Amounts: a valueless or non-integer amount is reported, not 0.
+        let int = |k: &str, why: &mut Vec<String>| match p.int(k) {
+            Some(v) => v.clamp(-30_000, 30_000) as i16,
+            None => {
+                why.push(format!("effect key {k} without an integer value"));
+                0
+            }
+        };
         let mut ops: Vec<Op> = Vec::new();
         const BENIGN: &[&str] = &[
             "queue",
@@ -496,48 +554,83 @@ impl Builder<'_> {
             "can_apply_on_death",
             "keyStatus",
             "combat_stat_buff",
-            "buff_duration_type",
-            "summon_count",
-            "summon_ranks",
-            "summon_limits",
-            "summon_chances",
             "summon_erase_data_on_roll",
         ];
+        let lineup_steps = |v: i16, k: &str, why: &mut Vec<String>| {
+            if !(0..=3).contains(&v) {
+                why.push(format!("{k} {v}"));
+            }
+            v.clamp(0, 3) as u8
+        };
         for param in p.0.iter() {
             let k = param.name.as_str();
             match k {
                 "stun" => ops.push(Op::Stun),
                 "dotBleed" => ops.push(Op::Bleed {
-                    amount: int(k).unwrap_or(0),
+                    amount: int(k, &mut why),
                     rounds,
                 }),
                 "dotPoison" => ops.push(Op::Blight {
-                    amount: int(k).unwrap_or(0),
+                    amount: int(k, &mut why),
                     rounds,
                 }),
-                "push" => ops.push(Op::Push(int(k).unwrap_or(0).clamp(0, 3) as u8)),
-                "pull" => ops.push(Op::Pull(int(k).unwrap_or(0).clamp(0, 3) as u8)),
+                "push" => {
+                    let v = int(k, &mut why);
+                    ops.push(Op::Push(lineup_steps(v, k, &mut why)));
+                }
+                "pull" => {
+                    let v = int(k, &mut why);
+                    ops.push(Op::Pull(lineup_steps(v, k, &mut why)));
+                }
                 "tag" => ops.push(Op::Mark { rounds }),
                 "guard" => ops.push(Op::Guard { rounds }),
                 "riposte" => ops.push(Op::Riposte { rounds }),
-                "heal" => ops.push(Op::Heal(int(k).unwrap_or(0))),
-                "stress" => ops.push(Op::Stress(int(k).unwrap_or(0))),
-                "healstress" => ops.push(Op::StressHeal(int(k).unwrap_or(0))),
+                "heal" => ops.push(Op::Heal(int(k, &mut why))),
+                "stress" => ops.push(Op::Stress(int(k, &mut why))),
+                "healstress" => ops.push(Op::StressHeal(int(k, &mut why))),
                 "cure" => ops.push(Op::Cure),
                 "summon_monsters" => {
-                    let first = p.words(k).and_then(|w| w.into_iter().next());
-                    match first.and_then(|m| self.monster_ids.get(&m).copied()) {
+                    let ids = p.words(k).unwrap_or_default();
+                    if ids.len() != 1 {
+                        why.push(format!("summon of {} monster types", ids.len()));
+                    }
+                    match ids.first().and_then(|m| self.monster_ids.get(m).copied()) {
                         Some(m) => ops.push(Op::Summon(m)),
                         None => why.push("summon of an unknown monster".into()),
+                    }
+                }
+                // v0 spawns exactly one unit at the back, always: anything
+                // else is unsupported (review B-1).
+                "summon_count" => {
+                    if p.int(k) != Some(1) {
+                        why.push(format!("summon_count {:?}", p.get(k)));
+                    }
+                }
+                "summon_ranks" | "summon_limits" | "summon_chances" => {
+                    why.push(format!("effect key {k}"));
+                }
+                "buff_duration_type" => {
+                    let w = p.words(k).unwrap_or_default();
+                    if !(w.len() == 1 && w[0].eq_ignore_ascii_case("round")) {
+                        why.push(format!("buff_duration_type {w:?}"));
                     }
                 }
                 _ if BENIGN.contains(&k) => {}
                 other => why.push(format!("effect key {other}")),
             }
         }
+        if ops.iter().any(|o| matches!(o, Op::Summon(_))) && !p.contains("summon_count") {
+            why.push("summon without .summon_count".into());
+        }
         if !e.buff_ids.is_empty() {
             let deltas = self.buff_deltas(&e.buff_ids, &mut why);
             ops.extend(deltas.into_iter().map(|delta| Op::Buff { delta, rounds }));
+        }
+        if e.duration.is_none() && ops.iter().any(needs_duration) {
+            why.push("no .duration".into());
+        }
+        if e.chance.is_none() {
+            why.push("no .chance".into());
         }
         if ops.len() > MAX_EFFECT_OPS {
             why.push(format!("{} operations (max {MAX_EFFECT_OPS})", ops.len()));
@@ -654,6 +747,7 @@ impl Builder<'_> {
             self_target_valid: true,
             can_be_riposted: true,
             unsupported: Vec::new(),
+            approximated: Vec::new(),
         }
     }
 
@@ -715,6 +809,17 @@ impl Builder<'_> {
             None,
             &mut why,
         );
+        if s.atk.is_none() {
+            why.push("riposte without .atk".into());
+        }
+        if s.dmg.is_none() {
+            d.approximated
+                .push(format!("riposte {}: no .dmg, 0% modifier", s.id));
+        }
+        if s.crit.is_none() {
+            d.approximated
+                .push(format!("riposte {}: no .crit, 0%", s.id));
+        }
         d.atk = frac(s.atk);
         d.dmg_mod = frac(s.dmg);
         d.crit = frac(s.crit);
@@ -735,9 +840,15 @@ impl Builder<'_> {
             s.heal,
             &mut why,
         );
+        if d.attack && s.atk.is_none() {
+            why.push("attack without .atk".into());
+        }
         d.atk = frac(s.atk);
         d.crit = frac(s.crit);
         d.crit_valid = s.is_crit_valid.unwrap_or(true);
+        if d.attack && d.crit_valid && s.crit.is_none() {
+            d.approximated.push(format!("{}: no .crit, 0%", s.id));
+        }
         d.dmg = match s.dmg {
             Some(MonsterDmg::Range(r)) => Some((r.min as i16, r.max as i16)),
             Some(MonsterDmg::Modifier(_)) => {
@@ -770,10 +881,11 @@ impl Builder<'_> {
             .weapons
             .iter()
             .map(|w| {
+                // A level with any absent number is unusable (MissingData).
                 Some(WeaponLvl {
-                    acc: frac(w.atk),
+                    acc: w.atk?.fraction() as f32,
                     dmg: w.dmg.map(|r| (r.min as i16, r.max as i16))?,
-                    crit: frac(w.crit),
+                    crit: w.crit?.fraction() as f32,
                     spd: w.spd? as i16,
                 })
             })
@@ -783,7 +895,7 @@ impl Builder<'_> {
             .iter()
             .map(|a| {
                 Some(ArmourLvl {
-                    dodge: frac(a.def),
+                    dodge: a.def?.fraction() as f32,
                     prot: a.prot? as f32,
                     hp: a.hp? as i16,
                     spd: a.spd? as i16,
@@ -814,10 +926,30 @@ impl Builder<'_> {
             .first()
             .and_then(|m| m.move_)
             .map(|m| (m.backward, m.forward));
+        let mut approx = Vec::new();
+        if h.riposte_skills.len() > 1 {
+            approx.push(format!(
+                "{} riposte skills: the first is used (hero level not modelled)",
+                h.riposte_skills.len()
+            ));
+        }
         let riposte = match h.riposte_skills.first() {
             Some(r) => self.riposte_skill(r),
             None => NONE16,
         };
+        if let Some(r) = h.resistances.as_ref() {
+            for (k, v) in [
+                ("stun", r.stun),
+                ("poison", r.poison),
+                ("bleed", r.bleed),
+                ("debuff", r.debuff),
+                ("move", r.move_),
+            ] {
+                if v.is_none() {
+                    why.push(format!("resistance {k} missing"));
+                }
+            }
+        }
         let resist = h.resistances.as_ref().map(|r| Resist {
             stun: frac(r.stun),
             blight: frac(r.poison),
@@ -860,6 +992,7 @@ impl Builder<'_> {
             dd_recovery,
             ha_recovery,
             unsupported: why,
+            approximated: approx,
         }
     }
 
@@ -867,8 +1000,24 @@ impl Builder<'_> {
         let mut why = Vec::new();
         let mut approx = Vec::new();
         let stats = m.stats.as_ref();
-        if stats.is_none() {
-            why.push("no stats record".into());
+        match stats {
+            None => why.push("no stats record".into()),
+            Some(st) => {
+                for (k, missing) in [
+                    ("def", st.def.is_none()),
+                    ("prot", st.prot.is_none()),
+                    ("spd", st.spd.is_none()),
+                    ("stun_resist", st.stun_resist.is_none()),
+                    ("poison_resist", st.poison_resist.is_none()),
+                    ("bleed_resist", st.bleed_resist.is_none()),
+                    ("debuff_resist", st.debuff_resist.is_none()),
+                    ("move_resist", st.move_resist.is_none()),
+                ] {
+                    if missing {
+                        why.push(format!("stats .{k} missing"));
+                    }
+                }
+            }
         }
         let resist = stats.map_or(Resist::default(), |s| Resist {
             stun: frac(s.stun_resist),
@@ -899,6 +1048,9 @@ impl Builder<'_> {
                 brain.random_target = 0.0;
                 let pos = |id: &str| m.skills.iter().take(n).position(|s| s.id == id);
                 for d in &b.skill_selection_desires {
+                    if d.data.base_chance.is_none() {
+                        why.push(format!("skill desire {:?} without base_chance", d.kind));
+                    }
                     let w = d.data.base_chance.unwrap_or(0.0) as f32;
                     match d.kind {
                         DesireKind::SpecificSkill => {
@@ -912,6 +1064,9 @@ impl Builder<'_> {
                     }
                 }
                 for d in &b.target_selection_desires {
+                    if d.data.base_chance.is_none() {
+                        why.push(format!("target desire {:?} without base_chance", d.kind));
+                    }
                     let w = d.data.base_chance.unwrap_or(0.0) as f32;
                     match d.kind {
                         DesireKind::RandomTarget => brain.random_target += w,
@@ -924,8 +1079,16 @@ impl Builder<'_> {
                     approx.push("no random_target weight: uniform fallback".into());
                 }
                 for c in &b.skill_cooldowns {
-                    if let Some(i) = pos(&c.combat_skill_id) {
-                        brain.cooldown[i] = c.amount.unwrap_or(0.0).clamp(0.0, 255.0) as u8;
+                    let Some(i) = pos(&c.combat_skill_id) else {
+                        approx.push(format!("cooldown of unknown skill {}", c.combat_skill_id));
+                        continue;
+                    };
+                    match c.amount {
+                        Some(a) if (0.0..=255.0).contains(&a) => brain.cooldown[i] = a as u8,
+                        other => why.push(format!(
+                            "cooldown of {}: amount {other:?}",
+                            c.combat_skill_id
+                        )),
                     }
                 }
                 if !b.bonus_initiative_desires.is_empty() {
@@ -933,14 +1096,27 @@ impl Builder<'_> {
                 }
             }
         }
-        let corpse = m
+        let corpse_id = m
             .death_class
             .as_ref()
-            .and_then(|d| d.monster_class_id.as_ref())
-            .and_then(|id| self.monster_ids.get(id).copied())
-            .unwrap_or(NONE16);
+            .and_then(|d| d.monster_class_id.as_ref());
+        let corpse = match corpse_id {
+            None => NONE16,
+            Some(id) => match self.monster_ids.get(id) {
+                Some(&i) => i,
+                None => {
+                    why.push(format!("death_class {id} unknown"));
+                    NONE16
+                }
+            },
+        };
+        // Monster riposte rows carry a `.dmg` percent modifier, but monsters
+        // have no weapon range to apply it to (review B-1).
         let riposte = match m.riposte_skills.first() {
-            Some(r) => self.riposte_skill(r),
+            Some(r) => {
+                why.push(format!("riposte skill {} (monster riposte damage)", r.id));
+                self.riposte_skill(r)
+            }
             None => NONE16,
         };
         if m.life_link_base_class.is_some() {
@@ -955,6 +1131,14 @@ impl Builder<'_> {
         if !(1..=2).contains(&size) {
             why.push(format!("size {size}"));
         }
+        if m.size.is_none() {
+            approx.push("no .size: 1".into());
+        }
+        let turns = m.number_of_turns_per_round;
+        match turns {
+            Some(t) if (1..=4).contains(&t) => {}
+            other => why.push(format!("turns per round {other:?}")),
+        }
         if !m.other_records.is_empty() {
             approx.push(format!("{} unmodelled records", m.other_records.len()));
         }
@@ -962,6 +1146,7 @@ impl Builder<'_> {
             id: m.id.clone(),
             size: size.clamp(1, 2),
             hp: stats.and_then(|s| s.hp).map(|v| v as i16),
+            // Absent values are already unsupported reasons above.
             dodge: frac(stats.and_then(|s| s.def)),
             prot: stats.and_then(|s| s.prot).unwrap_or(0.0) as f32,
             spd: stats.and_then(|s| s.spd).unwrap_or(0) as i16,
@@ -969,7 +1154,7 @@ impl Builder<'_> {
             skills,
             n_skills: n as u8,
             brain,
-            turns_per_round: m.number_of_turns_per_round.unwrap_or(1).clamp(1, 4) as u8,
+            turns_per_round: turns.unwrap_or(1).clamp(1, 4) as u8,
             corpse,
             riposte,
             unsupported: why,

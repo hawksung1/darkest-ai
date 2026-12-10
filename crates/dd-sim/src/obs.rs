@@ -1,6 +1,6 @@
 //! Observation hooks and per-action consequence previews (design 7).
 
-use crate::action::{NUM_ACTIONS, SimAction};
+use crate::action::{NUM_ACTIONS, SimAction, action_targets};
 use crate::content::{Content, NONE16, Side, StatKind};
 use crate::sim::{crit_chance, damage_range, final_damage, hit_chance, prot_factor, stat_mod};
 use crate::state::{BattleState, NO_SLOT, SLOTS, flag};
@@ -28,7 +28,7 @@ pub fn preview(c: &Content, s: &BattleState, a: u8) -> Option<Preview> {
         return None;
     }
     let actor = actor as usize;
-    let SimAction::Skill { entry, target } = SimAction::decode(a)? else {
+    let SimAction::Skill { entry, .. } = SimAction::decode(a)? else {
         return None;
     };
     let skill = s.skills[actor][entry as usize];
@@ -39,20 +39,14 @@ pub fn preview(c: &Content, s: &BattleState, a: u8) -> Option<Preview> {
     if !sk.attack || sk.side != Side::Enemy {
         return None;
     }
-    let mut t = if sk.area {
-        (1..=4u8)
-            .filter(|r| sk.target & (1 << (r - 1)) != 0)
-            .map(|r| s.at_rank(1, r))
-            .find(|&x| x != NO_SLOT)?
-    } else {
-        s.at_rank(1, target + 1)
-    } as usize;
-    if t >= SLOTS || !s.occupied(t) {
+    // The same target list resolution uses (guard redirection included).
+    let (tgts, n) = action_targets(c, s, a);
+    if n == 0 {
         return None;
     }
-    let g = s.guard_by[t];
-    if !sk.area && !sk.ignore_guard && g != NO_SLOT && s.active(g as usize) {
-        t = g as usize;
+    let t = tgts[0] as usize;
+    if t >= SLOTS || !s.occupied(t) {
+        return None;
     }
     let hit = hit_chance(c, s, actor, skill, t);
     let crit = crit_chance(c, s, actor, skill);
@@ -71,14 +65,14 @@ pub fn preview(c: &Content, s: &BattleState, a: u8) -> Option<Preview> {
     } else {
         c.rules.monster_crit_mult
     };
-    let crit_dmg = final_damage(hi * mult, f);
+    let crit_dmg = final_damage(&c.rules, hi * mult, f);
     let hp = s.hp[t];
     let (lo_i, hi_i) = (lo.round() as i32, hi.round() as i32);
     let n = (hi_i - lo_i).max(0) + 1;
     let mut sum = 0.0;
     let mut lethal = 0;
     for v in lo_i..=lo_i + n - 1 {
-        let d = final_damage(v as f32, f);
+        let d = final_damage(&c.rules, v as f32, f);
         sum += f32::from(d.min(hp.max(0)));
         if d >= hp {
             lethal += 1;

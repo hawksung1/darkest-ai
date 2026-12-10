@@ -48,6 +48,9 @@ pub struct Scenario {
     pub monsters: Vec<String>,
     /// Round cap (`None` = rules default).
     pub max_rounds: Option<u16>,
+    /// The party may retreat from this fight (some fights forbid it
+    /// [unverified which]); the action also needs `SimRules::allow_retreat`.
+    pub allow_retreat: bool,
 }
 
 /// What a compiled scenario does not model exactly.
@@ -122,12 +125,64 @@ fn empty_state() -> BattleState {
         actor: NO_SLOT,
         outcome: Outcome::Ongoing,
         retreat_attempts: 0,
+        retreat_allowed: true,
         max_rounds: 0,
         rng: Streams::from_seed(Seed::default()),
     }
 }
 
+/// Largest accepted round cap (round and cooldown counters stay far from
+/// `u16::MAX`).
+pub const MAX_ROUNDS_CAP: u16 = u16::MAX - 256;
+
+/// Adds the reasons of a monster and its skills (including its riposte).
+fn monster_reasons(c: &Content, m: u16, prefix: &str, rep: &mut ScenarioReport) {
+    let def = &c.monsters[m as usize];
+    rep.unsupported.extend(
+        def.unsupported
+            .iter()
+            .map(|u| format!("{prefix}{}: {u}", def.id)),
+    );
+    rep.approximated.extend(
+        def.approximated
+            .iter()
+            .map(|u| format!("{prefix}{}: {u}", def.id)),
+    );
+    let skills = def.skills[..def.n_skills as usize]
+        .iter()
+        .copied()
+        .chain((def.riposte != NONE16).then_some(def.riposte));
+    for k in skills {
+        let name = &c.skills[k as usize].id;
+        rep.unsupported.extend(
+            c.skill_unsupported(k)
+                .into_iter()
+                .map(|u| format!("{prefix}{}/{name}: {u}", def.id)),
+        );
+        rep.approximated.extend(
+            c.skill_approximated(k)
+                .into_iter()
+                .map(|u| format!("{prefix}{}/{name}: {u}", def.id)),
+        );
+    }
+}
+
+/// Monsters a skill list can summon.
+fn skill_summons(c: &Content, skills: impl Iterator<Item = u16>) -> Vec<u16> {
+    let mut out = Vec::new();
+    for k in skills {
+        let sk = &c.skills[k as usize];
+        out.extend(c.summons_of(&sk.effects[..sk.n_effects as usize]));
+    }
+    out
+}
+
 /// Compiles a scenario. With `strict`, unsupported mechanics are an error.
+///
+/// The report covers every unit that can appear in the fight: the listed
+/// monsters, everything they can summon (transitively) and their corpse
+/// classes, plus `rules.json` keys whose absence switches a rule off
+/// (unsupported unless in `Content::allowed_missing_rules`).
 pub fn compile(
     c: &Content,
     sc: &Scenario,
@@ -168,6 +223,8 @@ pub fn compile(
         }
         rep.unsupported
             .extend(def.unsupported.iter().map(|u| format!("{}: {u}", def.id)));
+        rep.approximated
+            .extend(def.approximated.iter().map(|u| format!("{}: {u}", def.id)));
         if def.move_range.is_none() {
             rep.approximated.push(format!("{}: no move skill", def.id));
         }
@@ -188,10 +245,24 @@ pub fn compile(
                     .into_iter()
                     .map(|u| format!("{}/{sid}: {u}", def.id)),
             );
+            rep.approximated.extend(
+                c.skill_approximated(idx)
+                    .into_iter()
+                    .map(|u| format!("{}/{sid}: {u}", def.id)),
+            );
+            if !skill_summons(c, std::iter::once(idx)).is_empty() {
+                rep.unsupported
+                    .push(format!("{}/{sid}: summon by a hero", def.id));
+            }
         }
         if def.riposte != NONE16 {
             rep.unsupported.extend(
                 c.skill_unsupported(def.riposte)
+                    .into_iter()
+                    .map(|u| format!("{} riposte: {u}", def.id)),
+            );
+            rep.approximated.extend(
+                c.skill_approximated(def.riposte)
                     .into_iter()
                     .map(|u| format!("{} riposte: {u}", def.id)),
             );
@@ -225,6 +296,7 @@ pub fn compile(
         )));
     }
     let mut ranks = 0u8;
+    let mut listed: Vec<u16> = Vec::new();
     for (i, id) in sc.monsters.iter().enumerate() {
         let m = c
             .monster(id)
@@ -233,16 +305,9 @@ pub fn compile(
         let hp = def
             .hp
             .ok_or_else(|| ScenarioError::MissingData(format!("{id}: hp")))?;
-        rep.unsupported
-            .extend(def.unsupported.iter().map(|u| format!("{id}: {u}")));
-        rep.approximated
-            .extend(def.approximated.iter().map(|u| format!("{id}: {u}")));
-        for &k in &def.skills[..def.n_skills as usize] {
-            rep.unsupported.extend(
-                c.skill_unsupported(k)
-                    .into_iter()
-                    .map(|u| format!("{id}/{}: {u}", c.skills[k as usize].id)),
-            );
+        if !listed.contains(&m) {
+            listed.push(m);
+            monster_reasons(c, m, "", &mut rep);
         }
         ranks += def.size;
         let slot = SIDE + i;
@@ -255,7 +320,66 @@ pub fn compile(
         )));
     }
     s.line_len[1] = sc.monsters.len() as u8;
-    s.max_rounds = sc.max_rounds.unwrap_or(c.rules.max_rounds);
+    // Everything that can enter the fight later: summons (transitively) are
+    // checked like listed monsters; corpse classes only need HP (they never
+    // act).
+    let mut seen = listed.clone();
+    let mut todo = listed.clone();
+    let mut max_summon_turns = 0u8;
+    while let Some(m) = todo.pop() {
+        let def = &c.monsters[m as usize];
+        let summons = skill_summons(c, def.skills[..def.n_skills as usize].iter().copied());
+        for x in summons {
+            let xd = &c.monsters[x as usize];
+            max_summon_turns = max_summon_turns.max(xd.turns_per_round);
+            if xd.hp.is_none() {
+                rep.unsupported
+                    .push(format!("{}: summons {} without hp", def.id, xd.id));
+            }
+            if !seen.contains(&x) {
+                seen.push(x);
+                todo.push(x);
+                monster_reasons(c, x, "summoned ", &mut rep);
+            }
+        }
+        if def.corpse != NONE16 && c.monsters[def.corpse as usize].hp.is_none() {
+            rep.unsupported.push(format!(
+                "{}: corpse {} without hp",
+                def.id, c.monsters[def.corpse as usize].id
+            ));
+        }
+    }
+    // Initiative queue capacity: overflow would drop turns.
+    let turns: usize = sc.heroes.len()
+        + listed_turns(c, sc)
+        + (SIDE - sc.monsters.len()) * usize::from(max_summon_turns);
+    if turns > MAX_QUEUE {
+        rep.unsupported.push(format!(
+            "up to {turns} turns per round (queue holds {MAX_QUEUE})"
+        ));
+    }
+    for k in &c.report.missing_rules {
+        if !c.allowed_missing_rules.iter().any(|a| a == k) {
+            rep.unsupported
+                .push(format!("rules.json key {k} missing: its rule is off"));
+        }
+    }
+    for k in &c.report.fallback_rules {
+        rep.approximated
+            .push(format!("rules.json key {k} missing: fallback number"));
+    }
+    rep.approximated.push(format!(
+        "stress after a heart attack: {} [unverified]",
+        c.rules.heart_attack_stress
+    ));
+    let max_rounds = sc.max_rounds.unwrap_or(c.rules.max_rounds);
+    if max_rounds > MAX_ROUNDS_CAP {
+        return Err(ScenarioError::BadShape(format!(
+            "max_rounds {max_rounds} > {MAX_ROUNDS_CAP}"
+        )));
+    }
+    s.max_rounds = max_rounds;
+    s.retreat_allowed = sc.allow_retreat;
     rep.unsupported.sort();
     rep.unsupported.dedup();
     rep.approximated.sort();
@@ -267,6 +391,16 @@ pub fn compile(
         template: s,
         report: rep,
     })
+}
+
+/// Turns per round of the listed monsters (unknown ids count 0; they are
+/// errors earlier).
+fn listed_turns(c: &Content, sc: &Scenario) -> usize {
+    sc.monsters
+        .iter()
+        .filter_map(|id| c.monster(id))
+        .map(|m| usize::from(c.monsters[m as usize].turns_per_round))
+        .sum()
 }
 
 impl CompiledScenario {

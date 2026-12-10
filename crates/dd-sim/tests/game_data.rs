@@ -30,7 +30,7 @@ fn fixture_rules_override_fallbacks() {
 }
 
 #[test]
-fn supported_fixture_fight_runs_to_the_end() {
+fn missing_rule_keys_and_dangling_corpses_are_rejected_in_strict_mode() {
     let c = content();
     let sc = Scenario {
         heroes: vec![HeroSpec::new(
@@ -39,6 +39,48 @@ fn supported_fixture_fight_runs_to_the_end() {
         )],
         monsters: vec!["test_bone_A".into(), "test_bone_B".into()],
         max_rounds: Some(30),
+        allow_retreat: true,
+    };
+    // The fixture rules.json lacks the kill/Death's Door/death stress keys:
+    // those rules would be off, so strict mode refuses (review B-1).
+    match compile(&c, &sc, true) {
+        Err(ScenarioError::Unsupported(why)) => {
+            for k in [
+                "deaths_door_companion_stress_dmg",
+                "death_party_stress_damage",
+                "killing_blow_stress_relief",
+            ] {
+                assert!(why.iter().any(|w| w.contains(k)), "{k}: {why:?}");
+            }
+            // test_bone_A names a corpse class that does not exist.
+            assert!(
+                why.iter()
+                    .any(|w| w.contains("death_class test_corpse_A unknown")),
+                "{why:?}"
+            );
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
+}
+
+#[test]
+fn supported_fixture_fight_runs_to_the_end() {
+    let mut c = content();
+    // Explicit allow-list: the user accepts these rules as switched off.
+    c.allowed_missing_rules = c
+        .report
+        .missing_rules
+        .iter()
+        .map(|k| (*k).to_owned())
+        .collect();
+    let sc = Scenario {
+        heroes: vec![HeroSpec::new(
+            "test_knight",
+            &["smash", "sweep", "mend", "brace"],
+        )],
+        monsters: vec!["test_bone_B".into(), "test_bone_B".into()],
+        max_rounds: Some(30),
+        allow_retreat: true,
     };
     let cs = compile(&c, &sc, true).expect("strict compile");
     assert!(
@@ -46,6 +88,15 @@ fn supported_fixture_fight_runs_to_the_end() {
             .approximated
             .iter()
             .any(|a| a.contains("ally_alive") || a.contains("AllyAlive"))
+    );
+    // Fallback numbers are reported, never silent.
+    assert!(
+        cs.report
+            .approximated
+            .iter()
+            .any(|a| a.contains("heart attack")),
+        "{:?}",
+        cs.report.approximated
     );
     let reward = DefaultReward::default();
     for seed in 0..20 {
@@ -59,6 +110,23 @@ fn supported_fixture_fight_runs_to_the_end() {
 }
 
 #[test]
+fn boss_summons_with_rank_lists_are_unsupported() {
+    let c = content();
+    let summon = c
+        .effects
+        .iter()
+        .find(|e| e.name == "Test Summon")
+        .expect("fixture effect");
+    for k in ["summon_ranks", "summon_limits", "summon_chances"] {
+        assert!(
+            summon.unsupported.iter().any(|w| w.contains(k)),
+            "{k}: {:?}",
+            summon.unsupported
+        );
+    }
+}
+
+#[test]
 fn unsupported_mechanics_are_rejected_in_strict_mode() {
     let c = content();
     // `lunge` targets `?1234`; `rally` has an unmodelled hp-range field.
@@ -66,6 +134,7 @@ fn unsupported_mechanics_are_rejected_in_strict_mode() {
         heroes: vec![HeroSpec::new("test_knight", &["lunge", "rally"])],
         monsters: vec!["test_bone_A".into()],
         max_rounds: None,
+        allow_retreat: true,
     };
     match compile(&c, &sc, true) {
         Err(ScenarioError::Unsupported(why)) => {
@@ -87,6 +156,7 @@ fn unsupported_mechanics_are_rejected_in_strict_mode() {
         heroes: vec![HeroSpec::new("test_knight", &["smash"])],
         monsters: vec!["test_boss_A".into()],
         max_rounds: None,
+        allow_retreat: true,
     };
     assert!(matches!(
         compile(&c, &boss, true),
@@ -96,6 +166,7 @@ fn unsupported_mechanics_are_rejected_in_strict_mode() {
         heroes: vec![HeroSpec::new("test_mage", &["bolt"])],
         monsters: vec!["test_bone_A".into()],
         max_rounds: None,
+        allow_retreat: true,
     };
     assert!(matches!(
         compile(&c, &mage, true),
@@ -110,6 +181,7 @@ fn unknown_ids_are_errors_not_defaults() {
         heroes: vec![HeroSpec::new("nobody", &[])],
         monsters: vec!["test_bone_A".into()],
         max_rounds: None,
+        allow_retreat: true,
     };
     assert!(matches!(
         compile(&c, &sc, false),
@@ -119,6 +191,7 @@ fn unknown_ids_are_errors_not_defaults() {
         heroes: vec![HeroSpec::new("test_knight", &["no_such_skill"])],
         monsters: vec!["test_bone_A".into()],
         max_rounds: None,
+        allow_retreat: true,
     };
     assert!(matches!(
         compile(&c, &sc, false),

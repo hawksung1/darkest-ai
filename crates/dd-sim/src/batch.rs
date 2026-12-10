@@ -33,6 +33,10 @@ pub struct EnvSlot {
     pub truncated: bool,
     /// Outcome of the ended episode (or `Ongoing`).
     pub outcome: Outcome,
+    /// The last reset found no episode with a hero decision in 64 tries: the
+    /// env has an empty mask and every step on it fails with
+    /// `ActionError::NotHeroTurn` until the next reset.
+    pub stalled: bool,
 }
 
 /// An illegal action in a batch step.
@@ -61,6 +65,11 @@ pub struct BatchEnv<E: ObsEncoder, R: RewardFn> {
     pub envs: Vec<EnvSlot>,
     /// Observations, `envs.len() x encoder.dim()`, row-major.
     pub obs: Vec<f32>,
+    /// Same shape as `obs`: for an env whose last step ended an episode
+    /// (`done`), the observation of the final state before the auto-reset
+    /// (for value bootstrapping of truncated episodes). Rows of envs that
+    /// are not `done` hold stale data.
+    pub final_obs: Vec<f32>,
 }
 
 fn reset_slot<E: ObsEncoder>(
@@ -73,7 +82,8 @@ fn reset_slot<E: ObsEncoder>(
     obs: &mut [f32],
 ) {
     // Skip episodes that end before any hero decision (no action possible),
-    // at most 64 times; after that the env keeps an empty mask.
+    // at most 64 times; after that the env keeps an empty mask and is
+    // flagged `stalled`.
     for _ in 0..64 {
         let sc = &scenarios[(index + slot.episode as usize) % scenarios.len()];
         slot.state = sc.spawn(
@@ -90,6 +100,7 @@ fn reset_slot<E: ObsEncoder>(
         slot.episode = slot.episode.wrapping_add(1);
     }
     slot.mask = action::mask(c, &slot.state);
+    slot.stalled = slot.mask == 0;
     enc.encode(c, &slot.state, obs);
 }
 
@@ -121,10 +132,12 @@ impl<E: ObsEncoder, R: RewardFn> BatchEnv<E, R> {
                     done: false,
                     truncated: false,
                     outcome: Outcome::Ongoing,
+                    stalled: false,
                 };
                 n
             ],
             obs: vec![0.0; n * dim],
+            final_obs: vec![0.0; n * dim],
         };
         b.reset_all();
         b
@@ -151,10 +164,21 @@ impl<E: ObsEncoder, R: RewardFn> BatchEnv<E, R> {
             .for_each(|(i, (slot, obs))| reset_slot(c, sc, enc, seed, i, slot, obs));
     }
 
-    /// Steps every env with its action; finished envs auto-reset (their row
-    /// then holds the first observation of the next episode). On illegal
-    /// actions the other envs still step and the lowest failing index is
-    /// returned.
+    /// Envs whose last reset left them without a hero decision
+    /// ([`EnvSlot::stalled`]).
+    pub fn stalled_envs(&self) -> impl Iterator<Item = usize> + '_ {
+        self.envs
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.stalled)
+            .map(|(i, _)| i)
+    }
+
+    /// Steps every env with its action; finished envs auto-reset (their
+    /// `obs` row then holds the first observation of the next episode and
+    /// their `final_obs` row the last observation of the ended one). On
+    /// illegal actions the other envs still step and the lowest failing
+    /// index is returned.
     pub fn step(&mut self, actions: &[u8]) -> Result<(), BatchError> {
         assert_eq!(actions.len(), self.envs.len());
         let dim = self.encoder.dim();
@@ -169,9 +193,10 @@ impl<E: ObsEncoder, R: RewardFn> BatchEnv<E, R> {
             .envs
             .par_iter_mut()
             .zip(self.obs.par_chunks_mut(dim))
+            .zip(self.final_obs.par_chunks_mut(dim))
             .zip(actions.par_iter())
             .enumerate()
-            .filter_map(|(i, ((slot, obs), &a))| {
+            .filter_map(|(i, (((slot, obs), fin), &a))| {
                 match step(c, &mut slot.state, a, rew) {
                     Err(e) => {
                         slot.reward = 0.0;
@@ -186,6 +211,7 @@ impl<E: ObsEncoder, R: RewardFn> BatchEnv<E, R> {
                     }
                 }
                 if slot.done {
+                    enc.encode(c, &slot.state, fin);
                     slot.episode = slot.episode.wrapping_add(1);
                     reset_slot(c, sc, enc, seed, i, slot, obs);
                 } else {
