@@ -20,12 +20,19 @@
 //! fixtures; none of this has been run against the real files yet. Use the
 //! `dd-data-check` binary on the real install to validate.
 
+pub mod brains;
+pub mod buffs;
 pub mod darkest;
 pub mod diag;
 pub mod effects;
 pub mod hero;
 pub mod monster;
+pub mod quirks;
+pub mod rules;
+pub mod traits;
 pub mod values;
+
+mod json;
 
 pub use darkest::{GenericRecord, Param, Params, Value};
 pub use diag::{
