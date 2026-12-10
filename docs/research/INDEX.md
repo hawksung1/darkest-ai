@@ -11,5 +11,6 @@ One row per file in `docs/research/`. Status: `planned`, `in progress`, `done`. 
 | [save-experiment-guide.md](save-experiment-guide.md) | 2026-12-09 | Beginner guide for save-timing experiments E3/E4 (user PC) | done (experiment results pending) |
 | [save-inspection.md](save-inspection.md) | 2026-12-09 | Read-only save inspection (E2) and game info (E1 supplement) | done |
 | [training-speedup.md](training-speedup.md) | 2026-12-09 | Ways to cut RL training wall-clock time under the fixed design decisions | in progress |
-| `prior-art-and-data-sources.md` (not yet in repo) | 2026-12-09 | Prior art and available data sources for DD1 AI and training data | in progress |
+| [prior-art-and-data-sources.md](prior-art-and-data-sources.md) | 2026-12-09 | Prior art and available data sources for DD1 AI and training data | done |
+| [language-verification.md](language-verification.md) | 2026-12-10 | Language/ecosystem verification for ADR 0001: crate checks, published benchmarks, alternatives, reuse inventory | done |
 | `save-timing-experiment.md` (not yet in repo) | - | Results of the save-timing experiment E3/E4 (referenced by ADR 0001 4.6) | planned |
