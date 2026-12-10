@@ -124,8 +124,10 @@ fn read_string(root: HKEY, subkey: &str, name: &str, access: u32) -> Option<Stri
     let key = Key::open(root, subkey, access)?;
     let bytes = query(&key, name, &[REG_SZ, REG_EXPAND_SZ])?;
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
         .take_while(|&u| u != 0)
         .collect();
     // Lossy on purpose: an unpaired surrogate in a Steam path is not worth failing for.
