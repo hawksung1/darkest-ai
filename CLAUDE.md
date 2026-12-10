@@ -22,7 +22,8 @@ Rust cargo workspace (single language for everything, ADR 0001; evidence in `doc
 - `crates/dd-sim`: combat simulator for self-play
 - `crates/dd-brain`: rule / model / optional LLM Brains
 - `crates/dd-train` (bin, not shipped): training and evaluation
-- `crates/dd-app` (bin `dd-advisor`, shipped): overlay, hotkeys, capture, input, wiring
+- `crates/dd-ui`: HUD model, normalized layout, software renderer (tiny-skia + fontdue, embedded Inter font), Fluent catalogs, Win32 click-through overlay (`cfg(windows)`)
+- `crates/dd-app` (bins `dd-advisor` shipped, `dd-hud-demo`): overlay, hotkeys, capture, input, wiring
 - Tests: unit tests next to the code (`#[cfg(test)]`), integration tests in `crates/<name>/tests/`
 - New dependencies: check against ADR 0001 section 1.1 (no bundled C/C++ in the shipped exe) and the reuse inventory in `docs/research/language-verification.md` before adding
 - `.claude/agents/`: role definitions (team-lead, researcher, implementer, qa-reviewer, harness-manager, docs-lead, scribe)

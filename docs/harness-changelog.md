@@ -75,6 +75,11 @@ Five meaning changes that the user directly approved in chat with "adopt all", p
   - Unconfirmed: whether a sub-agent can create further sub-agents (operated as impossible for now due to an environment constraint)
   - Action: the `effort` key was kept, not removed (harmless even if ignored). Confirm from official docs at the next inspection and update this entry.
 
+## 2026-12-10 CI and crate list for the HUD (`dd-ui`)
+- [format] CI: `windows-tools` artifact also uploads `dd-hud-demo.exe` (built by the existing `-p dd-app` release build); new ubuntu-only step type-checks the Win32 overlay layer: `cargo clippy -p dd-ui -p dd-app --features dd-ui/win32-typecheck,dd-app/win32-typecheck --all-targets -- -D warnings`.
+- [format] `CLAUDE.md` crate list: added `crates/dd-ui`. `.gitattributes`: dd-ui fonts and golden PNGs binary, `*.ftl` LF.
+- No rule or permission changes.
+
 ## 2026-12-09 Narrowing team-lead/run-checks permissions, 3 items (head-approved)
 - [meaning][head-approved] Restricted the targets team-lead can hire to researcher, implementer, qa-reviewer, and harness-manager, and stated that general-purpose and others must not be hired. Because the Agent(type) restriction in sub-agent tools is ignored, it is kept as an instruction rule (the tools list is unchanged).
 - [meaning][head-approved] Deleted team-lead's copy of the hiring criteria table and replaced it with the reference "follow the hiring criteria table in CLAUDE.md" (to prevent the tables drifting apart).

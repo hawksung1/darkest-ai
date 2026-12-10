@@ -203,7 +203,7 @@ Recommendation: rules -> Rust combat simulator -> self-play combat model -> exte
 
 ## 11. UI / HUD requirements (planned)
 
-Direct user requirement (via head, 2026-12-09): the UI works like spire-advisor's. All of this is planned; nothing exists yet.
+Direct user requirement (via head, 2026-12-09): the UI works like spire-advisor's. A v0 renderer and overlay window exist (`crates/dd-ui`, design `docs/design/dd-hud.md`); recognition, calibration, companion window and hotkeys are still planned.
 
 ### 11.1 HUD elements
 1. **Ranked-action box.** An on-screen box listing the **top-N ranked legal actions**, each with a **percentage**. Default N = 8 (spire-advisor shows the top 8 [per head's description]); configurable. Each row: action (in words built from message keys and internal IDs: skill, target rank, move, room, item, town action), percentage, short reason. The percentage is the policy probability after the legal-action mask, so the rows sum to at most 100%; the box labels it as "policy %", not as a chance to win. With the rule Brain (no probabilities) the box shows rank order and "n/a" instead of a percentage, or a simulator-rollout estimate when that is available, labeled as such.
