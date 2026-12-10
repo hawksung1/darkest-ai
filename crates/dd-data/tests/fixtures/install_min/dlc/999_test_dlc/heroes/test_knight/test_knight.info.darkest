@@ -1,0 +1,2 @@
+// duplicate class id in a DLC folder: the base definition must win
+resistances: .stun 99%

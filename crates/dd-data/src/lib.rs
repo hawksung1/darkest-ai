@@ -22,23 +22,32 @@
 
 pub mod brains;
 pub mod buffs;
+pub mod check;
 pub mod darkest;
 pub mod diag;
 pub mod effects;
 pub mod hero;
+pub mod loader;
 pub mod monster;
 pub mod quirks;
 pub mod rules;
+pub mod summary;
 pub mod traits;
 pub mod values;
 
 mod json;
 
+pub use check::DanglingRef;
 pub use darkest::{GenericRecord, Param, Params, Value};
 pub use diag::{
     Diagnostics, Error, FileKind, Issue, IssueCode, LoadReport, Position, Severity, UnknownField,
     UnknownRecord, UnknownStat,
 };
+pub use loader::{
+    DEFAULT_INSTALL_DIR, GameData, INSTALL_DIR_ENV, LoadOptions, default_install_dir, load_dir,
+    load_dir_with,
+};
+pub use summary::SummaryOptions;
 pub use values::{IntRange, MoveSpec, Percent, RankSet, TargetSpec};
 
 /// Steam app ID of Darkest Dungeon 1.

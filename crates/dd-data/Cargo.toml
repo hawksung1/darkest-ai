@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "dd-data-check"
+path = "src/bin/dd-data-check.rs"
+
 [dependencies]
 # Versions are declared here, not in the workspace table, so this crate does not
 # touch the shared root manifest that other crates edit in parallel. Both are in

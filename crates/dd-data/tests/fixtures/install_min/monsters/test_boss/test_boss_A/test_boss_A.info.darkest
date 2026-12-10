@@ -1,0 +1,11 @@
+display: .size 2
+enemy_type: .id beast
+stats: .hp 120 .def 0% .prot 0.2 .spd 5 .stun_resist 200% .poison_resist 50% .bleed_resist 50% .debuff_resist 50% .move_resist 200%
+skill: .id "stomp" .type "melee" .atk 90% .dmg 8 14 .crit 5% .launch 12 .target ~123 .is_crit_valid True .effect "Test Bleed 1"
+skill: .id "summon" .type "ranged" .atk 0% .dmg 0 0 .crit 0% .launch 1234 .target  .effect "Test Summon"
+monster_brain: .id test_boss_brain
+initiative: .number_of_turns_per_round 2
+battle_modifier: .can_be_surprised false .can_be_damaged_directly true
+wave_spawning: .prefers_front true
+life_link: .base_class "test_bone"
+future_record: .whatever 1 .also "x"

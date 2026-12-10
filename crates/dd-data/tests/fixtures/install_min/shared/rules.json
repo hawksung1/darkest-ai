@@ -1,0 +1,18 @@
+{
+  "cutoffAlwaysMiss": 0.05, "cutoffAlwaysHit": 0.95,
+  "combat_retreat_chance": 0.7, "combat_retreat_bonus_chance_per_attempt": 0.05, "combat_retreat_stress": 20,
+  "passed_turn_stress_dmg": 3,
+  "stun_ends_turn": true,
+  "stun_recovery_buffs": ["test_stun_recovery"],
+  "player_crit_multiplier_table": [{"value": 1.5}],
+  "monster_crit_multiplier_table": [{"value": 1.5}],
+  "monster_crit": {"stress_chance": 1.0, "stress_damage": 10, "companion_stress_chance": 0.5, "companion_stress_damage": 5},
+  "player_crit": {"relief_chance": 1.0, "stress_relief": 3, "companion_relief_chance": 0.25, "companion_stress_relief": 3},
+  "darkness": {"range_table": [
+    {"range": {"lower": 75, "upper": 100}, "value": {"monster_attack_increase": 0, "player_crit_increase": 0.05}},
+    {"range": {"lower": 0, "upper": 25}, "value": {"monster_attack_increase": 0.2, "player_crit_increase": 0}}
+  ]},
+  "meals_table": [{"type": "feast", "rations_per": 3, "healing": 0.25, "stress": 15}],
+  "effectiveDifficultyAfflictionOnsetModifiers": [0, -0.05, -0.1],
+  "invented_future_constant": 42
+}

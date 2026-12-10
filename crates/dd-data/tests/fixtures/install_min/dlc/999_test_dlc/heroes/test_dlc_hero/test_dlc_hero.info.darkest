@@ -1,0 +1,2 @@
+combat_skill: .id "snipe" .level 0 .type "ranged" .atk 100% .dmg 0% .crit 5% .launch 43 .target 1234 .is_crit_valid True .effect "Test Mark"
+tag: .id "dlc"

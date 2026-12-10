@@ -1,0 +1,3 @@
+stats: .hp many .def 10%
+skill: .id "x" .dmg 1 2 3 .atk nan%
+display: .size

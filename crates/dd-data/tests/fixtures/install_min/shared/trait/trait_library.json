@@ -1,0 +1,12 @@
+{
+  "traits": [
+    {"id": "test_fearful", "overstress_type": "affliction", "buff_ids": ["test_def_down"], "is_generated": true, "generate_chance_modifier": 1.0,
+     "combat_start_turn_act_outs": [
+       {"id": "bark_stress", "chance": 4, "data": {"number_value": 6, "string_value": ""}},
+       {"id": "nothing", "chance": 34}
+     ],
+     "reaction_act_outs": [{"id": "block_move", "chance": 0.25}]},
+    {"id": "test_stalwart", "overstress_type": "virtue", "buff_ids": ["test_atk_up"], "is_generated": true,
+     "combat_start_turn_act_outs": [{"id": "heal_self", "chance": 25, "data": {"number_value": 5}}], "reaction_act_outs": []}
+  ]
+}

@@ -1,0 +1,1 @@
+{"monster_brains": [{"id": "test_dlc_brain", "skill_selection_desires": [{"type": "random_skill", "data": {"base_chance": 1}}], "target_selection_desires": []}]}

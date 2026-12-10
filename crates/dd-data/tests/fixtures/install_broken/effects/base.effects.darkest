@@ -1,0 +1,4 @@
+effect: .name "Fine" .target "target" .chance 100% .stun 1
+effect: .chance 50%
+effect: .name "Fine" .chance 10%
+effect: .name "Weird" .chance lots .duration 1.5 .brand_new_key 3

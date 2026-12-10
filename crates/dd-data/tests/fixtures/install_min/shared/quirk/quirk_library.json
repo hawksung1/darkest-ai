@@ -1,0 +1,7 @@
+{
+  "quirks": [
+    {"id": "test_tough", "is_positive": true, "is_disease": false, "classification": "physical", "buffs": ["test_hp_up"], "incompatible_quirks": ["test_frail"]},
+    {"id": "test_frail", "is_positive": false, "is_disease": false, "classification": "physical", "buffs": ["test_def_down"], "incompatible_quirks": ["test_tough"]},
+    {"id": "test_plague", "is_positive": false, "is_disease": true, "classification": "disease", "buffs": []}
+  ]
+}

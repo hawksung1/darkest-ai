@@ -1,0 +1,7 @@
+display: .size 1
+enemy_type: .id unholy
+stats: .hp 27 .def 12.5% .prot 0 .spd 4 .stun_resist 40% .poison_resist 30% .bleed_resist 15% .debuff_resist 25% .move_resist 20%
+skill: .id "club" .type "melee" .atk 77.5% .dmg 3 6 .crit 7% .launch 43 .target 12 .is_crit_valid True .effect "Test Stun 1"
+monster_brain: .id test_bone_brain
+loot: .code "B" .count 2
+initiative: .number_of_turns_per_round 1

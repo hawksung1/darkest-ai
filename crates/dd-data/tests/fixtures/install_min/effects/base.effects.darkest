@@ -1,0 +1,11 @@
+effect: .name "Test Stun 1" .target "target" .chance 100% .stun 1 .on_hit true .on_miss false
+effect: .name "Test Stun 2" .target "target" .chance 110% .stun 1 .on_hit true .on_miss false
+effect: .name "Test Bleed 1" .target "target" .chance 70% .dotBleed 3 .duration 3 .on_hit true
+effect: .name "Test Buff Party" .target "performer" .chance 100% .buff_ids "test_atk_up" "test_spd_up" .duration 3
+effect: .name "Test Guard" .target "performer" .chance 100% .guard 1 .duration 2
+effect: .name "Test Mark" .target "target" .chance 100% .tag 1 .keyStatus "tagged" .duration 3 .on_hit true
+effect: .name "Test Debuff" .target "target" .chance 100% .buff_ids test_def_down test_spd_down .duration 2
+effect: .name "Test Enter Fury" .target "performer" .chance 100% .set_mode furious
+effect: .name "Test Enter Calm" .target "performer" .chance 100% .set_mode calm
+effect: .name "Test Summon" .target "performer" .chance 100% .summon_monsters "test_bone_A" .summon_count 1 .summon_ranks 4 .summon_limits 4 .summon_chances 1.0
+effect: .name "Test Shuffle" .target "target" .shuffletarget  .chance 100%

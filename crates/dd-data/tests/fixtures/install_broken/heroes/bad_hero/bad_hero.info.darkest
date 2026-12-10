@@ -1,0 +1,9 @@
+resistances: .stun forty .poison 30%
+weapon: .name "w" .atk 0% .dmg 6
+this line has no header
+combat_skill: .id "ok" .level 0 .type "melee" .atk 90% .launch 43 .target 12
+combat_skill: .id "unclosed .level 1 .atk 5%
+combat_skill: .id "badranks" .level 0 .launch 4x1 .target ~~9
+combat_skill: .level 2 .atk 1%
+combat_skill: .id "toolevel" .level 999
+combat_skill: .id "ok" .level 0 .atk 1%
