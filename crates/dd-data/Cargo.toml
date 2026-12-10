@@ -1,6 +1,6 @@
 [package]
 name = "dd-data"
-description = "Read-only parser for DD1 game data (.darkest and JSON files) and install path detection"
+description = "Read-only parser for DD1 game data (.darkest and JSON files); install path detection lives elsewhere"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-
+# Versions are declared here, not in the workspace table, so this crate does not
+# touch the shared root manifest that other crates edit in parallel. Both are in
+# the reuse inventory (docs/research/language-verification.md section 3).
+serde_json = "1"
+thiserror = "2"
 
 [lints]
 workspace = true
