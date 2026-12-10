@@ -7,15 +7,31 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "dd-advisor"
 path = "src/main.rs"
+
+# Renders a sample HUD to a PNG on any OS; on Windows also shows it as a
+# click-through overlay for a few seconds (docs/windows-verification.md 4).
+[[bin]]
+name = "dd-hud-demo"
+path = "src/bin/dd-hud-demo.rs"
+
+[features]
+# Type-check the Windows-only demo path on another OS (check/clippy only;
+# never link with it off Windows). See dd-ui's feature of the same name.
+win32-typecheck = ["dd-ui/win32-typecheck"]
 
 [dependencies]
 dd-core.workspace = true
 dd-data.workspace = true
 dd-save.workspace = true
+dd-sim.workspace = true
 dd-brain.workspace = true
+dd-ui.workspace = true
 
 [lints]
 workspace = true

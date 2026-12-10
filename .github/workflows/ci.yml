@@ -20,6 +20,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The Win32 overlay layer is cfg(windows); on Linux type-check it through
+      # windows-sys declarations (check only, never linked).
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy -p dd-ui -p dd-app --features dd-ui/win32-typecheck,dd-app/win32-typecheck --all-targets -- -D warnings
       - run: cargo test --workspace --locked
       # Windows is the product target: build the shipped exe and the verification tools.
       - if: matrix.os == 'windows-latest'
@@ -34,3 +38,4 @@ jobs:
             target/release/dd-data-check.exe
             target/release/dd-save-dump.exe
             target/release/dd-advisor.exe
+            target/release/dd-hud-demo.exe

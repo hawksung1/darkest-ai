@@ -1,0 +1,4 @@
+//! Library part of the shipped app: wiring between Brains and the HUD.
+//! The binaries (`dd-advisor`, `dd-hud-demo`) are thin front ends.
+
+pub mod advice;

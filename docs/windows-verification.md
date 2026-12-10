@@ -6,7 +6,7 @@ The Windows build was never run on a real PC. CI builds the tools on `windows-la
 1. Open the repository on GitHub, tab **Actions**, workflow **ci**.
 2. Pick the latest run on `main` (green or not). To start one: **Run workflow** (button on the workflow page).
 3. Scroll to **Artifacts** at the bottom of the run page and download **windows-tools** (kept 14 days).
-4. Unzip it into a scratch folder, e.g. `C:\dd-tools`. It holds `dd-data-check.exe`, `dd-save-dump.exe` and `dd-advisor.exe`.
+4. Unzip it into a scratch folder, e.g. `C:\dd-tools`. It holds `dd-data-check.exe`, `dd-save-dump.exe`, `dd-advisor.exe` and `dd-hud-demo.exe`.
 
 ## 2. Check the game data (read-only)
 ```
@@ -46,5 +46,21 @@ mklink /J C:\dd-scratch\remote\profile_1 C:\dd-scratch\remote\profile_0
 ```
 Expected: the tool refuses (exit code 3, text "refusing: the path goes through profile_0"). If it prints a summary instead, tell us: that is a guard bug. Delete `C:\dd-scratch\remote` afterwards (removing the junction does not delete the target).
 
-## 4. What to send back
-Paste the printed summary text of each tool (for `--probe`: the PASTE-BACK SUMMARY block) and any error message. The tools already redact names and IDs; still, do not send the save files themselves and never share your Steam ID or folder names that contain it.
+## 4. Try the HUD overlay (`dd-hud-demo`, reads nothing, sends no input)
+The demo shows sample advice (rule Brain on a synthetic fight, not your game) and highlight boxes at **made-up positions** (the HUD says so). It writes `dd-hud-demo.png` in the current folder and, on Windows, shows the HUD as an overlay for 10 seconds.
+```
+cd C:\dd-tools
+.\dd-hud-demo.exe
+```
+1. While it is shown (top-right of the primary monitor), click and type in the window below it: the overlay must not take clicks or keyboard focus, and the window you were using must stay active.
+2. With the game running (windowed first, then borderless/fullscreen if you can), follow the game window. Use the exact title shown in the taskbar (we have not confirmed it):
+```
+.\dd-hud-demo.exe --follow-title "Darkest Dungeon" --seconds 30
+```
+   Move or resize the game window during the 30 s: the panel should follow it. In fullscreen, tell us whether the overlay appeared at all and whether the game left fullscreen.
+3. Optional: `--locale ko` (Korean stub labels; uses the Malgun Gothic font from Windows if present), `--size 2560x1080 --no-window` (PNG only), `--help`.
+
+Each run ends with a block between `--- PASTE-BACK SUMMARY (dd-hud-demo) ---` and `--- END ---` (monitor size, followed window size, detected mode, DPI). Paste it back with what you saw (did it show, click-through yes/no, focus stolen yes/no, followed the window yes/no) and, if possible, a screenshot.
+
+## 5. What to send back
+Paste the printed summary text of each tool (for `--probe` and `dd-hud-demo`: the PASTE-BACK SUMMARY block) and any error message. The tools already redact names and IDs; still, do not send the save files themselves and never share your Steam ID or folder names that contain it.
