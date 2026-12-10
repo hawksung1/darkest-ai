@@ -40,6 +40,8 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 ## State of the code
 - Rust cargo workspace (`crates/`: dd-core, dd-data, dd-save, dd-sim, dd-brain, dd-train, dd-app); Python skeleton removed; `dd-core` holds the ported schema + `enforce_legal` with tests. Checks `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass locally (Linux). CI draft runs them on ubuntu + windows.
 - Not verified: any Windows build (sandbox proxy blocks the Windows std); first `windows-latest` CI run or a build on the user's PC closes it. No own performance numbers yet (user: use published benchmarks; own numbers come from the ML PoC on the user's PC).
+- `dd-data` (2026-12-10): `load_dir(path) -> GameData` parses hero/monster `.info.darkest`, effects, buffs, quirks, traits, monster brains and `shared/rules.json` (base + `dlc/`), with a `LoadReport` (file:line:col issues, unknown fields/records) and `GameData::dangling_references()`. Sources and open assumptions: `docs/research/darkest-format.md`. Built only from docs, third-party repos and synthetic fixtures, **not yet run on the real install**; deps (`serde_json`, `thiserror`) are declared in the crate, not the workspace table.
+- **User PC step**: run `cargo run -p dd-data --bin dd-data-check -- "F:\steam\steamapps\common\DarkestDungeon"` (read-only) and return the output; every error or unknown key is a parser fix. Steam path detection is not in `dd-data` (default dir is `DD_GAME_DIR` or the F: path).
 
 ## In-flight work (check `git status` / `git log` for results)
 - Training-speedup research agent: `docs/research/training-speedup.md` (file exists, uncommitted at last check).
