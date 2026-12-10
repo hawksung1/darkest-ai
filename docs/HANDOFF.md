@@ -35,7 +35,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Desktop Commander is installed on the user's PC. `device_bash` is a Linux VM, not the PC. computer-use cannot see Steam apps.
 - Recorder output lives in `C:\Users\<user>\dd-watch` on the PC.
 - Slot `profile_1` was created by the user for experiments and is theirs to delete. `profile_0` is the user's real campaign and must never be touched.
-- Repo `/home/claude/dd-advisor`. The Claude GitHub App has no write access to `hawksung1/darkest-ai`, so commits stay unpushed.
+- Repo `/home/claude/dd-advisor`, remote `publish` = `hawksung1/darkest-ai`; pushed to `main` with `git -c push.negotiate=true push publish HEAD:refs/heads/main` when the head asks (worked 2026-12-10, up to 3ace9fc).
 
 ## State of the code
 - Rust cargo workspace (`crates/`: dd-core, dd-data, dd-save, ddsavelib (vendored), dd-sim, dd-brain, dd-train, dd-app); Python skeleton removed; `dd-core` holds the ported schema + `enforce_legal` with tests. Checks `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass locally (Linux). CI (`.github/workflows/ci.yml`, also `workflow_dispatch`) runs them on ubuntu + windows and uploads release tools as artifact `windows-tools` (14 days).
@@ -48,7 +48,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Training-speedup research agent: `docs/research/training-speedup.md` (file exists, uncommitted at last check).
 - Prior-art/data-sources agent: `docs/research/prior-art-and-data-sources.md` (not present yet).
 - Uncommitted edit to `docs/roadmap.md` by another agent at last check.
-- All commits are local and unpushed.
+- Commits up to 3ace9fc are on `publish/main`.
 
 ## Pending user decisions (`docs/adr/0001...` section 6, `docs/design.md` section 8)
 1. (Done 2026-12-09: ADR 0001 accepted.)
