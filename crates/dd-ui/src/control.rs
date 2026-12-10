@@ -105,12 +105,17 @@ impl EmergencyStop {
     /// Latches the stop (and starts a new epoch). Safe from any thread,
     /// any number of times.
     pub fn trigger(&self) {
-        let _ = self
-            .0
-            .0
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| {
-                Some((((v >> 1) + 1) << 1) | 1)
-            });
+        // Plain CAS loop (`fetch_update` is deprecated on newer toolchains,
+        // its replacement does not exist on the MSRV).
+        let a = &self.0.0;
+        let mut v = a.load(Ordering::SeqCst);
+        loop {
+            let next = (((v >> 1) + 1) << 1) | 1;
+            match a.compare_exchange_weak(v, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => break,
+                Err(cur) => v = cur,
+            }
+        }
     }
 
     pub fn is_stopped(&self) -> bool {
