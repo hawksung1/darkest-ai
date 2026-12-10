@@ -1,0 +1,54 @@
+//! Shared helpers for the integration tests. Not every test file uses every
+//! helper.
+#![allow(dead_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use dd_save::Document;
+
+/// `tests/fixtures/upstream`: the save files of robojumper/DarkestDungeonSaveEditor
+/// (see `tests/fixtures/upstream/ATTRIBUTION.md`).
+pub fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upstream")
+}
+
+/// Every fixture file (`<set>/<file>`), sorted.
+pub fn all_fixture_files() -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for set in fs::read_dir(fixtures_dir()).unwrap() {
+        let set = set.unwrap().path();
+        if set.is_dir() {
+            for file in fs::read_dir(&set).unwrap() {
+                files.push(file.unwrap().path());
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+/// Path of one fixture, `set` being the folder name.
+pub fn fixture_path(set: &str, file: &str) -> PathBuf {
+    fixtures_dir().join(set).join(file)
+}
+
+/// Decode one fixture.
+pub fn fixture(set: &str, file: &str) -> Document {
+    Document::read(&fixture_path(set, file)).unwrap_or_else(|e| panic!("{set}/{file}: {e}"))
+}
+
+/// A unique scratch directory under the system temp dir (tests only; never a
+/// game or save folder).
+pub fn scratch_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "dd-save-test-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
