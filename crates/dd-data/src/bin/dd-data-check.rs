@@ -10,10 +10,13 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use dd_data::{LoadOptions, SummaryOptions, default_install_dir, load_dir_with};
+use dd_data::{
+    LoadOptions, ProbeOptions, SummaryOptions, default_install_dir, load_dir_with, probe,
+};
 
 const USAGE: &str = "\
 usage: dd-data-check [--strict] [--deny-unknown] [--max N] [INSTALL_DIR]
+       dd-data-check --probe [--summary-only] [--max N] [INSTALL_DIR]
 
 Loads the Darkest Dungeon 1 data files under INSTALL_DIR and prints a summary.
 INSTALL_DIR defaults to $DD_GAME_DIR, else F:\\steam\\steamapps\\common\\DarkestDungeon.
@@ -21,12 +24,19 @@ INSTALL_DIR defaults to $DD_GAME_DIR, else F:\\steam\\steamapps\\common\\Darkest
   --strict         exit 1 as soon as any error-level issue exists (prints the first)
   --deny-unknown   with --strict, unknown fields and records also fail
   --max N          items to list per section (default 15)
+  --probe          check the parser's guessed semantics (target prefixes, .move order,
+                   valueless keys, crit records, effect keys, JSON key names): prints the
+                   parsed values, a PASS/UNKNOWN verdict per guess, then a compact redacted
+                   PASTE-BACK SUMMARY (no names, ids or paths) to send back
+  --summary-only   with --probe, print only the paste-back summary
   -h, --help       this text";
 
 fn main() -> ExitCode {
     let mut opts = LoadOptions::default();
     let mut summary = SummaryOptions::default();
     let mut path: Option<PathBuf> = None;
+    let mut probe_mode = false;
+    let mut summary_only = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_string_lossy().as_ref() {
@@ -35,6 +45,8 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             "--strict" => opts.strict = true,
+            "--probe" => probe_mode = true,
+            "--summary-only" => summary_only = true,
             "--deny-unknown" => opts.deny_unknown = true,
             "--max" => match args
                 .next()
@@ -57,7 +69,36 @@ fn main() -> ExitCode {
             }
         }
     }
+    if summary_only && !probe_mode {
+        eprintln!("--summary-only needs --probe\n{USAGE}");
+        return ExitCode::from(2);
+    }
     let path = path.unwrap_or_else(default_install_dir);
+    if probe_mode {
+        return match load_dir_with(&path, &LoadOptions::default()) {
+            Ok(data) => {
+                let report = probe(
+                    &data,
+                    &ProbeOptions {
+                        max_items: summary.max_items,
+                    },
+                );
+                if !summary_only {
+                    println!("{}", report.details);
+                    println!("===== PASTE-BACK SUMMARY (copy everything between the lines) =====");
+                }
+                print!("{}", report.summary);
+                if !summary_only {
+                    println!("===== END OF PASTE-BACK SUMMARY =====");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     match load_dir_with(&path, &opts) {
         Ok(data) => {
             print!("{}", data.summary(&summary));

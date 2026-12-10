@@ -2,8 +2,12 @@
 //!
 //! The binary decoder is the vendored `ddsavelib` (see its `PROVENANCE.md`);
 //! this module is the only code that talks to it, so its types never leak out.
-//! Decoding never panics on bad input (the upstream library verifies offsets and
-//! sizes and returns errors), and it never writes anything.
+//! The upstream library verifies most offsets and sizes and returns errors, but
+//! a few malformed inputs can still make it panic; [`Document::from_bytes`]
+//! catches that and returns [`DecodeError::DecoderPanic`], so bad input is an
+//! error, never a crash. (The default panic hook still prints a panic line to
+//! stderr when that happens; a binary that must stay quiet installs its own
+//! hook, as `dd-save-dump` does.) Decoding never writes anything.
 
 use std::fmt;
 use std::path::Path;

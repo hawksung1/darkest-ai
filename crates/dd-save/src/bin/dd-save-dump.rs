@@ -15,6 +15,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dd_save::folder::points_at_profile_zero;
 use dd_save::redact::{echoable_file_name, redacted_summary};
@@ -24,7 +25,22 @@ const USAGE: &str = "usage: dd-save-dump [--allow-profile-0] <persist.*.json>\n\
 Prints a redacted summary (no names, no Steam ids, no paths) of one Darkest Dungeon save file.\n\
 Read-only. Paths through profile_0 are refused unless --allow-profile-0 is given.";
 
+/// Set while the vendored decoder runs. It can panic on a damaged file; that
+/// panic is caught and reported as a normal error, so the default hook's
+/// message (which names a source location and may quote offsets) is not printed.
+static DECODING: AtomicBool = AtomicBool::new(false);
+
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|_| {
+        if !DECODING.load(Ordering::SeqCst) {
+            // Never the payload or location: nothing from the save may leak.
+            eprintln!("dd-save-dump: internal error (details withheld)");
+        }
+    }));
+}
+
 fn main() -> ExitCode {
+    install_panic_hook();
     let mut allow_profile_0 = false;
     let mut file: Option<PathBuf> = None;
     for arg in std::env::args_os().skip(1) {
@@ -72,7 +88,10 @@ fn main() -> ExitCode {
 fn run(path: &Path) -> Result<String, String> {
     let bytes =
         fsio::read_file(path).map_err(|e| format!("cannot read the file ({})", e.kind()))?;
-    let doc = Document::from_bytes(&bytes).map_err(|e| match e {
+    DECODING.store(true, Ordering::SeqCst);
+    let decoded = Document::from_bytes(&bytes);
+    DECODING.store(false, Ordering::SeqCst);
+    let doc = decoded.map_err(|e| match e {
         DecodeError::UnknownField(name) => match dd_save::redact::safe_id(&name) {
             Some(safe) => {
                 format!("cannot identify the type of field `{safe}` (newer than the decoder)")

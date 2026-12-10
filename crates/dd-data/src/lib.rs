@@ -29,6 +29,7 @@ pub mod effects;
 pub mod hero;
 pub mod loader;
 pub mod monster;
+pub mod probe;
 pub mod quirks;
 pub mod rules;
 pub mod summary;
@@ -47,6 +48,7 @@ pub use loader::{
     DEFAULT_INSTALL_DIR, GameData, INSTALL_DIR_ENV, LoadOptions, default_install_dir, load_dir,
     load_dir_with,
 };
+pub use probe::{ProbeOptions, ProbeReport, Verdict, probe};
 pub use summary::SummaryOptions;
 pub use values::{IntRange, MoveSpec, Percent, RankSet, TargetSpec};
 

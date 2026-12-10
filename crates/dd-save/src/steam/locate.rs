@@ -380,10 +380,12 @@ pub fn list_profiles(fs: &dyn SteamFs, remote: &Path) -> Vec<ProfileDir> {
         .filter_map(|name| {
             let id = ProfileId::from_dir_name(&name)?;
             let path = remote.join(&name);
-            fs.is_dir(&path).then_some(ProfileDir { id, path })
+            fs.is_dir(&path)
+                .then(|| ProfileDir::new(id, path).ok())
+                .flatten()
         })
         .collect();
-    profiles.sort_by_key(|p| p.id);
+    profiles.sort_by_key(ProfileDir::id);
     profiles
 }
 
@@ -495,7 +497,7 @@ mod tests {
         );
         let account = d.account().unwrap();
         assert_eq!(account.id, "111");
-        let ids: Vec<u8> = d.profiles().iter().map(|p| p.id.0).collect();
+        let ids: Vec<u8> = d.profiles().iter().map(|p| p.id().0).collect();
         assert_eq!(ids, [0, 1, 9]);
         assert!(d.notes.is_empty(), "{:?}", d.notes);
     }
@@ -511,7 +513,7 @@ mod tests {
         let names: Vec<String> = selector
             .selectable(d.profiles())
             .iter()
-            .map(|p| p.id.to_string())
+            .map(|p| p.id().to_string())
             .collect();
         assert_eq!(names, ["profile_1", "profile_9"]);
         assert!(selector.open(d.profiles(), ProfileId(0)).is_err());
@@ -557,7 +559,7 @@ mod tests {
         };
         let d = detect(&config, &fs, &reg, &[]);
         assert_eq!(d.game_dir.as_deref(), Some(Path::new("/custom/game")));
-        let ids: Vec<u8> = d.profiles().iter().map(|p| p.id.0).collect();
+        let ids: Vec<u8> = d.profiles().iter().map(|p| p.id().0).collect();
         assert_eq!(ids, [2]);
     }
 

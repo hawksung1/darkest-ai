@@ -131,10 +131,11 @@ pub fn list_dir(path: &Path) -> io::Result<Vec<DirEntryInfo>> {
     Ok(out)
 }
 
-/// The canonical form of `path` (symlinks and junctions resolved), if it
-/// exists. Used only to check where a path really points.
-pub fn canonicalize(path: &Path) -> Option<std::path::PathBuf> {
-    std::fs::canonicalize(path).ok()
+/// The canonical form of `path` (symlinks and junctions resolved). Used only
+/// to check where a path really points; the error tells "does not exist"
+/// from "exists but cannot be resolved".
+pub fn canonicalize_io(path: &Path) -> io::Result<std::path::PathBuf> {
+    std::fs::canonicalize(path)
 }
 
 /// Whether `path` is an existing directory.

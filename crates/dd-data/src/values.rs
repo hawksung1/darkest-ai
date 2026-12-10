@@ -53,7 +53,7 @@ pub struct IntRange {
 }
 
 /// A set of formation ranks 1..=4 (1 is the front rank).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct RankSet(u8);
 
 impl RankSet {
@@ -121,7 +121,7 @@ impl fmt::Display for RankSet {
 /// meaning of the prefixes comes from third-party notes and is **not yet
 /// verified against the game**: `@` marks the performer's own side, `~` marks
 /// an area (all listed ranks), `?` is carried through without interpretation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct TargetSpec {
     /// Ranks listed after the prefixes.
     pub ranks: RankSet,

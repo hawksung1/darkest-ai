@@ -130,16 +130,8 @@ pub fn load_dir_with(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<GameD
         root: root.to_path_buf(),
         ..GameData::default()
     };
-    let mut found = Vec::new();
-    let mut walk_diag = Diagnostics::new();
-    walk(root, Path::new(""), 0, &mut found, &mut walk_diag);
+    let (found, walk_diag) = discover(root);
     data.report.absorb(walk_diag, Path::new(""));
-    // Base game first, DLC after, each group sorted by path.
-    found.sort_by(|a, b| {
-        let a_dlc = a.rel.starts_with("dlc");
-        let b_dlc = b.rel.starts_with("dlc");
-        a_dlc.cmp(&b_dlc).then_with(|| a.rel.cmp(&b.rel))
-    });
 
     for f in &found {
         let mut diag = Diagnostics::new();
@@ -230,11 +222,27 @@ pub fn load_dir_with(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<GameD
     Ok(data)
 }
 
-struct Found {
-    rel: PathBuf,
-    kind: FileKind,
-    id: String,
-    family: Option<String>,
+/// A data file found under the install root.
+pub(crate) struct Found {
+    pub(crate) rel: PathBuf,
+    pub(crate) kind: FileKind,
+    pub(crate) id: String,
+    pub(crate) family: Option<String>,
+}
+
+/// Lists the data files under `root` in load order: base game first, DLC
+/// after, each group sorted by path. Read-only; problems go to the returned
+/// diagnostics.
+pub(crate) fn discover(root: &Path) -> (Vec<Found>, Diagnostics) {
+    let mut found = Vec::new();
+    let mut diag = Diagnostics::new();
+    walk(root, Path::new(""), 0, &mut found, &mut diag);
+    found.sort_by(|a, b| {
+        let a_dlc = a.rel.starts_with("dlc");
+        let b_dlc = b.rel.starts_with("dlc");
+        a_dlc.cmp(&b_dlc).then_with(|| a.rel.cmp(&b.rel))
+    });
+    (found, diag)
 }
 
 fn walk(root: &Path, rel: &Path, depth: usize, out: &mut Vec<Found>, diag: &mut Diagnostics) {
@@ -356,7 +364,7 @@ fn insert_unique<T>(
     }
 }
 
-fn read_text(path: &Path, diag: &mut Diagnostics) -> Option<String> {
+pub(crate) fn read_text(path: &Path, diag: &mut Diagnostics) -> Option<String> {
     match fs::metadata(path) {
         Ok(m) if m.len() > MAX_FILE_BYTES => {
             diag.error(

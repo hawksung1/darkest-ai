@@ -11,8 +11,20 @@
 //! The watcher only observes: it opens no save file, writes nothing, and a
 //! [`SaveFolder`] (which has passed the `profile_0` guard) is the only way to
 //! create one.
+//!
+//! # Errors are never dropped
+//!
+//! The OS backend can report two things besides ordinary events: an error
+//! (`notify::Error`), and a "rescan" notice meaning that events were lost (the
+//! inotify queue or the Windows `ReadDirectoryChangesW` buffer overflowed).
+//! Both are surfaced by [`SaveWatcher::next_changes`] as `Err`:
+//! [`WatchError::Backend`] and [`WatchError::EventsLost`]. After either, a
+//! consumer must treat every save file as possibly changed and re-read them
+//! all ([`WatchError::requires_rescan`]); waiting for the next event could wait
+//! forever for a change that already happened. Changes that were already
+//! debounced are not lost: they are returned by the next call.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -20,7 +32,7 @@ use std::time::{Duration, Instant};
 use notify::event::{AccessKind, AccessMode};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::folder::{SaveFolder, SaveKind};
+use crate::folder::{FolderError, SaveFolder, SaveKind};
 
 /// Default quiet interval before a change is reported.
 pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(50);
@@ -147,14 +159,41 @@ impl Debouncer {
 pub enum WatchError {
     /// The OS watcher could not be created or attached to the folder.
     Notify(notify::Error),
+    /// The folder failed the `profile_0` check (it may have been retargeted
+    /// since it was opened).
+    Folder(FolderError),
+    /// The OS watcher reported an error while running. Events may have been
+    /// lost: re-read every save file.
+    Backend(notify::Error),
+    /// The OS said events were lost (queue or buffer overflow, "rescan"). Any
+    /// save file may have changed: re-read every one.
+    EventsLost,
     /// The event channel closed (the OS watcher stopped).
     Disconnected,
+}
+
+impl WatchError {
+    /// Whether the consumer must re-read all save files after this error
+    /// because a change may have been missed.
+    pub fn requires_rescan(&self) -> bool {
+        matches!(self, WatchError::Backend(_) | WatchError::EventsLost)
+    }
 }
 
 impl fmt::Display for WatchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             WatchError::Notify(e) => write!(f, "cannot watch the save folder: {e}"),
+            WatchError::Folder(e) => write!(f, "refusing to watch the save folder: {e}"),
+            WatchError::Backend(e) => {
+                write!(
+                    f,
+                    "the file watcher reported an error (re-read all saves): {e}"
+                )
+            }
+            WatchError::EventsLost => {
+                f.write_str("the file watcher lost events (overflow); re-read all saves")
+            }
             WatchError::Disconnected => f.write_str("the file watcher stopped"),
         }
     }
@@ -168,48 +207,168 @@ impl From<notify::Error> for WatchError {
     }
 }
 
-struct RawEvent {
-    at: Instant,
-    file: String,
-    change: ChangeKind,
+impl From<FolderError> for WatchError {
+    fn from(e: FolderError) -> Self {
+        WatchError::Folder(e)
+    }
+}
+
+/// What the OS callback hands to the consuming side.
+enum RawMsg {
+    Change {
+        at: Instant,
+        file: String,
+        change: ChangeKind,
+    },
+    /// An error from the backend.
+    Error(notify::Error),
+    /// A rescan notice: events were lost.
+    Lost,
+}
+
+/// Turn one backend result into messages. Pure, so the error and overflow
+/// paths are unit-tested without an OS watcher.
+fn translate(res: notify::Result<Event>, at: Instant) -> Vec<RawMsg> {
+    match res {
+        Err(e) => vec![RawMsg::Error(e)],
+        Ok(event) => {
+            let mut out = Vec::new();
+            // A rescan notice is `EventKind::Other` with a flag, and has no
+            // paths: it must be checked before the kind is classified.
+            if event.need_rescan() {
+                out.push(RawMsg::Lost);
+            }
+            out.extend(
+                classify(&event)
+                    .into_iter()
+                    .map(|(file, change)| RawMsg::Change { at, file, change }),
+            );
+            out
+        }
+    }
+}
+
+/// Maximum errors queued between two calls to `next_changes`. Beyond it the
+/// excess is collapsed into one "events lost" notice (and counted), never
+/// silently discarded.
+const MAX_QUEUED_ERRORS: usize = 64;
+
+/// The consuming side: debouncing plus the queue of errors still to report.
+struct Core {
+    rx: Receiver<RawMsg>,
+    debouncer: Debouncer,
+    errors: VecDeque<notify::Error>,
+    lost: bool,
+    collapsed_errors: u64,
+}
+
+impl Core {
+    fn new(rx: Receiver<RawMsg>, debounce: Duration) -> Self {
+        Core {
+            rx,
+            debouncer: Debouncer::new(debounce),
+            errors: VecDeque::new(),
+            lost: false,
+            collapsed_errors: 0,
+        }
+    }
+
+    fn absorb(&mut self, msg: RawMsg) {
+        match msg {
+            RawMsg::Change { at, file, change } => self.debouncer.push(&file, change, at),
+            RawMsg::Lost => self.lost = true,
+            RawMsg::Error(e) => {
+                if self.errors.len() < MAX_QUEUED_ERRORS {
+                    self.errors.push_back(e);
+                } else {
+                    self.collapsed_errors += 1;
+                    self.lost = true;
+                }
+            }
+        }
+    }
+
+    fn next_error(&mut self) -> Option<WatchError> {
+        if let Some(e) = self.errors.pop_front() {
+            return Some(WatchError::Backend(e));
+        }
+        if std::mem::take(&mut self.lost) {
+            return Some(WatchError::EventsLost);
+        }
+        None
+    }
+
+    fn next_changes(&mut self, timeout: Duration) -> Result<Vec<SaveChange>, WatchError> {
+        let give_up = Instant::now() + timeout;
+        loop {
+            while let Ok(msg) = self.rx.try_recv() {
+                self.absorb(msg);
+            }
+            // Errors first: they mean the consumer must rescan. Debounced
+            // changes stay queued and come out on the next call.
+            if let Some(e) = self.next_error() {
+                return Err(e);
+            }
+            let now = Instant::now();
+            let ready = self.debouncer.poll(now);
+            if !ready.is_empty() || now >= give_up {
+                return Ok(ready);
+            }
+            // Sleep until the earlier of: end of timeout, next debounce deadline.
+            let wake = self
+                .debouncer
+                .next_deadline()
+                .map_or(give_up, |d| d.min(give_up));
+            match self.rx.recv_timeout(wake.saturating_duration_since(now)) {
+                Ok(msg) => self.absorb(msg),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    // Report what is already known before the stop.
+                    if let Some(e) = self.next_error() {
+                        return Err(e);
+                    }
+                    return Err(WatchError::Disconnected);
+                }
+            }
+        }
+    }
 }
 
 /// Watches one save folder (non-recursively).
 pub struct SaveWatcher {
     // Held to keep the OS watch alive.
     _watcher: RecommendedWatcher,
-    rx: Receiver<RawEvent>,
-    debouncer: Debouncer,
+    core: Core,
     epoch: Instant,
 }
 
 impl fmt::Debug for SaveWatcher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SaveWatcher")
-            .field("debouncer", &self.debouncer)
+            .field("debouncer", &self.core.debouncer)
             .field("epoch", &self.epoch)
             .finish_non_exhaustive()
     }
 }
 
 impl SaveWatcher {
-    /// Start watching `folder`.
+    /// Start watching `folder`. The folder is checked against `profile_0`
+    /// again first (see [`SaveFolder::verify`]).
     pub fn new(folder: &SaveFolder, debounce: Duration) -> Result<Self, WatchError> {
+        folder.verify()?;
         let (tx, rx) = mpsc::channel();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<Event>| {
             // Stamp on arrival: this is the monotonic time we report.
             let at = Instant::now();
-            let Ok(event) = res else { return };
-            for (file, change) in classify(&event) {
+            for msg in translate(res, at) {
                 // The receiver may be gone during shutdown; that is fine.
-                let _ = tx.send(RawEvent { at, file, change });
+                let _ = tx.send(msg);
             }
         })?;
         watcher.watch(folder.path(), RecursiveMode::NonRecursive)?;
         Ok(SaveWatcher {
             _watcher: watcher,
-            rx,
-            debouncer: Debouncer::new(debounce),
+            core: Core::new(rx, debounce),
             epoch: Instant::now(),
         })
     }
@@ -219,37 +378,21 @@ impl SaveWatcher {
         self.epoch
     }
 
-    /// Wait up to `timeout` for debounced changes. Returns an empty list on a
-    /// quiet timeout.
-    pub fn next_changes(&mut self, timeout: Duration) -> Result<Vec<SaveChange>, WatchError> {
-        let give_up = Instant::now() + timeout;
-        loop {
-            let now = Instant::now();
-            let ready = self.debouncer.poll(now);
-            if !ready.is_empty() {
-                return Ok(ready);
-            }
-            if now >= give_up {
-                return Ok(ready);
-            }
-            // Sleep until the earlier of: end of timeout, next debounce deadline.
-            let wake = self
-                .debouncer
-                .next_deadline()
-                .map_or(give_up, |d| d.min(give_up));
-            match self.rx.recv_timeout(wake.saturating_duration_since(now)) {
-                Ok(raw) => self.absorb(raw),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Err(WatchError::Disconnected),
-            }
-            while let Ok(raw) = self.rx.try_recv() {
-                self.absorb(raw);
-            }
-        }
+    /// How many backend errors were folded into an [`WatchError::EventsLost`]
+    /// because too many were queued at once (they are counted, not dropped).
+    pub fn collapsed_errors(&self) -> u64 {
+        self.core.collapsed_errors
     }
 
-    fn absorb(&mut self, raw: RawEvent) {
-        self.debouncer.push(&raw.file, raw.change, raw.at);
+    /// Wait up to `timeout` for debounced changes. Returns an empty list on a
+    /// quiet timeout.
+    ///
+    /// Returns `Err` for a backend error ([`WatchError::Backend`]) or lost
+    /// events ([`WatchError::EventsLost`]): call it again afterwards (the
+    /// watcher keeps running) and re-read all saves. Pending errors are
+    /// returned before any pending change.
+    pub fn next_changes(&mut self, timeout: Duration) -> Result<Vec<SaveChange>, WatchError> {
+        self.core.next_changes(timeout)
     }
 }
 
@@ -414,5 +557,104 @@ mod tests {
             .len(),
             1
         );
+    }
+
+    fn core() -> (mpsc::Sender<RawMsg>, Core) {
+        let (tx, rx) = mpsc::channel();
+        (tx, Core::new(rx, ms(10)))
+    }
+
+    fn feed(tx: &mpsc::Sender<RawMsg>, res: notify::Result<Event>) {
+        for m in translate(res, Instant::now()) {
+            tx.send(m).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_backend_error_is_reported_not_dropped() {
+        let (tx, mut c) = core();
+        feed(&tx, Err(notify::Error::generic("queue trouble")));
+        match c.next_changes(ms(5)) {
+            Err(WatchError::Backend(e)) => assert!(e.to_string().contains("queue trouble")),
+            other => panic!("{other:?}"),
+        }
+        // Reported once; the watcher keeps working.
+        assert!(c.next_changes(ms(5)).unwrap().is_empty());
+        assert!(WatchError::Backend(notify::Error::generic("x")).requires_rescan());
+    }
+
+    #[test]
+    fn a_rescan_notice_is_reported_as_lost_events() {
+        use notify::event::Flag;
+        let (tx, mut c) = core();
+        // This is what inotify (IN_Q_OVERFLOW) and Windows (buffer overflow)
+        // produce: an `Other` event with the rescan flag and no paths. The old
+        // classifier dropped it as "not a change".
+        feed(&tx, Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
+        feed(&tx, Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan)));
+        assert!(matches!(c.next_changes(ms(5)), Err(WatchError::EventsLost)));
+        // Two notices in a row are one report.
+        assert!(c.next_changes(ms(5)).unwrap().is_empty());
+        assert!(WatchError::EventsLost.requires_rescan());
+        assert!(!WatchError::Disconnected.requires_rescan());
+    }
+
+    #[test]
+    fn an_ordinary_other_event_without_the_flag_is_not_an_error() {
+        let (tx, mut c) = core();
+        feed(&tx, Ok(Event::new(EventKind::Other)));
+        assert!(c.next_changes(ms(5)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn errors_come_first_and_already_seen_changes_are_kept() {
+        let (tx, mut c) = core();
+        let ev = Event::new(EventKind::Modify(notify::event::ModifyKind::Any))
+            .add_path("/x/profile_1/persist.raid.json".into());
+        feed(&tx, Ok(ev));
+        feed(&tx, Err(notify::Error::generic("boom")));
+        assert!(matches!(
+            c.next_changes(ms(50)),
+            Err(WatchError::Backend(_))
+        ));
+        let changes = c.next_changes(ms(100)).unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].file, "persist.raid.json");
+    }
+
+    #[test]
+    fn an_error_storm_is_collapsed_and_counted_never_silently_dropped() {
+        let (tx, mut c) = core();
+        for i in 0..(MAX_QUEUED_ERRORS + 10) {
+            feed(&tx, Err(notify::Error::generic(&format!("e{i}"))));
+        }
+        let mut backend = 0;
+        let mut lost = 0;
+        loop {
+            match c.next_changes(ms(2)) {
+                Err(WatchError::Backend(_)) => backend += 1,
+                Err(WatchError::EventsLost) => lost += 1,
+                Ok(v) => {
+                    assert!(v.is_empty());
+                    break;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+        assert_eq!(backend, MAX_QUEUED_ERRORS);
+        assert_eq!(lost, 1, "the overflow is announced once");
+        assert_eq!(c.collapsed_errors, 10);
+    }
+
+    #[test]
+    fn a_stopped_backend_is_reported_after_pending_errors() {
+        let (tx, mut c) = core();
+        feed(&tx, Err(notify::Error::generic("last words")));
+        drop(tx);
+        assert!(matches!(c.next_changes(ms(5)), Err(WatchError::Backend(_))));
+        assert!(matches!(
+            c.next_changes(ms(5)),
+            Err(WatchError::Disconnected)
+        ));
     }
 }

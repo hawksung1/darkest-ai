@@ -33,6 +33,171 @@ fn words(text: &str) -> BTreeSet<&str> {
         .collect()
 }
 
+/// Words the dump prints as fixed labels (never taken from the save). A save
+/// text value equal to one of these is harmless.
+const FIXED_LABELS: &[&str] = &[
+    "armour",
+    "areas",
+    "battle",
+    "before_turn_save",
+    "bonus",
+    "bounds",
+    "buffs",
+    "build",
+    "bytes",
+    "class",
+    "cooldowns",
+    "corpses",
+    "count",
+    "curio_tracker",
+    "current_turn",
+    "dd-save-dump",
+    "dd_mode",
+    "deaths_door_recovery_debuffs",
+    "deck_based_stage_coach",
+    "depth",
+    "difficulty",
+    "dismissed",
+    "dlc",
+    "dungeon",
+    "embedded",
+    "empty",
+    "endless_wave_highscore",
+    "enemy",
+    "entrance_id_known",
+    "fields",
+    "files",
+    "final_room_id_known",
+    "game",
+    "game_mode",
+    "guid",
+    "guids",
+    "header",
+    "hero",
+    "heroes",
+    "hp",
+    "in",
+    "in_battle",
+    "in_raid",
+    "initiative",
+    "inventory",
+    "kind",
+    "knowledge",
+    "last_party",
+    "length",
+    "map",
+    "max",
+    "monster",
+    "monsters_surprised",
+    "more",
+    "multiplied_enemy_crits",
+    "next_guid",
+    "none",
+    "not",
+    "object",
+    "objects",
+    "option",
+    "options_altered",
+    "party",
+    "party_surprised",
+    "populated",
+    "printed",
+    "provision_warnings",
+    "quest_select_warnings",
+    "quest_type",
+    "quirks",
+    "raid",
+    "raid_dungeon",
+    "redacted",
+    "resolve_xp",
+    "retreat_attempts",
+    "retreats_can_fail",
+    "roster",
+    "round",
+    "save-internal",
+    "shown",
+    "slot",
+    "stacks",
+    "stall",
+    "stall_penalty",
+    "status",
+    "storage",
+    "stress",
+    "stunned",
+    "summary",
+    "text",
+    "top-level",
+    "torchlight",
+    "trinkets",
+    "types",
+    "unknown",
+    "value",
+    "values",
+    "version",
+    "wallet",
+    "weapon",
+    "estate",
+];
+
+/// Every game id the dump is allowed to print, read through the typed views.
+fn printable_ids(doc: &Document) -> BTreeSet<String> {
+    use dd_save::views::{EstateView, MapView, RaidView};
+    let mut out = BTreeSet::new();
+    let mut add = |s: Option<&str>| {
+        if let Some(s) = s {
+            out.insert(s.to_owned());
+        }
+    };
+    if let Ok(raid) = RaidView::new(doc) {
+        add(raid.dungeon());
+        add(raid.quest_type());
+        if let Some(battle) = raid.battle() {
+            for e in battle.enemies() {
+                add(e.monster_class());
+            }
+        }
+    }
+    if let Ok(roster) = RosterView::new(doc) {
+        for h in roster.heroes() {
+            add(h.class_id());
+        }
+    }
+    if let Ok(game) = GameView::new(doc) {
+        add(game.raid_dungeon());
+        add(game.game_mode());
+        for d in game.dlc_names() {
+            add(Some(d));
+        }
+    }
+    if let Ok(estate) = EstateView::new(doc) {
+        for w in estate.wallet() {
+            add(w.kind);
+        }
+    }
+    let _ = MapView::new(doc); // map areas print numbers only
+    out
+}
+
+fn all_field_names(doc: &Document) -> BTreeSet<String> {
+    fn walk(node: &dd_save::Node, out: &mut BTreeSet<String>) {
+        out.insert(node.name.clone());
+        match &node.value {
+            Value::Object(o) => o.nodes().iter().for_each(|n| walk(n, out)),
+            Value::Embedded(d) => walk(d.root(), out),
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(doc.root(), &mut out);
+    out
+}
+
+/// A player-chosen name that happens to equal a game id (for example a hero
+/// called "crusader") is indistinguishable from the id; that is not a leak.
+fn is_game_id_collision(text: &str) -> bool {
+    text.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+}
+
 #[test]
 fn no_player_text_reaches_the_summary_of_any_fixture() {
     let mut checked_names = 0;
@@ -63,23 +228,43 @@ fn no_player_text_reaches_the_summary_of_any_fixture() {
             }
         }
 
-        // Stronger: every word of the summary that also occurs as a text value in
-        // the save must be a game id the dump prints on purpose; none may come
-        // from a field the summary does not handle as an id. Enforce by checking
-        // against the set of words that a dump of a text-free copy would print.
+        // Stronger: a word of the summary that also occurs as a text value in the
+        // save must be a game id the dump prints on purpose (read here through
+        // the views, independently of the summary code), a field name of this
+        // save, or one of the dump's fixed labels. Any other text value reaching
+        // the summary fails the test, including single-word ASCII player text.
         let strings = all_strings(&doc);
-        for word in words(&summary) {
-            if strings.contains(word) && !word.is_ascii() {
-                panic!("{path:?}: non-ASCII text value {word:?} in summary");
+        let allowed = printable_ids(&doc);
+        let field_names = all_field_names(&doc);
+        // (The banner line is fixed text, not data; the rest is checked.)
+        let after_banner = summary.split_once('\n').map_or("", |(_, rest)| rest);
+        for word in words(after_banner) {
+            if strings.contains(word)
+                && !allowed.contains(word)
+                && !field_names.contains(word)
+                && !FIXED_LABELS.contains(&word)
+            {
+                panic!(
+                    "{path:?}: text value {word:?} reached the summary but is not a printable game id"
+                );
             }
+        }
+        // The allow-list itself must not hold player text.
+        for text in &player_text {
+            assert!(
+                !allowed.contains(text.as_str()) || is_game_id_collision(text),
+                "{path:?}: player text {text:?} is among the printable ids"
+            );
         }
         // No paths, no long digit runs (Steam ids are 17 digits), no usernames.
         assert!(
             !summary.contains('/') && !summary.contains('\\'),
             "{path:?}"
         );
+        // (The banner line names what is excluded, so it is skipped here.)
+        let body: String = summary.lines().skip(1).collect::<Vec<_>>().join("\n");
         assert!(
-            !summary.contains("userdata") && !summary.contains("Steam"),
+            !body.contains("userdata") && !body.contains("Steam"),
             "{path:?}"
         );
         let digits = summary
@@ -87,7 +272,7 @@ fn no_player_text_reaches_the_summary_of_any_fixture() {
             .map(str::len)
             .max()
             .unwrap_or(0);
-        assert!(digits < 11, "{path:?}: long number in summary");
+        assert!(digits <= 8, "{path:?}: long number in summary");
     }
     assert!(
         checked_names > 50,
@@ -173,4 +358,60 @@ fn the_cli_runs_on_every_fixture() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+}
+
+/// A damaged save can make the vendored decoder panic (caught inside dd-save).
+/// The binary must then print only its own error line, not the default panic
+/// message with a source location.
+#[test]
+fn a_decoder_panic_on_a_damaged_save_stays_quiet_on_stderr() {
+    let exe = env!("CARGO_BIN_EXE_dd-save-dump");
+    let scratch = common::scratch_dir("panic-quiet");
+    let mut bytes =
+        std::fs::read(common::fixture_path("added_buffs", "persist.roster.json")).unwrap();
+    // One flipped byte found by the mutation search; it makes the decoder index
+    // out of range (a caught panic) as of the vendored revision. If the decoder
+    // is hardened further this may become a plain error, which is fine too.
+    assert_eq!(bytes[375_480], 236, "fixture changed; refresh the offset");
+    bytes[375_480] = 135;
+    let broken = scratch.join("persist.roster.json");
+    std::fs::write(&broken, &bytes).unwrap();
+    let panics = matches!(
+        Document::from_bytes(&bytes),
+        Err(dd_save::DecodeError::DecoderPanic)
+    );
+    let out = Command::new(exe).arg(&broken).output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+    assert!(
+        !stderr.contains("panicked")
+            && !stderr.contains(".rs:")
+            && !stderr.contains("RUST_BACKTRACE"),
+        "default panic output leaked: {stderr}"
+    );
+    assert!(!stderr.contains(scratch.to_str().unwrap()));
+    if panics {
+        assert!(stderr.contains("damaged"), "{stderr}");
+    }
+    std::fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// Steam ids in a file name are not echoed by the CLI.
+#[test]
+fn the_cli_does_not_echo_a_steam_id_file_name() {
+    let exe = env!("CARGO_BIN_EXE_dd-save-dump");
+    let scratch = common::scratch_dir("steamid-name");
+    let file = scratch.join("persist.76561198000000000.json");
+    std::fs::copy(
+        common::fixture_path("profile1", "persist.roster.json"),
+        &file,
+    )
+    .unwrap();
+    let out = Command::new(exe).arg(&file).output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(!text.contains("7656119"), "{text}");
+    assert!(!text.contains("file: "), "{text}");
+    std::fs::remove_dir_all(&scratch).unwrap();
 }

@@ -33,4 +33,27 @@ Tags: **[confirmed-install]** seen in the user's install survey (`game-install-i
 - Duplicate class ids across base game and DLC/Arena copies: the first (base game, then sorted DLC paths) wins and a warning is recorded. rl-sim also uses "base wins". [partial]
 
 ## How to validate on the real install
-Run `cargo run -p dd-data --bin dd-data-check -- "F:\steam\steamapps\common\DarkestDungeon"` (read-only). Expect: zero error-level issues; counts near the survey (about 15 base heroes plus DLC classes, 254 monster info files, 165 base brains); unknown-field and unknown-record lists showing what to add; zero or few unresolved references. Paste the output back to the head; each unknown key or error is a parser fix, not a data problem.
+Run `cargo run -p dd-data --bin dd-data-check -- "F:\steam\steamapps\common\DarkestDungeon"` (read-only), then the same with `--probe` (see below). Expect: zero error-level issues; counts near the survey (about 15 base heroes plus DLC classes, 254 monster info files, 165 base brains); unknown-field and unknown-record lists showing what to add; zero or few unresolved references. Paste the output back to the head; each unknown key or error is a parser fix, not a data problem.
+
+## `dd-data-check --probe`: one verdict per guess
+`--probe` (module `dd_data::probe`, read-only) re-lexes the hero, monster and effect files and checks each guess above against the data. `PASS` means the files fit the guess and nothing contradicts it (consistency, not proof); `UNKNOWN` means the files cannot settle it, contradict it, or have nothing to check. It prints the parsed values (with game ids, for tooltip comparison) and a redacted paste-back summary (counts, shapes, schema key names; no names, ids or paths beyond the install folder name).
+
+| Check id | Guess | PASS when | Why it can stay UNKNOWN |
+|---|---|---|---|
+| `target-unquoted` | `.target` / `.launch` are bare tokens | at least one rank value and none quoted | a quoted value is a parse error today |
+| `target-at` | `@` = own side | at least one heal with `@`, no heal without it, no attack with it | utility skills are not classified |
+| `target-tilde` | `~` = area over two or more ranks | `~` used, never with fewer than 2 ranks | which ranks it hits needs a tooltip |
+| `target-question` | `?` is a special mode, not interpreted | never | no data criterion |
+| `move-order` | `.move a b` = (backward, forward) | never | direction needs a tooltip |
+| `valueless-true` | a key without a value is true | some key is written both valueless and `true`, and none valueless and `false` | many files only use valueless keys that never appear as booleans |
+| `crit-record-skill` | no hero `crit` record matters | no crit-like unmodelled record | fields are printed when present |
+| `crit-record-rules` | `monster_crit` / `player_crit` have our four keys | all four parsed, no extra keys | |
+| `crit-multiplier-table` | the first table entry is the multiplier | each table has exactly one entry | with more entries a real crit must be compared |
+| `effect-keys` | `KNOWN_EFFECT_KEYS` covers the install | no effect key outside the list | |
+| `json-rule-keys` | the `rules.json` keys dd-sim reads exist | none missing (`probe::SIM_RULE_KEYS`, mirror of dd-sim) | add a key there when dd-sim reads a new one |
+| `json-schema` | buff/quirk/trait/brain/rules key names | no unknown JSON key, no shape/type problem | |
+| `json-buff-stats` | buff stat names match the sim's table | never | the table lives in dd-sim |
+| `json-brain-desires` | all desire types known | no unknown desire | |
+| `percent-scale` | `.prot` in [0, 1]; `.def` as percent points | ranges fit | |
+
+Open item: `SIM_RULE_KEYS` duplicates the key names in `dd-sim/src/rules.rs`; a test in dd-sim could assert the two lists agree.

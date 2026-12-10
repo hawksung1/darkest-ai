@@ -7,7 +7,8 @@
 //! * Text values are never printed generically. Only fields that hold game ids
 //!   (hero class, monster class, dungeon, quest type, buff and quirk ids,
 //!   wallet currencies, DLC ids) are printed, and each id still passes
-//!   [`safe_id`], which rejects anything that is not a short ASCII identifier.
+//!   [`safe_id`], which rejects anything that is not a short ASCII identifier
+//!   and anything with a long digit run (a Steam id or account id).
 //! * Field names are printed only at the top level, and also pass [`safe_id`]
 //!   (a name with other characters becomes `<name>`).
 //! * Player-text accessors (`player_name`, `player_estate_name`) are not called
@@ -15,8 +16,13 @@
 //! * The input path is not part of the output; only a file name of the form
 //!   `persist.<id>.json` is echoed.
 //!
+//! * The numbers that are printed are game state and save-internal counters
+//!   (hero and battle guids, round numbers, hp). The banner says so.
+//!
 //! `tests/dump_redaction.rs` checks the summary of every fixture against all the
-//! player text found in it.
+//! player text found in it: every word of the summary that also occurs as a
+//! text value in the save must be one of the game ids the dump is allowed to
+//! print, a field name, or a fixed label.
 
 use std::fmt::Write as _;
 
@@ -24,14 +30,26 @@ use crate::dson::{Document, Node, Value};
 use crate::folder::SaveKind;
 use crate::views::{EstateView, GameView, MapView, RaidView, RosterView};
 
-/// An id that is safe to print: 1 to 48 characters from `[A-Za-z0-9_-]`.
+/// Longest run of ASCII digits allowed in a printed id. Steam account ids have
+/// up to 10 digits and Steam ids 17, and nothing the game names has more than a
+/// few, so longer runs are never echoed.
+pub const MAX_DIGIT_RUN: usize = 7;
+
+/// An id that is safe to print: 1 to 48 characters from `[A-Za-z0-9_-]`, with
+/// no run of more than [`MAX_DIGIT_RUN`] digits (so a Steam id used as a file
+/// or field name does not slip through).
 pub fn safe_id(text: &str) -> Option<&str> {
-    let ok = !text.is_empty()
+    let charset_ok = !text.is_empty()
         && text.len() <= 48
         && text
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    ok.then_some(text)
+    let longest_digit_run = text
+        .split(|c: char| !c.is_ascii_digit())
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    (charset_ok && longest_digit_run <= MAX_DIGIT_RUN).then_some(text)
 }
 
 fn id(text: Option<&str>) -> String {
@@ -90,7 +108,7 @@ pub fn redacted_summary(doc: &Document, kind: Option<&SaveKind>, byte_len: usize
     };
     let _ = writeln!(
         out,
-        "dd-save-dump: redacted summary (no names, no ids, no paths)"
+        "dd-save-dump: redacted summary (no player names, no Steam ids, no paths; save-internal guids are shown)"
     );
     let _ = writeln!(
         out,
@@ -320,7 +338,14 @@ mod tests {
 
     #[test]
     fn safe_ids_are_short_ascii_identifiers() {
-        for ok in ["crusader", "cultist_shrouded_D", "a-b", "x1"] {
+        for ok in [
+            "crusader",
+            "cultist_shrouded_D",
+            "a-b",
+            "x1",
+            "tier_1234567",
+            "a1b2c3d4e5f6",
+        ] {
             assert_eq!(safe_id(ok), Some(ok));
         }
         for bad in [
@@ -331,6 +356,10 @@ mod tests {
             "a/b",
             "C:\\x",
             &"a".repeat(49),
+            // A Steam id or account id must not be echoed, alone or inside a name.
+            "76561198000000000",
+            "1234567890",
+            "hero_12345678",
         ] {
             assert_eq!(safe_id(bad), None, "{bad:?}");
         }
@@ -354,9 +383,45 @@ mod tests {
             "persist.my hero.json",
             "persist.한글.json",
             "steam_init.json",
+            // A Steam id in the file name is never echoed.
+            "persist.76561198000000000.json",
+            "persist.1234567890.json",
         ] {
             assert_eq!(echoable_file_name(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_banner_does_not_claim_more_than_it_does() {
+        let doc = Document {
+            revision: 0,
+            root: Node {
+                name: "base_root".into(),
+                value: Value::Object(crate::dson::Object { nodes: vec![] }),
+            },
+        };
+        let summary = redacted_summary(&doc, None, 0);
+        let first = summary.lines().next().unwrap();
+        // Guids are printed, so "no ids" would be wrong; the banner names what
+        // is really excluded.
+        assert!(first.contains("no player names") && first.contains("no Steam ids"));
+        assert!(first.contains("no paths") && first.contains("guids"));
+        assert!(!first.contains("no ids"));
+    }
+
+    #[test]
+    fn a_steam_id_as_the_kind_is_redacted() {
+        let doc = Document {
+            revision: 0,
+            root: Node {
+                name: "base_root".into(),
+                value: Value::Object(crate::dson::Object { nodes: vec![] }),
+            },
+        };
+        let kind = SaveKind::Other("76561198000000000".into());
+        let summary = redacted_summary(&doc, Some(&kind), 0);
+        assert!(!summary.contains("7656119"), "{summary}");
+        assert!(summary.contains("kind: <redacted>"), "{summary}");
     }
 
     #[test]

@@ -8,15 +8,23 @@
 //!   profile explicitly with [`ProfileSelector::select`].
 //! * Choosing `profile_0` fails with [`FolderError::ProfileZeroRefused`] unless
 //!   the selector was built with [`ProfileSelector::allow_profile_0`].
-//! * [`SaveFolder::open`] applies the same rule to any path (also following
-//!   symlinks and junctions), so a manual override cannot point at `profile_0`
-//!   by accident either.
+//! * Every way in applies the same rule to the **resolved** path, not to a
+//!   claimed id: [`ProfileSelector::select`], [`ProfileSelector::open`],
+//!   [`SaveFolder::open`] and again on every [`SaveFolder::list`] /
+//!   [`SaveFolder::load`] (the target of a link can change between calls). The
+//!   check looks at the path as given and at its canonical form (symlinks and
+//!   junctions resolved, `\\?\` / UNC prefixes, on-disk case), and it ignores
+//!   ASCII case and the trailing dots, spaces and `:stream` suffixes that
+//!   Windows drops from file names. A path that exists but cannot be resolved
+//!   is refused too (fail closed).
+//! * [`ProfileDir`] has private fields and one validated constructor, so a
+//!   "profile_1" label cannot be attached to the `profile_0` folder by hand.
 //!
 //! A [`SaveFolder`] only offers reads (see [`crate::fsio`]).
 
 use std::fmt;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::decode::{DecodeError, RetryPolicy};
@@ -62,12 +70,47 @@ impl fmt::Display for ProfileId {
 }
 
 /// A profile folder that was found on disk.
+///
+/// The fields are private: the only way to build one is [`ProfileDir::new`],
+/// which checks that the folder name really is `profile_<id>`. Whether the
+/// folder *resolves* to `profile_0` is decided when it is selected or opened,
+/// against the file system as it is then.
+///
+/// ```compile_fail
+/// use dd_save::{ProfileDir, ProfileId};
+/// // Fields are private: a hand-built entry cannot label `profile_0` as slot 1.
+/// let _ = ProfileDir { id: ProfileId(1), path: "/x/remote/profile_0".into() };
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfileDir {
+    id: ProfileId,
+    path: PathBuf,
+}
+
+impl ProfileDir {
+    /// A profile folder entry. Fails with [`FolderError::ProfileDirMismatch`]
+    /// unless the last component of `path` is exactly `profile_<id>`.
+    pub fn new(id: ProfileId, path: impl Into<PathBuf>) -> Result<Self, FolderError> {
+        let path = path.into();
+        let named_like_id = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == id.dir_name());
+        if !named_like_id {
+            return Err(FolderError::ProfileDirMismatch(id));
+        }
+        Ok(ProfileDir { id, path })
+    }
+
     /// Slot number.
-    pub id: ProfileId,
+    pub fn id(&self) -> ProfileId {
+        self.id
+    }
+
     /// Full path of the folder.
-    pub path: PathBuf,
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// Errors from profile selection and folder access.
@@ -81,6 +124,9 @@ pub enum FolderError {
     Io(io::Error),
     /// The file name is not a save file name.
     NotASaveFile(String),
+    /// A [`ProfileDir`] was built with a path whose folder name is not
+    /// `profile_<id>`.
+    ProfileDirMismatch(ProfileId),
 }
 
 impl fmt::Display for FolderError {
@@ -92,6 +138,9 @@ impl fmt::Display for FolderError {
             FolderError::NoSuchProfile(id) => write!(f, "{id} was not found"),
             FolderError::Io(e) => write!(f, "cannot read save folder: {e}"),
             FolderError::NotASaveFile(name) => write!(f, "`{name}` is not a persist.*.json file"),
+            FolderError::ProfileDirMismatch(id) => {
+                write!(f, "the folder name does not match {id}")
+            }
         }
     }
 }
@@ -117,7 +166,8 @@ impl ProfileSelector {
         self
     }
 
-    /// Pick `id` from the profiles found on disk.
+    /// Pick `id` from the profiles found on disk. Refuses `profile_0` both by
+    /// id and by where the folder really points (see the module docs).
     pub fn select<'a>(
         &self,
         available: &'a [ProfileDir],
@@ -126,49 +176,86 @@ impl ProfileSelector {
         if id.is_zero() && !self.allow_profile_0 {
             return Err(FolderError::ProfileZeroRefused);
         }
-        available
+        let dir = available
             .iter()
             .find(|p| p.id == id)
-            .ok_or(FolderError::NoSuchProfile(id))
+            .ok_or(FolderError::NoSuchProfile(id))?;
+        self.admit(dir)?;
+        Ok(dir)
     }
 
     /// The profiles this selector would accept, for showing a list to the user.
-    /// It never picks one.
+    /// It never picks one. A folder that resolves to `profile_0` is left out
+    /// whatever it is called.
     pub fn selectable<'a>(&self, available: &'a [ProfileDir]) -> Vec<&'a ProfileDir> {
         available
             .iter()
-            .filter(|p| self.allow_profile_0 || !p.id.is_zero())
+            .filter(|p| (self.allow_profile_0 || !p.id.is_zero()) && self.admit(p).is_ok())
             .collect()
     }
 
-    /// Open the folder of a selected profile.
+    /// Open the folder of a selected profile. The resolved path is checked
+    /// again here (not only the id), so a link named `profile_1` that leads to
+    /// `profile_0` is refused unless `profile_0` was allowed.
     pub fn open(&self, available: &[ProfileDir], id: ProfileId) -> Result<SaveFolder, FolderError> {
         let dir = self.select(available, id)?;
         Ok(SaveFolder {
             path: dir.path.clone(),
             profile: Some(dir.id),
+            allow_profile_0: self.allow_profile_0,
         })
+    }
+
+    fn admit(&self, dir: &ProfileDir) -> Result<(), FolderError> {
+        if self.allow_profile_0 {
+            return Ok(());
+        }
+        verify_not_profile_zero(&dir.path)
     }
 }
 
-/// Whether any component of `path` is `profile_0` (compared ignoring ASCII
-/// case, because Windows file names are case-insensitive). Purely textual: see
-/// [`points_at_profile_zero`] for a check that also follows links.
+/// Whether `path` has a `profile_0` component, compared the way Windows would
+/// resolve names: ASCII case is ignored, trailing dots and spaces are dropped
+/// from each piece, and `\\`, `/` and `:` all separate pieces (so `PROFILE_0.`,
+/// `profile_0::$INDEX_ALLOCATION`, `C:profile_0`, `\\?\C:\...\profile_0` and
+/// `\\server\share\...\Profile_0` all count). The split is done on the text
+/// instead of with [`Path::components`] so the same answer comes out on every
+/// platform. It errs on the side of refusing: `profile_0/../profile_1` is
+/// refused too. Purely textual: [`verify_not_profile_zero`] also follows links.
 pub fn path_mentions_profile_zero(path: &Path) -> bool {
-    path.components().any(|c| match c {
-        Component::Normal(name) => name
-            .to_str()
-            .is_some_and(|n| n.eq_ignore_ascii_case("profile_0")),
-        _ => false,
+    path.to_string_lossy().split(['/', '\\', ':']).any(|piece| {
+        piece
+            .trim_end_matches(['.', ' '])
+            .eq_ignore_ascii_case("profile_0")
     })
 }
 
-/// [`path_mentions_profile_zero`] on the path as given and, when the path
-/// exists, on its resolved form, so a symlink or junction named something else
-/// that leads into `profile_0` is caught too.
+/// Fail-closed check that `path` is not (a link to, or inside) `profile_0`.
+///
+/// * `Err(ProfileZeroRefused)`: the path as given, or its canonical form
+///   (symlinks, junctions, `\\?\` and UNC prefixes resolved, on-disk case),
+///   has a `profile_0` component.
+/// * `Err(Io)`: the path exists but cannot be resolved (permission, link loop,
+///   ...), so where it leads cannot be shown to be safe.
+/// * `Ok`: it resolves somewhere else, or it does not exist (yet); callers that
+///   open it later check again at that time.
+pub fn verify_not_profile_zero(path: &Path) -> Result<(), FolderError> {
+    if path_mentions_profile_zero(path) {
+        return Err(FolderError::ProfileZeroRefused);
+    }
+    match fsio::canonicalize_io(path) {
+        Ok(real) if path_mentions_profile_zero(&real) => Err(FolderError::ProfileZeroRefused),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(FolderError::Io(e)),
+    }
+}
+
+/// [`verify_not_profile_zero`] as a yes/no answer: `true` when the path is
+/// refused, either because it leads into `profile_0` or because it could not
+/// be verified.
 pub fn points_at_profile_zero(path: &Path) -> bool {
-    path_mentions_profile_zero(path)
-        || fsio::canonicalize(path).is_some_and(|real| path_mentions_profile_zero(&real))
+    verify_not_profile_zero(path).is_err()
 }
 
 /// A folder holding `persist.*.json` files, opened read-only.
@@ -176,6 +263,7 @@ pub fn points_at_profile_zero(path: &Path) -> bool {
 pub struct SaveFolder {
     path: PathBuf,
     profile: Option<ProfileId>,
+    allow_profile_0: bool,
 }
 
 impl SaveFolder {
@@ -184,14 +272,29 @@ impl SaveFolder {
     /// allow it.
     pub fn open(path: impl Into<PathBuf>, selector: &ProfileSelector) -> Result<Self, FolderError> {
         let path = path.into();
-        if !selector.allow_profile_0 && points_at_profile_zero(&path) {
-            return Err(FolderError::ProfileZeroRefused);
+        if !selector.allow_profile_0 {
+            verify_not_profile_zero(&path)?;
         }
         let profile = path
             .file_name()
             .and_then(|n| n.to_str())
             .and_then(ProfileId::from_dir_name);
-        Ok(SaveFolder { path, profile })
+        Ok(SaveFolder {
+            path,
+            profile,
+            allow_profile_0: selector.allow_profile_0,
+        })
+    }
+
+    /// Check again that the folder does not lead into `profile_0` (a link can
+    /// be retargeted after [`SaveFolder::open`]). Always `Ok` for a folder
+    /// opened with `allow_profile_0`. [`SaveFolder::list`], [`SaveFolder::load`]
+    /// and the watcher call this themselves.
+    pub fn verify(&self) -> Result<(), FolderError> {
+        if self.allow_profile_0 {
+            return Ok(());
+        }
+        verify_not_profile_zero(&self.path)
     }
 
     /// The folder path.
@@ -206,6 +309,7 @@ impl SaveFolder {
 
     /// The `persist.*.json` files currently in the folder.
     pub fn list(&self) -> Result<Vec<SaveFileInfo>, FolderError> {
+        self.verify()?;
         let entries = fsio::list_dir(&self.path).map_err(FolderError::Io)?;
         Ok(entries
             .into_iter()
@@ -230,6 +334,7 @@ impl SaveFolder {
 
     /// Read and decode one save file of this folder.
     pub fn load(&self, kind: &SaveKind) -> Result<Document, LoadError> {
+        self.verify().map_err(LoadError::Folder)?;
         let path = self
             .file_path(&kind.file_name())
             .map_err(LoadError::Folder)?;
@@ -340,10 +445,7 @@ mod tests {
 
     fn dirs(ids: &[u8]) -> Vec<ProfileDir> {
         ids.iter()
-            .map(|&n| ProfileDir {
-                id: ProfileId(n),
-                path: PathBuf::from(format!("/fake/remote/profile_{n}")),
-            })
+            .map(|&n| ProfileDir::new(ProfileId(n), format!("/fake/remote/profile_{n}")).unwrap())
             .collect()
     }
 
@@ -467,6 +569,89 @@ mod tests {
         assert_eq!(
             SaveKind::from_file_name("persist.tutorial.json"),
             SaveKind::Other("tutorial".into())
+        );
+    }
+
+    #[test]
+    fn profile_dir_new_checks_the_folder_name_against_the_id() {
+        let ok = ProfileDir::new(ProfileId(1), "/x/remote/profile_1").unwrap();
+        assert_eq!(
+            (ok.id(), ok.path()),
+            (ProfileId(1), Path::new("/x/remote/profile_1"))
+        );
+        assert!(ProfileDir::new(ProfileId(0), "/x/remote/profile_0").is_ok());
+        for (id, path) in [
+            (1, "/x/remote/profile_0"),
+            (1, "/x/remote/profile_2"),
+            (0, "/x/remote/profile_1"),
+            (1, "/x/remote/profile_1/.."),
+            (1, "/x/remote/Profile_1"),
+            (1, "/x/remote"),
+            (1, ""),
+        ] {
+            assert!(
+                matches!(
+                    ProfileDir::new(ProfileId(id), path),
+                    Err(FolderError::ProfileDirMismatch(ProfileId(i))) if i == id
+                ),
+                "{id} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn textual_profile_zero_check_follows_windows_name_rules() {
+        for p in [
+            "/x/remote/profile_0",
+            "/x/remote/PROFILE_0",
+            "/x/remote/Profile_0/persist.game.json",
+            "/x/remote/profile_0.",
+            "/x/remote/profile_0 ",
+            "/x/remote/profile_0::$INDEX_ALLOCATION",
+            "C:profile_0",
+            r"C:\steam\userdata\1\262060\remote\PROFILE_0",
+            r"\\?\C:\steam\userdata\1\262060\remote\profile_0",
+            r"\\?\UNC\server\share\remote\Profile_0\persist.raid.json",
+            r"\\server\share\remote\profile_0",
+            "/x/remote/profile_1/../profile_0",
+        ] {
+            assert!(path_mentions_profile_zero(Path::new(p)), "{p}");
+            assert!(verify_not_profile_zero(Path::new(p)).is_err(), "{p}");
+            assert!(points_at_profile_zero(Path::new(p)), "{p}");
+        }
+        for p in [
+            "/x/remote/profile_1",
+            "/x/remote/profile_00",
+            "/x/remote/profile_10",
+            "/x/remote/xprofile_0",
+            "/x/remote/profile_0x",
+            "/x/remote/profile_",
+            r"\\?\C:\steam\remote\profile_1",
+            r"\\server\share\remote\profile_2",
+        ] {
+            assert!(!path_mentions_profile_zero(Path::new(p)), "{p}");
+        }
+    }
+
+    #[test]
+    fn a_hand_built_label_cannot_reach_profile_zero_through_the_selector() {
+        // The only constructor refuses a mismatched id/path pair, so the
+        // selector never sees "profile_1" pointing at ".../profile_0".
+        assert!(ProfileDir::new(ProfileId(1), "/x/remote/profile_0").is_err());
+        // A profile_0 entry hidden under another id's folder name is refused by
+        // the resolved-path check even without a link (nested folder).
+        let nested = ProfileDir::new(ProfileId(1), "/x/remote/profile_0/profile_1").unwrap();
+        let available = [nested];
+        assert!(matches!(
+            ProfileSelector::new().open(&available, ProfileId(1)),
+            Err(FolderError::ProfileZeroRefused)
+        ));
+        assert!(ProfileSelector::new().selectable(&available).is_empty());
+        assert!(
+            ProfileSelector::new()
+                .allow_profile_0(true)
+                .open(&available, ProfileId(1))
+                .is_ok()
         );
     }
 }

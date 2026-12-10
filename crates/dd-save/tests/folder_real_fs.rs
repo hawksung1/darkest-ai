@@ -54,7 +54,7 @@ fn detects_a_real_tree_and_opens_only_the_selected_non_zero_profile() {
         found.game_dir.as_deref(),
         Some(steam.join("steamapps/common/DarkestDungeon").as_path())
     );
-    let ids: Vec<u8> = found.profiles().iter().map(|p| p.id.0).collect();
+    let ids: Vec<u8> = found.profiles().iter().map(|p| p.id().0).collect();
     assert_eq!(ids, [0, 1]);
 
     let selector = ProfileSelector::new();
@@ -90,7 +90,7 @@ fn a_remote_dir_override_skips_steam_detection() {
         ..SteamConfig::default()
     };
     let found = detect(&config, &RealFs, &NoRegistry, &[]);
-    let ids: Vec<u8> = found.profiles().iter().map(|p| p.id.0).collect();
+    let ids: Vec<u8> = found.profiles().iter().map(|p| p.id().0).collect();
     assert_eq!(ids, [0, 1]);
     fs::remove_dir_all(&root).unwrap();
 }
@@ -107,5 +107,133 @@ fn a_symlink_into_profile_zero_is_refused_too() {
         Err(FolderError::ProfileZeroRefused)
     ));
     assert!(SaveFolder::open(&link, &ProfileSelector::new().allow_profile_0(true)).is_ok());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(unix)]
+fn detect_profiles(root: &std::path::Path) -> dd_save::steam::Detection {
+    let config = SteamConfig {
+        remote_dir: Some(root.join("Steam/userdata/4242/262060/remote")),
+        ..SteamConfig::default()
+    };
+    detect(&config, &RealFs, &NoRegistry, &[])
+}
+
+/// The selector must judge the folder it would really open, not the id it was
+/// given: `profile_1` is a symlink to `profile_0` (review M-8).
+#[cfg(unix)]
+#[test]
+fn selector_refuses_a_profile_that_is_a_link_to_profile_zero() {
+    let root = build_tree();
+    let remote = root.join("Steam/userdata/4242/262060/remote");
+    fs::remove_dir_all(remote.join("profile_1")).unwrap();
+    std::os::unix::fs::symlink(remote.join("profile_0"), remote.join("profile_1")).unwrap();
+    // A second, indirect route: profile_2 -> other -> profile_0.
+    std::os::unix::fs::symlink(remote.join("profile_0"), remote.join("other")).unwrap();
+    std::os::unix::fs::symlink(remote.join("other"), remote.join("profile_2")).unwrap();
+
+    let found = detect_profiles(&root);
+    let ids: Vec<u8> = found.profiles().iter().map(|p| p.id().0).collect();
+    assert_eq!(ids, [0, 1, 2], "the links are listed by name");
+
+    let strict = ProfileSelector::new();
+    for id in [1, 2] {
+        assert!(
+            matches!(
+                strict.open(found.profiles(), ProfileId(id)),
+                Err(FolderError::ProfileZeroRefused)
+            ),
+            "profile_{id}"
+        );
+        assert!(matches!(
+            strict.select(found.profiles(), ProfileId(id)),
+            Err(FolderError::ProfileZeroRefused)
+        ));
+    }
+    assert!(
+        strict.selectable(found.profiles()).is_empty(),
+        "no entry of this tree may be offered without the opt-in"
+    );
+
+    // With the explicit opt-in the same entries open (read-only), and list their saves.
+    let allow = ProfileSelector::new().allow_profile_0(true);
+    let folder = allow.open(found.profiles(), ProfileId(1)).unwrap();
+    assert_eq!(folder.list().unwrap().len(), 1);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_differently_cased_profile_zero_behind_a_link_is_refused() {
+    let root = build_tree();
+    let remote = root.join("Steam/userdata/4242/262060/remote");
+    // The real folder is spelled in capitals; the link has an innocent name.
+    fs::rename(remote.join("profile_0"), remote.join("PROFILE_0")).unwrap();
+    fs::remove_dir_all(remote.join("profile_1")).unwrap();
+    std::os::unix::fs::symlink(remote.join("PROFILE_0"), remote.join("profile_1")).unwrap();
+    let found = detect_profiles(&root);
+    assert!(matches!(
+        ProfileSelector::new().open(found.profiles(), ProfileId(1)),
+        Err(FolderError::ProfileZeroRefused)
+    ));
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// Where a folder leads can change after it was opened; every read re-checks.
+#[cfg(unix)]
+#[test]
+fn a_folder_retargeted_to_profile_zero_after_open_is_refused_on_every_read() {
+    let root = build_tree();
+    let remote = root.join("Steam/userdata/4242/262060/remote");
+    let found = detect_profiles(&root);
+    let folder = ProfileSelector::new()
+        .open(found.profiles(), ProfileId(1))
+        .unwrap();
+    assert!(folder.load(&SaveKind::Game).is_ok());
+    assert!(folder.verify().is_ok());
+
+    // Swap profile_1 for a link to profile_0 behind the open handle's back.
+    fs::remove_dir_all(remote.join("profile_1")).unwrap();
+    std::os::unix::fs::symlink(remote.join("profile_0"), remote.join("profile_1")).unwrap();
+
+    assert!(matches!(
+        folder.load(&SaveKind::Game),
+        Err(dd_save::LoadError::Folder(FolderError::ProfileZeroRefused))
+    ));
+    assert!(matches!(
+        folder.list(),
+        Err(FolderError::ProfileZeroRefused)
+    ));
+    assert!(matches!(
+        folder.verify(),
+        Err(FolderError::ProfileZeroRefused)
+    ));
+    assert!(matches!(
+        dd_save::SaveWatcher::new(&folder, std::time::Duration::from_millis(10)),
+        Err(dd_save::WatchError::Folder(FolderError::ProfileZeroRefused))
+    ));
+    // A folder opened with the opt-in keeps working (it is explicitly allowed).
+    let allowed = SaveFolder::open(
+        remote.join("profile_1"),
+        &ProfileSelector::new().allow_profile_0(true),
+    )
+    .unwrap();
+    assert!(allowed.load(&SaveKind::Game).is_ok());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A link loop cannot be resolved, so where it leads is unknown: refuse.
+#[cfg(unix)]
+#[test]
+fn a_profile_that_cannot_be_resolved_is_refused_not_trusted() {
+    let root = build_tree();
+    let remote = root.join("Steam/userdata/4242/262060/remote");
+    let loop_path = remote.join("profile_3");
+    std::os::unix::fs::symlink(&loop_path, &loop_path).unwrap();
+    assert!(matches!(
+        SaveFolder::open(&loop_path, &ProfileSelector::new()),
+        Err(FolderError::Io(_))
+    ));
+    assert!(dd_save::folder::points_at_profile_zero(&loop_path));
     fs::remove_dir_all(&root).unwrap();
 }

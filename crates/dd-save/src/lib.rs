@@ -45,7 +45,12 @@
 //!   API (`std::fs::write`, `File::create`, `remove_file`, `rename`, registry
 //!   writes, ...) appears, or if any module other than `fsio` uses `std::fs`.
 //! * Profile `profile_0` (normally the real campaign) is never selected by
-//!   default; see [`folder`].
+//!   default, and the check is made on the resolved path (links, junctions,
+//!   case, UNC forms) every time a folder is selected, opened, listed, read or
+//!   watched; see [`folder`]. Only [`SaveFolder`] enforces this: the public
+//!   [`Document::read`] takes any path and has no guard by design.
+//! * The watcher reports backend errors and lost-event overflows as errors
+//!   instead of dropping them (see [`watch`]).
 //! * The vendored decoder `ddsavelib` can also encode, but nothing here calls its
 //!   encoding functions outside tests.
 //!
