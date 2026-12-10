@@ -7,8 +7,16 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Policy/value network definition and the model Brain (burn, `flex` only,
+# inference). Off by default so crates that only need the rule Brain (the
+# shipped dd-app today) do not build burn. dd-train turns it on.
+model = ["dep:burn"]
+
 [dependencies]
 dd-core.workspace = true
+dd-sim.workspace = true
+burn = { workspace = true, optional = true, features = ["std", "flex"] }
 
 [lints]
 workspace = true

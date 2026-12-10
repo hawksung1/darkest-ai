@@ -30,6 +30,15 @@ windows-sys = { version = "0.61", default-features = false }
 # Data parallelism for batched simulator stepping (dd-sim). Pure Rust,
 # MIT OR Apache-2.0, "adopt" in the reuse inventory.
 rayon = "1.12"
+# ML (ADR 0001 2.3, language-verification 5): pure-Rust `flex` CPU backend only;
+# never the `cpu` (CubeCL/LLVM) backend. Exact pin: burn has breaking changes
+# between minor versions and the weight format follows the version. Members
+# add features: dd-brain `model` = std+flex (inference), dd-train adds
+# autodiff/optim/rayon/simd (training, not shipped).
+burn = { version = "=0.22.1", default-features = false }
+# Raw libc bindings (no C code compiled), used by dd-train to lower its own
+# priority on Unix (`setpriority`). Already in the lockfile through other crates.
+libc = "0.2"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
