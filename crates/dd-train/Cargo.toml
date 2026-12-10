@@ -10,7 +10,15 @@ publish.workspace = true
 [dependencies]
 dd-core.workspace = true
 dd-sim.workspace = true
-dd-brain.workspace = true
+dd-brain = { workspace = true, features = ["model"] }
+burn = { workspace = true, features = ["std", "flex", "autodiff", "optim", "rayon", "simd"] }
+rayon.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [lints]
 workspace = true
