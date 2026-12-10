@@ -35,6 +35,9 @@ One row per decision, newest last within each group. Details stay in the source 
 | D-030 | 2026-12-10 | `dd-sim` RNG is an in-crate PCG32 (same algorithm as `rand_pcg::Pcg32`, reference-vector test) instead of the `rand_pcg` crate, so output never changes with a dependency update | proposed | pending head | design/dd-sim.md 3 |
 | D-031 | 2026-12-10 | `dd-sim` scenarios touching unmodelled mechanics are rejected in strict mode (default) instead of approximated; fallback rule numbers are named `SimRules` fields, data keys override them | proposed | pending head | design/dd-sim.md 1, 5, 11 |
 | D-032 | 2026-12-10 | Fixed 22-action combat encoding (4 skills x 4 targets, move to rank 1-4, pass, retreat) with one mask function that also builds the `dd_core` legal list | proposed | pending head | design/dd-sim.md 6 |
+| D-033 | 2026-12-10 | burn pinned `=0.22.1`, `flex` only: dd-brain feature `model` = `std,flex` (inference, off by default so dd-app builds no burn), dd-train adds `autodiff,optim,rayon,simd`; P1b fused MLP left as a stub because burn worked | proposed | pending head | design/dd-brain.md 1 |
+| D-034 | 2026-12-10 | Combat `Brain` trait over sim state returns 22 action probabilities + value; outputs leave only through `decide` (mask) or `ranked_actions` (`enforce_legal`) | proposed | pending head | design/dd-brain.md 1, 3 |
+| D-035 | 2026-12-10 | Training stages: BC + DAgger from the rule Brain, then masked PPO with a decaying kickstarting term; single-file atomic checkpoints with optimizer state | proposed | pending head | design/dd-brain.md 4 |
 
 ## Harness decisions (source: docs/harness-changelog.md)
 | ID | Date | Decision | Status | Approver | Source |

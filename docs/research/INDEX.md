@@ -17,3 +17,4 @@ One row per file in `docs/research/`. Status: `planned`, `in progress`, `done`. 
 | `save-timing-experiment.md` (not yet in repo) | - | Results of the save-timing experiment E3/E4 (referenced by ADR 0001 4.6) | planned |
 
 Related design doc (not research): [`../design/dd-sim.md`](../design/dd-sim.md) (2026-12-10) - `dd-sim` v0 design and fidelity ledger; it uses `training-speedup.md`, `prior-art-and-data-sources.md` and `darkest-format.md`.
+Related design doc (not research): [`../design/dd-brain.md`](../design/dd-brain.md) (2026-12-10) - `dd-brain`/`dd-train` v0 (Brain trait, rule Brain, observation layout, masked PPO, BC/DAgger, checkpoints); it uses `training-speedup.md` and `language-verification.md`.
