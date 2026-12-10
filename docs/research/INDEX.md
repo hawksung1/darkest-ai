@@ -15,3 +15,5 @@ One row per file in `docs/research/`. Status: `planned`, `in progress`, `done`. 
 | [language-verification.md](language-verification.md) | 2026-12-10 | Language/ecosystem verification for ADR 0001: crate checks, published benchmarks, alternatives, reuse inventory | done |
 | [darkest-format.md](darkest-format.md) | 2026-12-10 | `.darkest`/JSON format assumptions behind `dd-data`, with sources and open checks | done (unverified against real files) |
 | `save-timing-experiment.md` (not yet in repo) | - | Results of the save-timing experiment E3/E4 (referenced by ADR 0001 4.6) | planned |
+
+Related design doc (not research): [`../design/dd-sim.md`](../design/dd-sim.md) (2026-12-10) - `dd-sim` v0 design and fidelity ledger; it uses `training-speedup.md`, `prior-art-and-data-sources.md` and `darkest-format.md`.

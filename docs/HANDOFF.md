@@ -1,6 +1,6 @@
 # HANDOFF - read this first when resuming
 
-Last updated: 2026-12-10. Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Placeholders: `<ID>` = Steam ID, `<PC>` = PC name, `<user>` = Windows user name (never write the real values in the repo).
+Last updated: 2026-12-10 (dd-sim v0). Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Placeholders: `<ID>` = Steam ID, `<PC>` = PC name, `<user>` = Windows user name (never write the real values in the repo).
 Tags: [confirmed] seen in a primary source or the user's files, [reported] stated in session reports but not yet written to a research doc, [proposed] awaiting user approval.
 
 ## Goal
@@ -41,6 +41,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Rust cargo workspace (`crates/`: dd-core, dd-data, dd-save, ddsavelib (vendored), dd-sim, dd-brain, dd-train, dd-app); Python skeleton removed; `dd-core` holds the ported schema + `enforce_legal` with tests. Checks `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass locally (Linux). CI (`.github/workflows/ci.yml`, also `workflow_dispatch`) runs them on ubuntu + windows and uploads release tools as artifact `windows-tools` (14 days).
 - Not verified: any Windows build (sandbox proxy blocks the Windows std); first `windows-latest` CI run or a build on the user's PC closes it. No own performance numbers yet (user: use published benchmarks; own numbers come from the ML PoC on the user's PC).
 - `dd-data` (2026-12-10): `load_dir(path) -> GameData` parses hero/monster `.info.darkest`, effects, buffs, quirks, traits, monster brains and `shared/rules.json` (base + `dlc/`), with a `LoadReport` (file:line:col issues, unknown fields/records) and `GameData::dangling_references()`. Sources and open assumptions: `docs/research/darkest-format.md`. Built only from docs, third-party repos and synthetic fixtures, **not yet run on the real install**; deps (`serde_json`, `thiserror`) are declared in the crate, not the workspace table.
+- `dd-sim` v0 (2026-12-10, commits 199e144, 61f34e4, 3ff5c70): design `docs/design/dd-sim.md` (state layout, RNG consumption contract, resolution rules, fidelity ledger M/A/X per mechanic). Copy-able fixed-size `BattleState`, in-crate PCG32 (3 streams per env), data-driven content from `GameData` (unsupported mechanics reported; strict scenarios reject them), 22-action mask shared with the `dd_core::Action` mapping, obs/reward traits, closed-form action previews, scripted + random policies, Rayon `BatchEnv`. Tests: determinism (same seed, 1 vs 4 threads), invariants over random play, zero allocations per step, fixture install. Only synthetic/fixture content so far; **not yet run on the real install**; no throughput numbers (run `cargo run --release -p dd-sim --example sim_throughput` on the user's PC for B1). Big gaps (ledger X rows): affliction behaviour, stall penalty, torchlight, trinkets/quirks, stealth/shuffle/capture, modes/DLC, heal crits, conditional skill bonuses.
 - **Pending user actions**: (1) run the Windows tools from the CI artifact `windows-tools` following `docs/windows-verification.md` (`dd-data-check` on the game dir, `dd-save-dump` on a copy of a save) and send back the printed summaries; (2) install the Codex plugin (see below). For dd-data: every error or unknown key is a parser fix. Steam path detection is not in `dd-data` (default dir is `DD_GAME_DIR` or the F: path).
 
 ## In-flight work (check `git status` / `git log` for results)
@@ -69,7 +70,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 2. Finish E3/E4 (save timing in dungeon/battle on fresh slot) -> write `docs/research/save-timing-experiment.md`; decide battle-state reading (ADR follow-up 15).
 3. Get user decisions above (at least ADR 0001 approval).
 4. Phase 1 (harness switch + workspace skeleton done): i18n scaffolding (fluent-bundle), ML PoC on the user's desktop (top risk, B3/B4/B7), `dd-save` (vendor ddsavelib, fix 3 unknown fields, 75 fixtures), `dd-data`, Steam path detection.
-5. Start `dd-sim` design doc (follow-up 11), pulled forward per the speed-up research.
+5. `dd-sim`: run `dd-data-check` + a strict compile of first-dungeon fights on the real install and fix what it reports; QA review of `dd-sim` v0 (opus/high, not self-review); then mechanic oracles vs real logs (ledger rows), rule Brain in the sim.
 6. Later: E5/E6 (display, input) experiments only when the user allows them.
 
 ## How to resume

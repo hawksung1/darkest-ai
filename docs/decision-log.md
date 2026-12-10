@@ -32,6 +32,9 @@ One row per decision, newest last within each group. Details stay in the source 
 | D-027 | 2026-12-09 | Reuse first: adopt/vendor/ideas-only/write per the reuse inventory; unlicensed repos are ideas-only | accepted | user (via head) | research/language-verification.md 5 |
 | D-028 | 2026-12-09 | Steam/install path detection written in-house (steamlocate pulls `psm` assembly on Windows) | accepted | head | research/language-verification.md 3; ADR 0001 follow-up 6 |
 | D-029 | 2026-12-09 | Hand-written fused MLP (matrixmultiply) kept as the P1b fallback; speed vs burn to be measured in the ML PoC on the user's PC | accepted | head | research/language-verification.md 2 |
+| D-030 | 2026-12-10 | `dd-sim` RNG is an in-crate PCG32 (same algorithm as `rand_pcg::Pcg32`, reference-vector test) instead of the `rand_pcg` crate, so output never changes with a dependency update | proposed | pending head | design/dd-sim.md 3 |
+| D-031 | 2026-12-10 | `dd-sim` scenarios touching unmodelled mechanics are rejected in strict mode (default) instead of approximated; fallback rule numbers are named `SimRules` fields, data keys override them | proposed | pending head | design/dd-sim.md 1, 5, 11 |
+| D-032 | 2026-12-10 | Fixed 22-action combat encoding (4 skills x 4 targets, move to rank 1-4, pass, retreat) with one mask function that also builds the `dd_core` legal list | proposed | pending head | design/dd-sim.md 6 |
 
 ## Harness decisions (source: docs/harness-changelog.md)
 | ID | Date | Decision | Status | Approver | Source |
