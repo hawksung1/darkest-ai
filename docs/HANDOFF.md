@@ -72,3 +72,4 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 
 ## How to resume
 1. Read this file. 2. Read `docs/roadmap.md`. 3. Run `git log -10` and `git status`. Then read `CLAUDE.md` rules, and the ADR/design only for the area you work on. Update this file before ending the session.
+- 2026-12-10: git history was rewritten to redact the PC device name (replaced with `<PC>`); the pre-rewrite history is kept on local branch `backup-before-redaction`.
