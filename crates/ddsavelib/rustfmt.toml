@@ -1,0 +1,2 @@
+# Vendored upstream code is formatted with rustfmt defaults (upstream set only the nightly-only
+# `imports_granularity = "Crate"`, dropped here so stable rustfmt stays warning-free).
