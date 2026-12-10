@@ -1,0 +1,380 @@
+//! `HudModel`: pure data the HUD shows, built from Brain output that has
+//! already passed `dd_core::enforce_legal` (CLAUDE.md rule 2). No geometry,
+//! no strings: labels are catalog [`Message`]s, unknown values are `None`
+//! (rule 3) and render as "n/a".
+
+use dd_core::{Action, ParamValue, RankedAction};
+
+use crate::anchors::AnchorId;
+use crate::control::AssistMode;
+use crate::i18n::Message;
+
+/// The scope of a win probability (design 11.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Fight,
+    Expedition,
+    Campaign,
+}
+
+impl Scope {
+    pub fn message_key(self) -> &'static str {
+        match self {
+            Scope::Fight => "scope-fight",
+            Scope::Expedition => "scope-expedition",
+            Scope::Campaign => "scope-campaign",
+        }
+    }
+}
+
+/// Where a probability came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EstimateSource {
+    /// A trained value head for this scope.
+    ValueHead,
+    /// Monte Carlo rollouts in the simulator.
+    SimRollout { n: u32 },
+    /// Made-up numbers for demos and golden images.
+    Sample,
+}
+
+impl EstimateSource {
+    pub fn message(self) -> Message {
+        match self {
+            EstimateSource::ValueHead => "source-value-head".into(),
+            EstimateSource::SimRollout { n } => Message::new("source-sim-rollout").arg("n", n),
+            EstimateSource::Sample => "source-sample".into(),
+        }
+    }
+}
+
+/// One win-probability readout.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WinEstimate {
+    pub scope: Scope,
+    /// Probability in 0..=1, `None` when there is no estimate.
+    pub p: Option<f32>,
+    /// `true` only after the check against real-game outcomes (design 11.2).
+    /// Everything is uncalibrated today.
+    pub calibrated: bool,
+    pub source: Option<EstimateSource>,
+}
+
+/// What the action scores mean.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScoreKind {
+    /// Scores are policy probabilities after the legality mask.
+    Probability,
+    /// Scores only order the actions; no percentages are shown.
+    RankOnly,
+}
+
+/// One row of the ranked-action box.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HudAction {
+    pub label: Message,
+    /// Policy probability in 0..=1 (`None` for rank-only Brains).
+    pub prob: Option<f32>,
+    /// Why (catalog key derived from the Brain's reason).
+    pub reason: Option<Message>,
+    /// Screen elements to highlight for this action (skill button, target).
+    /// Filled by the caller, which knows the game state; empty = none.
+    pub highlights: Vec<AnchorId>,
+}
+
+/// Everything the HUD shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HudModel {
+    pub mode: AssistMode,
+    pub win: Vec<WinEstimate>,
+    pub score_kind: ScoreKind,
+    /// Best first.
+    pub actions: Vec<HudAction>,
+    /// Value-head estimate (reward units, scope = fight for now).
+    pub value: Option<f32>,
+    /// Inference latency of the last decision.
+    pub latency_ms: Option<f32>,
+    /// Extra status lines (save-only advice, demo markers, last safety stop).
+    pub notes: Vec<Message>,
+}
+
+/// A highlight to draw: an anchor and the rank of the action it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Highlight {
+    pub anchor: AnchorId,
+    /// 1 = best action.
+    pub rank: u8,
+    pub prob: Option<f32>,
+}
+
+fn clean_prob(p: f32) -> Option<f32> {
+    p.is_finite().then(|| p.clamp(0.0, 1.0))
+}
+
+fn int_param(a: &Action, k: &str) -> Option<i64> {
+    match a.params.get(k) {
+        Some(ParamValue::Int(v)) => Some(*v),
+        _ => None,
+    }
+}
+
+fn str_param<'a>(a: &'a Action, k: &str) -> Option<&'a str> {
+    match a.params.get(k) {
+        Some(ParamValue::Str(v)) => Some(v.as_str()),
+        _ => None,
+    }
+}
+
+/// The display label of an action. Skills are shown by their internal game
+/// ID (CLAUDE.md: never by displayed text); a localized name table from the
+/// game's string files comes later. Optional param `side` (`"enemy"` /
+/// `"ally"`) makes the target explicit.
+pub fn action_label(a: &Action) -> Message {
+    match a.kind.as_str() {
+        "skill" => {
+            let id = str_param(a, "id").filter(|s| !s.is_empty()).unwrap_or("?");
+            match int_param(a, "target") {
+                Some(rank) if rank > 0 => {
+                    let key = match str_param(a, "side") {
+                        Some("enemy") => "action-skill-enemy",
+                        Some("ally") => "action-skill-ally",
+                        _ => "action-skill-target",
+                    };
+                    Message::new(key).arg("skill", id).arg("rank", rank)
+                }
+                _ => Message::new("action-skill").arg("skill", id),
+            }
+        }
+        "move" => match int_param(a, "target") {
+            Some(rank) => Message::new("action-move").arg("rank", rank),
+            None => Message::new("action-other").arg("kind", "move"),
+        },
+        "pass" => "action-pass".into(),
+        "retreat" => "action-retreat".into(),
+        other => Message::new("action-other").arg("kind", other.to_owned()),
+    }
+}
+
+/// Maps a Brain reason (`"brain.rule"`) to a catalog key (`"brain-rule"`);
+/// Fluent identifiers have no dots.
+pub fn reason_message(reason: &str) -> Option<Message> {
+    (!reason.is_empty()).then(|| Message::new(reason.replace('.', "-")))
+}
+
+impl HudAction {
+    /// Rows for the top `top_n` of `ranked` (already through
+    /// `enforce_legal`; order kept). With [`ScoreKind::RankOnly`] no
+    /// percentage is shown.
+    pub fn from_ranked(ranked: &[RankedAction], kind: ScoreKind, top_n: usize) -> Vec<HudAction> {
+        ranked
+            .iter()
+            .take(top_n)
+            .map(|r| HudAction {
+                label: action_label(&r.action),
+                prob: match kind {
+                    ScoreKind::Probability => clean_prob(r.score),
+                    ScoreKind::RankOnly => None,
+                },
+                reason: reason_message(&r.reason),
+                highlights: Vec::new(),
+            })
+            .collect()
+    }
+}
+
+impl HudModel {
+    /// An empty model: advice mode, all scopes "n/a", no actions.
+    pub fn empty() -> Self {
+        HudModel {
+            mode: AssistMode::Advice,
+            win: [Scope::Fight, Scope::Expedition, Scope::Campaign]
+                .map(|scope| WinEstimate {
+                    scope,
+                    p: None,
+                    calibrated: false,
+                    source: None,
+                })
+                .to_vec(),
+            score_kind: ScoreKind::Probability,
+            actions: Vec::new(),
+            value: None,
+            latency_ms: None,
+            notes: Vec::new(),
+        }
+    }
+
+    /// Highlights of the best `max_ranks` actions, best first. An anchor
+    /// shared by several actions (same skill, other target) is listed once,
+    /// for the best of them.
+    pub fn highlights(&self, max_ranks: usize) -> Vec<Highlight> {
+        let mut out: Vec<Highlight> = Vec::new();
+        for (i, a) in self.actions.iter().take(max_ranks).enumerate() {
+            for &anchor in &a.highlights {
+                if out.iter().all(|h| h.anchor != anchor) {
+                    out.push(Highlight {
+                        anchor,
+                        rank: (i + 1) as u8,
+                        prob: a.prob,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// A fixed sample for golden images and docs (made-up numbers, marked
+    /// [`EstimateSource::Sample`]).
+    pub fn sample() -> Self {
+        let ranked = vec![
+            ranked(
+                Action::new("skill")
+                    .with("id", "smite")
+                    .with("target", 1)
+                    .with("side", "enemy"),
+                0.46,
+            ),
+            ranked(
+                Action::new("skill")
+                    .with("id", "stunning_blow")
+                    .with("target", 2)
+                    .with("side", "enemy"),
+                0.27,
+            ),
+            ranked(Action::new("skill").with("id", "bulwark_of_faith"), 0.11),
+            ranked(
+                Action::new("skill")
+                    .with("id", "divine_grace")
+                    .with("target", 3)
+                    .with("side", "ally"),
+                0.08,
+            ),
+            ranked(Action::new("move").with("target", 2), 0.05),
+            ranked(Action::new("pass"), 0.02),
+            ranked(Action::new("retreat"), 0.01),
+        ];
+        let mut actions = HudAction::from_ranked(&ranked, ScoreKind::Probability, 8);
+        actions[0].highlights = vec![AnchorId::SkillSlot(1), AnchorId::EnemyRank(1)];
+        actions[1].highlights = vec![AnchorId::SkillSlot(2), AnchorId::EnemyRank(2)];
+        HudModel {
+            mode: AssistMode::Advice,
+            win: vec![
+                WinEstimate {
+                    scope: Scope::Fight,
+                    p: Some(0.83),
+                    calibrated: false,
+                    source: Some(EstimateSource::Sample),
+                },
+                WinEstimate {
+                    scope: Scope::Expedition,
+                    p: Some(0.61),
+                    calibrated: false,
+                    source: Some(EstimateSource::Sample),
+                },
+                WinEstimate {
+                    scope: Scope::Campaign,
+                    p: None,
+                    calibrated: false,
+                    source: None,
+                },
+            ],
+            score_kind: ScoreKind::Probability,
+            actions,
+            value: Some(0.42),
+            latency_ms: Some(3.4),
+            notes: vec!["note-demo-anchors".into()],
+        }
+    }
+}
+
+fn ranked(a: Action, p: f32) -> RankedAction {
+    let mut r = RankedAction::new(a, p);
+    r.reason = "brain.rule".into();
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Catalog;
+
+    #[test]
+    fn labels_from_core_actions() {
+        let c = Catalog::english();
+        let t = |a: Action| c.tr(&action_label(&a));
+        assert_eq!(
+            t(Action::new("skill").with("id", "smite").with("target", 2)),
+            "smite → rank 2"
+        );
+        assert_eq!(
+            t(Action::new("skill")
+                .with("id", "smite")
+                .with("target", 1)
+                .with("side", "enemy")),
+            "smite → enemy 1"
+        );
+        assert_eq!(
+            t(Action::new("skill").with("id", "bulwark").with("target", 0)),
+            "bulwark"
+        );
+        assert_eq!(t(Action::new("move").with("target", 3)), "Move to rank 3");
+        assert_eq!(t(Action::new("pass")), "Pass turn");
+        assert_eq!(t(Action::new("camp_skill")), "camp_skill");
+    }
+
+    #[test]
+    fn rows_keep_order_and_sanitize_probabilities() {
+        let r = vec![
+            RankedAction::new(Action::new("pass"), f32::NAN),
+            RankedAction::new(Action::new("retreat"), 1.7),
+        ];
+        let rows = HudAction::from_ranked(&r, ScoreKind::Probability, 8);
+        assert_eq!(rows[0].prob, None);
+        assert_eq!(rows[1].prob, Some(1.0));
+        let rows = HudAction::from_ranked(&r, ScoreKind::RankOnly, 1);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].prob, None);
+    }
+
+    #[test]
+    fn every_key_the_model_uses_exists_in_english() {
+        let c = Catalog::english();
+        let m = HudModel::sample();
+        for a in &m.actions {
+            assert!(c.has(&a.label.key), "{}", a.label.key);
+            assert!(c.has(&a.reason.as_ref().expect("reason").key));
+        }
+        for w in &m.win {
+            assert!(c.has(w.scope.message_key()));
+            if let Some(s) = w.source {
+                assert!(c.has(&s.message().key));
+            }
+        }
+        for mode in [
+            AssistMode::Advice,
+            AssistMode::SingleStep,
+            AssistMode::Auto,
+            AssistMode::Stopped,
+        ] {
+            assert!(c.has(&mode.message().key));
+        }
+        assert!(c.has(&EstimateSource::SimRollout { n: 5 }.message().key));
+    }
+
+    #[test]
+    fn highlights_follow_action_rank() {
+        let h = HudModel::sample().highlights(1);
+        assert_eq!(h.len(), 2);
+        assert!(h.iter().all(|h| h.rank == 1));
+        assert_eq!(HudModel::sample().highlights(2).len(), 4);
+        let mut m = HudModel::sample();
+        m.actions[1].highlights[0] = AnchorId::SkillSlot(1);
+        let h = m.highlights(2);
+        assert_eq!(h.len(), 3);
+        assert_eq!(
+            h.iter()
+                .find(|h| h.anchor == AnchorId::SkillSlot(1))
+                .map(|h| h.rank),
+            Some(1)
+        );
+    }
+}

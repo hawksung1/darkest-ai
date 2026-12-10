@@ -1,0 +1,169 @@
+//! Platform-neutral display-setup math: screen rects in virtual-desktop
+//! physical pixels (may be negative on multi-monitor setups), display-mode
+//! guess and aspect class. The Win32 layer fills these from the OS.
+
+/// A rectangle in virtual-desktop physical pixels (`right`/`bottom`
+/// exclusive, like Win32 `RECT`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScreenRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+impl ScreenRect {
+    pub const fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
+        ScreenRect {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.right - self.left
+    }
+
+    pub fn height(&self) -> i32 {
+        self.bottom - self.top
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.width() <= 0 || self.height() <= 0
+    }
+
+    /// Area of the overlap with `o`.
+    pub fn overlap_area(&self, o: &ScreenRect) -> i64 {
+        let w = (self.right.min(o.right) - self.left.max(o.left)).max(0);
+        let h = (self.bottom.min(o.bottom) - self.top.max(o.top)).max(0);
+        i64::from(w) * i64::from(h)
+    }
+}
+
+/// Display mode as far as window geometry can tell. Exclusive fullscreen
+/// cannot be told apart from borderless fullscreen by rects alone
+/// (experiment E5b); both are `FullscreenLike`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayMode {
+    Windowed,
+    /// No caption, client covers the monitor.
+    FullscreenLike,
+    /// No caption but smaller than the monitor (borderless window).
+    BorderlessWindow,
+    Unknown,
+}
+
+/// Guesses the mode from the game's client rect (screen coordinates), the
+/// monitor rect and whether the window has a caption.
+pub fn classify(client: ScreenRect, monitor: ScreenRect, has_caption: bool) -> DisplayMode {
+    if client.is_empty() || monitor.is_empty() {
+        return DisplayMode::Unknown;
+    }
+    if has_caption {
+        return DisplayMode::Windowed;
+    }
+    if client == monitor {
+        DisplayMode::FullscreenLike
+    } else {
+        DisplayMode::BorderlessWindow
+    }
+}
+
+/// Aspect-ratio class used to pick an anchor set (design 11.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AspectClass {
+    R4x3,
+    R16x10,
+    R16x9,
+    R21x9,
+    Other,
+}
+
+pub fn aspect_class(w: i32, h: i32) -> AspectClass {
+    if w <= 0 || h <= 0 {
+        return AspectClass::Other;
+    }
+    let r = w as f32 / h as f32;
+    let near = |t: f32| (r - t).abs() / t < 0.03;
+    if near(4.0 / 3.0) {
+        AspectClass::R4x3
+    } else if near(16.0 / 10.0) {
+        AspectClass::R16x10
+    } else if near(16.0 / 9.0) {
+        AspectClass::R16x9
+    } else if (2.3..=2.5).contains(&r) {
+        // 2560x1080 (2.37), 3440x1440 (2.39), 3840x1600 (2.4).
+        AspectClass::R21x9
+    } else {
+        AspectClass::Other
+    }
+}
+
+/// Where the overlay window goes: exactly over the game's client area
+/// (physical pixels). `None` when the game is minimized or has no area.
+pub fn overlay_rect(client: ScreenRect) -> Option<ScreenRect> {
+    (!client.is_empty()).then_some(client)
+}
+
+/// The monitor (index into `monitors`) showing most of `r`.
+pub fn best_monitor(r: ScreenRect, monitors: &[ScreenRect]) -> Option<usize> {
+    monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (i, m.overlap_area(&r)))
+        .filter(|&(_, a)| a > 0)
+        .max_by_key(|&(i, a)| (a, std::cmp::Reverse(i)))
+        .map(|(i, _)| i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_modes() {
+        let mon = ScreenRect::new(0, 0, 2560, 1080);
+        assert_eq!(
+            classify(ScreenRect::new(100, 100, 1380, 820), mon, true),
+            DisplayMode::Windowed
+        );
+        assert_eq!(classify(mon, mon, false), DisplayMode::FullscreenLike);
+        assert_eq!(
+            classify(ScreenRect::new(0, 0, 1920, 1080), mon, false),
+            DisplayMode::BorderlessWindow
+        );
+        assert_eq!(
+            classify(ScreenRect::default(), mon, false),
+            DisplayMode::Unknown
+        );
+    }
+
+    #[test]
+    fn aspect_classes() {
+        assert_eq!(aspect_class(1280, 720), AspectClass::R16x9);
+        assert_eq!(aspect_class(3840, 2160), AspectClass::R16x9);
+        assert_eq!(aspect_class(2560, 1080), AspectClass::R21x9);
+        assert_eq!(aspect_class(3440, 1440), AspectClass::R21x9);
+        assert_eq!(aspect_class(1920, 1200), AspectClass::R16x10);
+        assert_eq!(aspect_class(1024, 768), AspectClass::R4x3);
+        assert_eq!(aspect_class(1000, 1000), AspectClass::Other);
+    }
+
+    #[test]
+    fn multi_monitor_with_negative_coordinates() {
+        let left = ScreenRect::new(-1920, 0, 0, 1080);
+        let main = ScreenRect::new(0, 0, 2560, 1080);
+        let game = ScreenRect::new(-1700, 100, -420, 820);
+        assert_eq!(best_monitor(game, &[main, left]), Some(1));
+        let straddle = ScreenRect::new(-300, 0, 1000, 720);
+        assert_eq!(best_monitor(straddle, &[main, left]), Some(0));
+        assert_eq!(overlay_rect(game), Some(game));
+        assert_eq!(overlay_rect(ScreenRect::new(0, 0, 0, 0)), None);
+        assert_eq!(
+            best_monitor(ScreenRect::new(5000, 0, 5100, 10), &[main]),
+            None
+        );
+    }
+}

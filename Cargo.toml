@@ -19,6 +19,7 @@ dd-data = { path = "crates/dd-data" }
 dd-save = { path = "crates/dd-save" }
 dd-sim = { path = "crates/dd-sim" }
 dd-brain = { path = "crates/dd-brain" }
+dd-ui = { path = "crates/dd-ui" }
 ddsavelib = { path = "crates/ddsavelib" }
 # File-change notifications for the save watcher (dd-save). No bundled C; the
 # default `macos_fsevent` feature is off because the product is Windows-only.
@@ -36,6 +37,14 @@ rayon = "1.12"
 # add features: dd-brain `model` = std+flex (inference), dd-train adds
 # autodiff/optim/rayon/simd (training, not shipped).
 burn = { version = "=0.22.1", default-features = false }
+# HUD rendering (dd-ui), "adopt" in the reuse inventory: pure-Rust 2D
+# rasterizer (BSD-3-Clause; default features incl. `png-format`, which pulls
+# the pure-Rust `png` crate) and font rasterizer (MIT OR Apache-2.0 OR Zlib).
+tiny-skia = "0.12"
+fontdue = "0.9.5"
+# i18n (dd-ui): Project Fluent, Apache-2.0 OR MIT, "adopt" in the inventory.
+fluent-bundle = "0.16"
+unic-langid = "0.9"
 # Raw libc bindings (no C code compiled), used by dd-train to lower its own
 # priority on Unix (`setpriority`). Already in the lockfile through other crates.
 libc = "0.2"

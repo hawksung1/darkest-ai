@@ -1,2 +1,6 @@
 # DSON save fixtures are binary despite the .json extension: never convert line endings.
 crates/dd-save/tests/fixtures/** -text
+# dd-ui: fonts and golden images are binary; Fluent catalogs keep LF on every OS.
+crates/dd-ui/assets/fonts/*.otf -text
+crates/dd-ui/tests/golden/*.png -text
+*.ftl text eol=lf

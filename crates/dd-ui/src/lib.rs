@@ -1,0 +1,46 @@
+//! The advisor HUD: a platform-neutral pipeline
+//! `HudModel -> layout (normalized anchors, scale by client height) -> Scene
+//! -> software raster (tiny-skia + fontdue) -> premultiplied RGBA`, and on
+//! Windows a click-through, non-activating, topmost layered window that
+//! shows the bitmap over the game. Design: `docs/design/dd-hud.md`.
+//!
+//! Every user-visible string is a catalog key ([`i18n`]); English is the
+//! source catalog. Nothing in this crate reads the screen or sends input.
+
+pub mod anchors;
+pub mod control;
+pub mod display;
+pub mod geom;
+pub mod hotkeys;
+pub mod i18n;
+pub mod layout;
+pub mod model;
+pub mod render;
+pub mod text;
+#[cfg(any(windows, feature = "win32-typecheck"))]
+pub mod win32;
+
+pub use anchors::{AnchorId, AnchorSet};
+pub use control::{AssistMode, ConfirmGate, DefaultGate, EmergencyStop, GateDecision};
+pub use i18n::{Catalog, Message};
+pub use layout::{Corner, LayoutOptions, Scene, layout};
+pub use model::{EstimateSource, HudAction, HudModel, Scope, ScoreKind, WinEstimate};
+pub use render::{Renderer, to_bgra_premultiplied};
+pub use text::FontSet;
+
+/// Lays out and renders `model` in one call (premultiplied RGBA pixmap of
+/// `width` x `height`). `None` for a zero size.
+pub fn render_hud(
+    renderer: &mut Renderer,
+    model: &HudModel,
+    cat: &Catalog,
+    anchors: &AnchorSet,
+    width: u32,
+    height: u32,
+    opts: &LayoutOptions,
+) -> Option<tiny_skia::Pixmap> {
+    let scene = layout(model, cat, renderer.fonts(), anchors, width, height, opts);
+    renderer.render(&scene)
+}
+
+pub use tiny_skia::Pixmap;
