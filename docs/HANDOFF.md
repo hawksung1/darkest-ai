@@ -38,10 +38,10 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Repo `/home/claude/dd-advisor`. The Claude GitHub App has no write access to `hawksung1/darkest-ai`, so commits stay unpushed.
 
 ## State of the code
-- Rust cargo workspace (`crates/`: dd-core, dd-data, dd-save, dd-sim, dd-brain, dd-train, dd-app); Python skeleton removed; `dd-core` holds the ported schema + `enforce_legal` with tests. Checks `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass locally (Linux). CI draft runs them on ubuntu + windows.
+- Rust cargo workspace (`crates/`: dd-core, dd-data, dd-save, ddsavelib (vendored), dd-sim, dd-brain, dd-train, dd-app); Python skeleton removed; `dd-core` holds the ported schema + `enforce_legal` with tests. Checks `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass locally (Linux). CI (`.github/workflows/ci.yml`, also `workflow_dispatch`) runs them on ubuntu + windows and uploads release tools as artifact `windows-tools` (14 days).
 - Not verified: any Windows build (sandbox proxy blocks the Windows std); first `windows-latest` CI run or a build on the user's PC closes it. No own performance numbers yet (user: use published benchmarks; own numbers come from the ML PoC on the user's PC).
 - `dd-data` (2026-12-10): `load_dir(path) -> GameData` parses hero/monster `.info.darkest`, effects, buffs, quirks, traits, monster brains and `shared/rules.json` (base + `dlc/`), with a `LoadReport` (file:line:col issues, unknown fields/records) and `GameData::dangling_references()`. Sources and open assumptions: `docs/research/darkest-format.md`. Built only from docs, third-party repos and synthetic fixtures, **not yet run on the real install**; deps (`serde_json`, `thiserror`) are declared in the crate, not the workspace table.
-- **User PC step**: run `cargo run -p dd-data --bin dd-data-check -- "F:\steam\steamapps\common\DarkestDungeon"` (read-only) and return the output; every error or unknown key is a parser fix. Steam path detection is not in `dd-data` (default dir is `DD_GAME_DIR` or the F: path).
+- **Pending user actions**: (1) run the Windows tools from the CI artifact `windows-tools` following `docs/windows-verification.md` (`dd-data-check` on the game dir, `dd-save-dump` on a copy of a save) and send back the printed summaries; (2) install the Codex plugin (see below). For dd-data: every error or unknown key is a parser fix. Steam path detection is not in `dd-data` (default dir is `DD_GAME_DIR` or the F: path).
 
 ## In-flight work (check `git status` / `git log` for results)
 - Training-speedup research agent: `docs/research/training-speedup.md` (file exists, uncommitted at last check).
@@ -62,7 +62,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 
 ## Codex plugin (optional cost saver)
 - Status: not installed / not verified. Policy and setup: `CLAUDE.md` "Codex routing", `docs/codex-integration.md`. Until verified, use Claude agents only.
-- Pending user action: install the plugin (`/plugin marketplace add openai/codex-plugin-cc`, `/plugin install codex@openai-codex`, `/reload-plugins`), run `/codex:setup`, run `codex login` yourself, then tell the head the result. Keep the review gate OFF.
+- Pending user action (also listed above): install the plugin (`/plugin marketplace add openai/codex-plugin-cc`, `/plugin install codex@openai-codex`, `/reload-plugins`), run `/codex:setup`, run `codex login` yourself, then tell the head the result. Keep the review gate OFF.
 
 ## Next steps (in order)
 1. Collect and commit the in-flight research docs; review them (opus/high QA where needed).

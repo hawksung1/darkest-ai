@@ -18,6 +18,7 @@ Rust cargo workspace (single language for everything, ADR 0001; evidence in `doc
 - `crates/dd-core`: Observation / Action / RankedAction (draft schema), `enforce_legal` (legal-action filter), StateSource / Brain / Output traits
 - `crates/dd-data`: game data parser and install path detection (read-only)
 - `crates/dd-save`: read-only DSON save parser
+- `crates/ddsavelib`: vendored upstream DSON decoder used by dd-save (see `crates/ddsavelib/PROVENANCE.md`)
 - `crates/dd-sim`: combat simulator for self-play
 - `crates/dd-brain`: rule / model / optional LLM Brains
 - `crates/dd-train` (bin, not shipped): training and evaluation
