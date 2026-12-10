@@ -22,12 +22,14 @@ impl ScreenRect {
         }
     }
 
+    /// Width (saturating, so extreme OS values cannot overflow).
     pub fn width(&self) -> i32 {
-        self.right - self.left
+        self.right.saturating_sub(self.left)
     }
 
+    /// Height (saturating).
     pub fn height(&self) -> i32 {
-        self.bottom - self.top
+        self.bottom.saturating_sub(self.top)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -118,6 +120,69 @@ pub fn best_monitor(r: ScreenRect, monitors: &[ScreenRect]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// What the overlay knows about the followed game window in one poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowState {
+    pub minimized: bool,
+    /// `IsWindowVisible`.
+    pub visible: bool,
+    /// DWM-cloaked (e.g. on another virtual desktop).
+    pub cloaked: bool,
+    /// The foreground window belongs to the game's process.
+    pub foreground_is_game: bool,
+}
+
+/// Why the overlay is hidden.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HideReason {
+    Gone,
+    Minimized,
+    Invisible,
+    Cloaked,
+    /// Another application is in front (review M-6): the topmost HUD would
+    /// otherwise cover the browser or editor the user switched to.
+    NotForeground,
+}
+
+/// Show or hide the overlay for the followed window `w` (`None` = gone).
+/// With `hide_in_background`, the overlay shows only while the game is in
+/// the foreground.
+pub fn overlay_visibility(
+    w: Option<WindowState>,
+    hide_in_background: bool,
+) -> Result<(), HideReason> {
+    let w = w.ok_or(HideReason::Gone)?;
+    if w.minimized {
+        Err(HideReason::Minimized)
+    } else if !w.visible {
+        Err(HideReason::Invisible)
+    } else if w.cloaked {
+        Err(HideReason::Cloaked)
+    } else if hide_in_background && !w.foreground_is_game {
+        Err(HideReason::NotForeground)
+    } else {
+        Ok(())
+    }
+}
+
+/// `WDA_EXCLUDEFROMCAPTURE` exists from Windows 10 2004 (build 19041). On
+/// older builds `SetWindowDisplayAffinity` silently treats it as
+/// `WDA_MONITOR`, which blacks out the whole overlay area in every capture
+/// (review M-5), so it must not be requested there.
+pub const CAPTURE_EXCLUSION_MIN_BUILD: u32 = 19041;
+
+pub fn capture_exclusion_supported(os_build: Option<u32>) -> bool {
+    os_build.is_some_and(|b| b >= CAPTURE_EXCLUSION_MIN_BUILD)
+}
+
+/// Lower bound of the HUD scale for a monitor DPI (96 = 100 %), so text
+/// stays readable in small windows on high-DPI monitors. A missing or
+/// absurd DPI falls back to 100 %.
+pub fn min_scale_for_dpi(dpi: u32) -> f32 {
+    let dpi = if (48..=960).contains(&dpi) { dpi } else { 96 };
+    0.85 * dpi as f32 / 96.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +203,72 @@ mod tests {
             classify(ScreenRect::default(), mon, false),
             DisplayMode::Unknown
         );
+    }
+
+    /// Review M-6: hidden whenever the game is not what the user sees.
+    #[test]
+    fn overlay_hides_unless_the_game_is_in_front() {
+        let front = WindowState {
+            minimized: false,
+            visible: true,
+            cloaked: false,
+            foreground_is_game: true,
+        };
+        assert_eq!(overlay_visibility(Some(front), true), Ok(()));
+        let back = WindowState {
+            foreground_is_game: false,
+            ..front
+        };
+        assert_eq!(
+            overlay_visibility(Some(back), true),
+            Err(HideReason::NotForeground)
+        );
+        assert_eq!(overlay_visibility(Some(back), false), Ok(()));
+        assert_eq!(overlay_visibility(None, false), Err(HideReason::Gone));
+        for (w, r) in [
+            (
+                WindowState {
+                    minimized: true,
+                    ..front
+                },
+                HideReason::Minimized,
+            ),
+            (
+                WindowState {
+                    visible: false,
+                    ..front
+                },
+                HideReason::Invisible,
+            ),
+            (
+                WindowState {
+                    cloaked: true,
+                    ..front
+                },
+                HideReason::Cloaked,
+            ),
+        ] {
+            assert_eq!(overlay_visibility(Some(w), false), Err(r));
+        }
+    }
+
+    /// Review M-5: never request capture exclusion before build 19041.
+    #[test]
+    fn capture_exclusion_needs_windows_10_2004() {
+        assert!(!capture_exclusion_supported(None));
+        assert!(!capture_exclusion_supported(Some(18363)));
+        assert!(capture_exclusion_supported(Some(19041)));
+        assert!(capture_exclusion_supported(Some(26100)));
+    }
+
+    #[test]
+    fn min_scale_follows_monitor_dpi() {
+        assert!((min_scale_for_dpi(96) - 0.85).abs() < 1e-6);
+        assert!((min_scale_for_dpi(144) - 1.275).abs() < 1e-6);
+        assert!((min_scale_for_dpi(0) - 0.85).abs() < 1e-6);
+        assert!((min_scale_for_dpi(100_000) - 0.85).abs() < 1e-6);
+        let r = ScreenRect::new(i32::MIN, 0, i32::MAX, 10);
+        assert_eq!(r.width(), i32::MAX);
     }
 
     #[test]

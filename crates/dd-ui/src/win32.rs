@@ -10,8 +10,13 @@
 //!   sends mouse input to the window below), `WM_NCHITTEST` -> `HTTRANSPARENT`;
 //! - no input injection, hooks, hotkeys or cursor changes in this module;
 //! - not in the taskbar or Alt+Tab (`WS_EX_TOOLWINDOW`);
-//! - asks to be excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`,
-//!   Windows 10 2004+; failure is ignored).
+//! - hidden while the followed game is not in the foreground, invisible,
+//!   cloaked or minimized (review M-6), and re-raised to topmost when the
+//!   game comes back to the front;
+//! - excluded from screen capture **only when asked** (setting
+//!   [`OverlayOptions::exclude_from_capture`], off by default) and only on
+//!   Windows 10 2004+ (build 19041), where `WDA_EXCLUDEFROMCAPTURE` exists;
+//!   the result is read back with `GetWindowDisplayAffinity` (review M-5).
 //!
 //! Unverified on real hardware (no Windows build in the sandbox): runs only
 //! in CI `windows-latest` (compile) and on the user's PC (behaviour).
@@ -21,10 +26,13 @@ use std::fmt;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
+use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{
     GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
-use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
@@ -32,20 +40,27 @@ use windows_sys::Win32::Graphics::Gdi::{
     MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor,
+    GetDpiForWindow, GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI,
+    SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GWL_STYLE,
-    GetClientRect, GetWindowLongW, GetWindowRect, HTTRANSPARENT, HWND_TOPMOST, IsIconic, IsWindow,
+    GetClientRect, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, HTTRANSPARENT, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
     MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
-    ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_MOUSEACTIVATE, WM_NCHITTEST,
-    WM_QUIT, WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+    TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_MOUSEACTIVATE,
+    WM_NCHITTEST, WM_QUIT, WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use crate::display::{DisplayMode, ScreenRect, classify};
+use crate::display::{
+    DisplayMode, HideReason, ScreenRect, WindowState, capture_exclusion_supported, classify,
+    overlay_visibility,
+};
 
 /// A failed Win32 call: function name and `GetLastError` code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +97,38 @@ fn rect(r: RECT) -> ScreenRect {
 pub fn enable_per_monitor_dpi_awareness() -> bool {
     // SAFETY: plain call with a predefined pseudo-handle.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0 }
+}
+
+/// `true` if this thread runs per-monitor DPI aware (v2), so every rect
+/// is in physical pixels.
+pub fn per_monitor_dpi_aware() -> bool {
+    // SAFETY: plain queries; the context handles are pseudo-handles.
+    unsafe {
+        AreDpiAwarenessContextsEqual(
+            GetThreadDpiAwarenessContext(),
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        ) != 0
+    }
+}
+
+/// The Windows build number (e.g. 19041 = 10 2004, 22000 = 11), read with
+/// `RtlGetVersion` (not subject to the manifest-based version lie of
+/// `GetVersionExW`). `None` if the call fails.
+pub fn os_build_number() -> Option<u32> {
+    // SAFETY: the struct is zeroed with its size field set, as required.
+    unsafe {
+        let mut v: OSVERSIONINFOW = std::mem::zeroed();
+        v.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+        (RtlGetVersion(&mut v) >= 0).then_some(v.dwBuildNumber)
+    }
+}
+
+/// Process id owning `h` (0 if unknown).
+fn window_pid(h: HWND) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: valid out-param; a dead handle just yields 0.
+    unsafe { GetWindowThreadProcessId(h, &mut pid) };
+    pid
 }
 
 /// A top-level window of another program, by handle value.
@@ -153,7 +200,26 @@ impl GameWindow {
             } else {
                 ScreenRect::default()
             };
-            let dpi = GetDpiForWindow(h);
+            // The monitor's effective DPI: GetDpiForWindow of a
+            // DPI-unaware game would always say 96 (review m-1).
+            let (mut dx, mut dy) = (0u32, 0u32);
+            let dpi = if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) >= 0 && dx > 0 {
+                dx
+            } else {
+                GetDpiForWindow(h)
+            };
+            let visible = IsWindowVisible(h) != 0;
+            let mut cloaked: u32 = 0;
+            let cloaked = DwmGetWindowAttribute(
+                h,
+                DWMWA_CLOAKED as u32,
+                (&mut cloaked as *mut u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+            ) >= 0
+                && cloaked != 0;
+            let pid = window_pid(h);
+            let fg = GetForegroundWindow();
+            let foreground_is_game = !fg.is_null() && pid != 0 && window_pid(fg) == pid;
             Some(WindowGeometry {
                 client,
                 frame,
@@ -162,6 +228,12 @@ impl GameWindow {
                 has_caption,
                 minimized,
                 mode: classify(client, monitor, has_caption),
+                state: WindowState {
+                    minimized,
+                    visible,
+                    cloaked,
+                    foreground_is_game,
+                },
             })
         }
     }
@@ -173,26 +245,39 @@ pub struct WindowGeometry {
     pub client: ScreenRect,
     pub frame: ScreenRect,
     pub monitor: ScreenRect,
-    /// 96 = 100 %.
+    /// Effective DPI of the window's monitor; 96 = 100 %.
     pub dpi: u32,
     pub has_caption: bool,
     pub minimized: bool,
     pub mode: DisplayMode,
+    /// Visibility facts for [`overlay_visibility`].
+    pub state: WindowState,
 }
 
-/// The primary monitor's rect.
-pub fn primary_monitor_rect() -> ScreenRect {
+/// The primary monitor's rect and effective DPI; `None` if Windows does
+/// not say (no guessed default, CLAUDE.md rule 3).
+pub fn primary_monitor() -> Option<(ScreenRect, u32)> {
     // SAFETY: read-only queries with valid out-params.
     unsafe {
         let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut mi: MONITORINFO = std::mem::zeroed();
         mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(mon, &mut mi) != 0 {
-            rect(mi.rcMonitor)
-        } else {
-            ScreenRect::new(0, 0, 1920, 1080)
+        if GetMonitorInfoW(mon, &mut mi) == 0 {
+            return None;
         }
+        let (mut dx, mut dy) = (0u32, 0u32);
+        let dpi = if GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) >= 0 && dx > 0 {
+            dx
+        } else {
+            96
+        };
+        Some((rect(mi.rcMonitor), dpi))
     }
+}
+
+/// The primary monitor's rect (`None` if unknown).
+pub fn primary_monitor_rect() -> Option<ScreenRect> {
+    primary_monitor().map(|(r, _)| r)
 }
 
 /// Reads a system font with Hangul (Malgun Gothic) for the Korean
@@ -218,6 +303,45 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 
 const CLASS_NAME: &str = "DdAdvisorHudOverlay";
 
+/// Overlay settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverlayOptions {
+    /// Hide the overlay from screen captures (`WDA_EXCLUDEFROMCAPTURE`).
+    /// **Off by default**: on it, the user's own screenshots, recordings
+    /// and streams do not show the HUD (so a verification screenshot looks
+    /// like "no overlay"), and topmost + transparent + capture-hidden is
+    /// the signature of cheat overlays that anti-cheat heuristics look for
+    /// in other games. Our own recognition should capture the game
+    /// *window*, which excludes other windows anyway. Requested only on
+    /// build 19041+.
+    pub exclude_from_capture: bool,
+    /// Hide while the followed game is not the foreground window.
+    pub hide_when_game_not_foreground: bool,
+}
+
+impl Default for OverlayOptions {
+    fn default() -> Self {
+        OverlayOptions {
+            exclude_from_capture: false,
+            hide_when_game_not_foreground: true,
+        }
+    }
+}
+
+/// What happened to the capture-exclusion setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureExclusion {
+    /// Not requested (default): the HUD appears in screenshots.
+    Off,
+    /// Requested, but the OS build is older than 19041 or unknown, so it
+    /// was not set (it would black out captures instead).
+    Unsupported { build: Option<u32> },
+    /// Set and read back as `WDA_EXCLUDEFROMCAPTURE`.
+    On,
+    /// Set, but the read-back affinity was this value (or the call failed).
+    Failed { affinity: Option<u32> },
+}
+
 /// The overlay window plus its 32-bit DIB.
 #[derive(Debug)]
 pub struct Overlay {
@@ -228,11 +352,12 @@ pub struct Overlay {
     bits: *mut u8,
     size: (i32, i32),
     shown: bool,
+    capture: CaptureExclusion,
 }
 
 impl Overlay {
     /// Creates the (hidden) overlay window.
-    pub fn new() -> Result<Self, Win32Error> {
+    pub fn new(opts: &OverlayOptions) -> Result<Self, Win32Error> {
         let class = wide(CLASS_NAME);
         let title = wide("DD-Advisor HUD");
         // SAFETY: the class struct and strings outlive the calls; the window
@@ -277,8 +402,26 @@ impl Overlay {
             if hwnd.is_null() {
                 return Err(last_error("CreateWindowExW"));
             }
-            // Best effort: keep the HUD out of screen captures (ours and others').
-            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            let capture = if !opts.exclude_from_capture {
+                CaptureExclusion::Off
+            } else {
+                let build = os_build_number();
+                if !capture_exclusion_supported(build) {
+                    CaptureExclusion::Unsupported { build }
+                } else {
+                    SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                    let mut aff = 0u32;
+                    if GetWindowDisplayAffinity(hwnd, &mut aff) == 0 {
+                        CaptureExclusion::Failed { affinity: None }
+                    } else if aff == WDA_EXCLUDEFROMCAPTURE {
+                        CaptureExclusion::On
+                    } else {
+                        CaptureExclusion::Failed {
+                            affinity: Some(aff),
+                        }
+                    }
+                }
+            };
             let mem_dc = CreateCompatibleDC(null_mut());
             if mem_dc.is_null() {
                 DestroyWindow(hwnd);
@@ -292,6 +435,7 @@ impl Overlay {
                 bits: null_mut(),
                 size: (0, 0),
                 shown: false,
+                capture,
             })
         }
     }
@@ -322,7 +466,12 @@ impl Overlay {
             let mut bits: *mut c_void = null_mut();
             let bmp = CreateDIBSection(self.mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
             if bmp.is_null() || bits.is_null() {
-                return Err(last_error("CreateDIBSection"));
+                let e = last_error("CreateDIBSection");
+                if !bmp.is_null() {
+                    DeleteObject(bmp);
+                }
+                self.size = (0, 0);
+                return Err(e);
             }
             self.old = SelectObject(self.mem_dc, bmp);
             self.bitmap = bmp;
@@ -393,6 +542,30 @@ impl Overlay {
         Ok(())
     }
 
+    /// What happened to [`OverlayOptions::exclude_from_capture`].
+    pub fn capture_exclusion(&self) -> CaptureExclusion {
+        self.capture
+    }
+
+    /// Re-asserts topmost without moving, sizing or activating (a
+    /// fullscreen game may have made itself topmost meanwhile).
+    pub fn raise(&self) {
+        if self.shown {
+            // SAFETY: our own window handle.
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
     pub fn hide(&mut self) {
         if self.shown {
             // SAFETY: our own window handle.
@@ -441,51 +614,119 @@ pub enum Target {
     Window(GameWindow),
 }
 
-/// Shows the overlay for `duration`, following `target`. `render(w, h)`
-/// returns premultiplied BGRA for a `w` x `h` overlay; it is called only
-/// when the size changes (low refresh: geometry is polled every 100 ms, so
-/// an idle HUD costs almost nothing). Returns the last geometry seen.
+/// What [`run_for`] saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunReport {
+    /// Last geometry of the followed window (`None` for the primary monitor
+    /// or if it was never found).
+    pub last_geom: Option<WindowGeometry>,
+    pub capture: CaptureExclusion,
+    /// The thread was per-monitor DPI aware (v2) while running.
+    pub per_monitor_dpi_aware: bool,
+    /// Polls during which the overlay was hidden because another app was
+    /// in front, and the last hide reason seen.
+    pub background_polls: u32,
+    pub last_hide: Option<HideReason>,
+    /// Present calls that failed (the overlay hides and retries).
+    pub present_errors: u32,
+}
+
+/// Consecutive present failures (about 5 s of polls) after which
+/// [`run_for`] gives up.
+const MAX_PRESENT_ERRORS: u32 = 50;
+
+/// Shows the overlay for `duration`, following `target`. `render(w, h,
+/// dpi)` returns premultiplied BGRA for a `w` x `h` overlay on a monitor
+/// with that effective DPI (96 = 100 %); it is called only when the size or
+/// the DPI changes (low refresh: geometry is polled every 100 ms, so an
+/// idle HUD costs almost nothing). An empty or wrong-sized result hides
+/// the overlay for that poll.
+///
+/// Enables per-monitor DPI awareness (v2) for the process first, if no one
+/// did, so rects are physical pixels.
 pub fn run_for(
     duration: Duration,
     target: Target,
-    mut render: impl FnMut(u32, u32) -> Vec<u8>,
-) -> Result<Option<WindowGeometry>, Win32Error> {
-    let mut ov = Overlay::new()?;
+    opts: &OverlayOptions,
+    mut render: impl FnMut(u32, u32, u32) -> Vec<u8>,
+) -> Result<RunReport, Win32Error> {
+    enable_per_monitor_dpi_awareness();
+    let mut ov = Overlay::new(opts)?;
+    let mut report = RunReport {
+        last_geom: None,
+        capture: ov.capture_exclusion(),
+        per_monitor_dpi_aware: per_monitor_dpi_aware(),
+        background_polls: 0,
+        last_hide: None,
+        present_errors: 0,
+    };
     let start = Instant::now();
     let mut last_rect: Option<ScreenRect> = None;
-    let mut last_size = (0u32, 0u32);
+    let mut last_key = (0u32, 0u32, 0u32);
     let mut frame = Vec::new();
-    let mut last_geom = None;
+    let mut was_front = false;
+    let mut errors_in_row = 0u32;
     while start.elapsed() < duration {
         if !ov.pump() {
             break;
         }
-        let rect = match target {
-            Target::PrimaryMonitor => Some(primary_monitor_rect()),
+        let placed = match target {
+            Target::PrimaryMonitor => primary_monitor().ok_or(HideReason::Gone),
             Target::Window(gw) => {
                 let g = gw.geometry();
-                last_geom = g.or(last_geom);
-                g.filter(|g| !g.minimized)
-                    .and_then(|g| crate::display::overlay_rect(g.client))
+                report.last_geom = g.or(report.last_geom);
+                overlay_visibility(g.map(|g| g.state), opts.hide_when_game_not_foreground).and_then(
+                    |()| {
+                        let g = g.ok_or(HideReason::Gone)?;
+                        let r =
+                            crate::display::overlay_rect(g.client).ok_or(HideReason::Minimized)?;
+                        Ok((r, g.dpi))
+                    },
+                )
             }
         };
-        match rect {
-            Some(r) if Some(r) != last_rect => {
-                let size = (r.width() as u32, r.height() as u32);
-                if size != last_size {
-                    frame = render(size.0, size.1);
-                    last_size = size;
+        match placed {
+            Ok((r, dpi)) => {
+                let key = (r.width() as u32, r.height() as u32, dpi);
+                if key != last_key {
+                    frame = render(key.0, key.1, key.2);
+                    last_key = key;
+                    last_rect = None;
                 }
-                ov.present(&frame, r)?;
-                last_rect = Some(r);
+                if Some(r) != last_rect {
+                    match ov.present(&frame, r) {
+                        Ok(()) => {
+                            last_rect = Some(r);
+                            errors_in_row = 0;
+                        }
+                        Err(e) => {
+                            // Transient (display change, lock screen, low
+                            // memory, empty frame): hide and retry.
+                            ov.hide();
+                            last_rect = None;
+                            report.present_errors += 1;
+                            errors_in_row += 1;
+                            if errors_in_row >= MAX_PRESENT_ERRORS {
+                                return Err(e);
+                            }
+                        }
+                    }
+                } else if !was_front {
+                    ov.raise();
+                }
+                was_front = true;
             }
-            Some(_) => {}
-            None => {
+            Err(why) => {
+                if why == HideReason::NotForeground {
+                    report.background_polls += 1;
+                }
+                report.last_hide = Some(why);
                 ov.hide();
                 last_rect = None;
+                was_front = false;
             }
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(last_geom)
+    Ok(report)
 }

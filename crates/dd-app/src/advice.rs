@@ -1,8 +1,17 @@
 //! Combat advice -> [`HudModel`]: runs a Brain on a simulator state, takes
 //! its ranking only through `dd_brain::ranked_actions` (which applies
 //! `dd_core::enforce_legal`, CLAUDE.md rule 2), and fills the HUD rows,
-//! highlights and the fight win probability (simulator rollouts, labeled as
-//! such and uncalibrated).
+//! highlights and the fight win probability.
+//!
+//! Labels are honest about what the numbers are (review M-2): the rule
+//! Brain's softmax over hand-set scores is a "rule score", not a policy
+//! probability, and its HP balance is a "heuristic", not a value. The fight
+//! win probability is separate: simulator rollouts with every hero turn
+//! played greedily by the same Brain, uncalibrated (design 11.2), with a
+//! 95 % Wilson interval; stalled or failed rollouts are reported and make
+//! the estimate "n/a" instead of counting as losses (review M-3). The
+//! rollout seed is fixed, so the same state always gives the same number
+//! (no flicker between frames).
 
 use std::time::Instant;
 
@@ -11,8 +20,35 @@ use dd_sim::action::SimAction;
 use dd_sim::content::Side;
 use dd_sim::rng::Streams;
 use dd_sim::{BattleState, Content, DefaultReward, Outcome, Seed, mask, step, to_core_action};
-use dd_ui::model::{EstimateSource, HudAction, HudModel, Scope, ScoreKind, WinEstimate};
+use dd_ui::model::{EstimateSource, HudAction, HudModel, Scope, ScoreKind, ValueKind, WinEstimate};
 use dd_ui::{AnchorId, Message};
+
+/// What a Brain's numbers mean on the HUD.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrainSemantics {
+    pub scores: ScoreKind,
+    pub value: ValueKind,
+}
+
+impl BrainSemantics {
+    /// By Brain name: only the trained `model` Brain has policy
+    /// probabilities and a value head. Every other Brain (the rule Brain,
+    /// unknown ones) is labeled conservatively as rule scores and a
+    /// heuristic.
+    pub fn for_brain(name: &str) -> Self {
+        if name == "model" {
+            BrainSemantics {
+                scores: ScoreKind::Probability,
+                value: ValueKind::ValueHead,
+            }
+        } else {
+            BrainSemantics {
+                scores: ScoreKind::RuleScore,
+                value: ValueKind::Heuristic,
+            }
+        }
+    }
+}
 
 /// Options for [`combat_model`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +59,8 @@ pub struct AdviceOptions {
     pub rollouts: u32,
     /// Base seed of the rollouts.
     pub seed: u64,
+    /// Overrides [`BrainSemantics::for_brain`].
+    pub semantics: Option<BrainSemantics>,
 }
 
 impl Default for AdviceOptions {
@@ -31,8 +69,67 @@ impl Default for AdviceOptions {
             top_n: 8,
             rollouts: 200,
             seed: 1,
+            semantics: None,
         }
     }
+}
+
+/// Outcome counts of simulator rollouts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RolloutStats {
+    pub n: u32,
+    pub victories: u32,
+    pub defeats: u32,
+    pub retreats: u32,
+    /// Hit the simulator's round cap (`Outcome::Truncated`) or the step
+    /// budget: no game outcome, so not a loss.
+    pub stalled: u32,
+    /// The Brain had no legal action or `step` failed: a tool failure, not
+    /// a game outcome.
+    pub failed: u32,
+}
+
+/// Steps after which a rollout counts as stalled (safety net; the
+/// simulator's own round cap normally ends it first).
+pub const MAX_ROLLOUT_STEPS: u32 = 10_000;
+
+impl RolloutStats {
+    /// Rollouts that ended in a game outcome.
+    pub fn valid(&self) -> u32 {
+        self.victories + self.defeats + self.retreats
+    }
+
+    pub fn invalid(&self) -> u32 {
+        self.stalled + self.failed
+    }
+
+    /// Victory rate over valid rollouts; `None` when there are none or any
+    /// rollout was invalid (an estimate that silently drops them would be a
+    /// guess, CLAUDE.md rule 3).
+    pub fn win_rate(&self) -> Option<f32> {
+        (self.valid() > 0 && self.invalid() == 0)
+            .then(|| self.victories as f32 / self.valid() as f32)
+    }
+
+    /// 95 % Wilson score interval of the victory rate (`None` as above).
+    pub fn wilson95(&self) -> Option<(f32, f32)> {
+        self.win_rate()?;
+        Some(wilson(self.victories, self.valid(), 1.959_964))
+    }
+}
+
+/// Wilson score interval for `k` successes in `n > 0` trials at `z`.
+pub fn wilson(k: u32, n: u32, z: f64) -> (f32, f32) {
+    let (k, n) = (f64::from(k), f64::from(n.max(1)));
+    let p = k / n;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = (p + z2 / (2.0 * n)) / denom;
+    let half = z * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt() / denom;
+    (
+        (center - half).clamp(0.0, 1.0) as f32,
+        (center + half).clamp(0.0, 1.0) as f32,
+    )
 }
 
 fn skill_side(c: &Content, id: &str) -> Option<Side> {
@@ -64,20 +161,31 @@ fn anchors_for(c: &Content, s: &BattleState, a: u8) -> Vec<AnchorId> {
     }
 }
 
-/// Fraction of `n` rollouts from `s` (greedy `brain` for the heroes) that
-/// end in victory. `None` for `n == 0`.
-pub fn rollout_win_rate<B: Brain + ?Sized>(
+/// Runs `n` rollouts from `s` (every hero turn played greedily by
+/// `brain`, fresh RNG streams per rollout from `seed`) and counts outcomes.
+pub fn rollouts<B: Brain + ?Sized>(
     brain: &B,
     c: &Content,
     s: &BattleState,
     n: u32,
     seed: u64,
-) -> Option<f32> {
-    if n == 0 {
-        return None;
-    }
+) -> RolloutStats {
+    rollouts_with_budget(brain, c, s, n, seed, MAX_ROLLOUT_STEPS)
+}
+
+fn rollouts_with_budget<B: Brain + ?Sized>(
+    brain: &B,
+    c: &Content,
+    s: &BattleState,
+    n: u32,
+    seed: u64,
+    max_steps: u32,
+) -> RolloutStats {
     let reward = DefaultReward::default();
-    let mut wins = 0u32;
+    let mut st_out = RolloutStats {
+        n,
+        ..RolloutStats::default()
+    };
     for k in 0..n {
         let mut st = *s;
         st.rng = Streams::from_seed(Seed {
@@ -85,18 +193,56 @@ pub fn rollout_win_rate<B: Brain + ?Sized>(
             env: k,
             episode: 1,
         });
-        while !st.outcome.is_over() {
+        let mut failed = false;
+        let mut steps = 0u32;
+        while !st.outcome.is_over() && steps < max_steps {
             let m = mask(c, &st);
             let Some(a) = decide(brain, c, &st).best(m) else {
+                failed = true;
                 break;
             };
             if step(c, &mut st, a, &reward).is_err() {
+                failed = true;
                 break;
             }
+            steps += 1;
         }
-        wins += u32::from(st.outcome == Outcome::Victory);
+        match (failed, st.outcome) {
+            (true, _) => st_out.failed += 1,
+            (false, Outcome::Victory) => st_out.victories += 1,
+            (false, Outcome::Defeat) => st_out.defeats += 1,
+            (false, Outcome::Retreat) => st_out.retreats += 1,
+            (false, Outcome::Truncated | Outcome::Ongoing) => st_out.stalled += 1,
+        }
     }
-    Some(wins as f32 / n as f32)
+    st_out
+}
+
+/// Victory rate of `n` rollouts ([`RolloutStats::win_rate`]); `None` for
+/// `n == 0` or when any rollout stalled or failed.
+pub fn rollout_win_rate<B: Brain + ?Sized>(
+    brain: &B,
+    c: &Content,
+    s: &BattleState,
+    n: u32,
+    seed: u64,
+) -> Option<f32> {
+    rollouts(brain, c, s, n, seed).win_rate()
+}
+
+/// The fight readout for `stats` of rollouts played by `policy`.
+pub fn fight_estimate(stats: &RolloutStats, policy: &'static str) -> WinEstimate {
+    WinEstimate {
+        scope: Scope::Fight,
+        p: stats.win_rate(),
+        ci95: stats.wilson95(),
+        calibrated: false,
+        source: (stats.n > 0).then_some(EstimateSource::SimRollout {
+            n: stats.n,
+            valid: stats.valid(),
+            policy,
+        }),
+    }
 }
 
 /// The HUD model for the acting hero of `s`.
@@ -111,8 +257,11 @@ pub fn combat_model<B: Brain + ?Sized>(
     let latency_ms = t0.elapsed().as_secs_f32() * 1000.0;
     let d = decide(brain, c, s);
     let m = mask(c, s);
+    let sem = opts
+        .semantics
+        .unwrap_or_else(|| BrainSemantics::for_brain(brain.name()));
 
-    let mut actions = HudAction::from_ranked(&ranked, ScoreKind::Probability, opts.top_n);
+    let mut actions = HudAction::from_ranked(&ranked, sem.scores, opts.top_n);
     for (row, r) in actions.iter_mut().zip(&ranked) {
         // The simulator index of this (legal) action, for its anchors and
         // the explicit target side in the label.
@@ -138,30 +287,29 @@ pub fn combat_model<B: Brain + ?Sized>(
         }
     }
 
-    let fight = rollout_win_rate(brain, c, s, opts.rollouts, opts.seed);
+    let stats = rollouts(brain, c, s, opts.rollouts, opts.seed);
     let mut model = HudModel::empty();
     model.win = vec![
-        WinEstimate {
-            scope: Scope::Fight,
-            p: fight,
-            calibrated: false,
-            source: fight.map(|_| EstimateSource::SimRollout { n: opts.rollouts }),
-        },
+        fight_estimate(&stats, brain.name()),
         WinEstimate {
             scope: Scope::Expedition,
             p: None,
+            ci95: None,
             calibrated: false,
             source: None,
         },
         WinEstimate {
             scope: Scope::Campaign,
             p: None,
+            ci95: None,
             calibrated: false,
             source: None,
         },
     ];
+    model.score_kind = sem.scores;
     model.actions = actions;
-    model.value = Some(d.value);
+    model.value = d.value.is_finite().then_some(d.value);
+    model.value_kind = sem.value;
     model.latency_ms = Some(latency_ms);
     model.notes = vec![Message::new("note-demo")];
     model
@@ -209,6 +357,138 @@ mod tests {
         assert!((0.0..=1.0).contains(&p));
         assert!(!model.win[0].calibrated);
         assert_eq!(model.win[1].p, None);
+    }
+
+    /// Review M-2: the rule Brain is labeled "rule score" / "heuristic".
+    #[test]
+    fn rule_brain_is_not_labeled_policy_or_value() {
+        let (c, s) = state();
+        let model = combat_model(
+            &RuleBrain::default(),
+            &c,
+            &s,
+            AdviceOptions {
+                rollouts: 4,
+                ..Default::default()
+            },
+        );
+        assert_eq!(model.score_kind, ScoreKind::RuleScore);
+        assert_eq!(model.value_kind, ValueKind::Heuristic);
+        assert_eq!(
+            BrainSemantics::for_brain("model").scores,
+            ScoreKind::Probability
+        );
+        assert_eq!(
+            BrainSemantics::for_brain("something-new").value,
+            ValueKind::Heuristic
+        );
+        let cat = dd_ui::Catalog::english();
+        let scene = dd_ui::layout(
+            &model,
+            &cat,
+            &dd_ui::FontSet::embedded(),
+            &dd_ui::AnchorSet::none(),
+            1920,
+            1080,
+            &dd_ui::LayoutOptions::default(),
+        );
+        let snap = scene.snapshot();
+        assert!(snap.contains("\"rule score\""), "{snap}");
+        assert!(!snap.contains("policy %"));
+        assert!(snap.contains("heuristic "));
+        assert!(snap.contains("rule policy"), "{snap}");
+    }
+
+    /// Review M-3: 200/200 wins shows an interval and never a bare "100%".
+    #[test]
+    fn all_wins_show_an_interval_not_certainty() {
+        let stats = RolloutStats {
+            n: 200,
+            victories: 200,
+            ..RolloutStats::default()
+        };
+        let (lo, hi) = stats.wilson95().expect("interval");
+        assert!((lo - 0.9812).abs() < 1e-3 && hi == 1.0, "{lo} {hi}");
+        let w = fight_estimate(&stats, "rule");
+        let cat = dd_ui::Catalog::english();
+        let text = cat.tr(&dd_ui::layout::estimate_message(w.p.expect("p"), w.ci95));
+        assert_eq!(text, ">98%");
+        // Wilson at p = 0.5, n = 200: about +-6.9 points.
+        let (lo, hi) = wilson(100, 200, 1.959_964);
+        assert!((hi - lo - 0.137).abs() < 0.005, "{lo} {hi}");
+        let zero = RolloutStats {
+            n: 200,
+            defeats: 200,
+            ..RolloutStats::default()
+        };
+        assert_eq!(
+            cat.tr(&dd_ui::layout::estimate_message(0.0, zero.wilson95())),
+            "<2%"
+        );
+    }
+
+    /// Review M-3: stalled or failed rollouts are invalid, reported, and
+    /// make the estimate "n/a" instead of counting as losses.
+    #[test]
+    fn invalid_rollouts_are_reported_not_counted_as_losses() {
+        let stats = RolloutStats {
+            n: 10,
+            victories: 6,
+            defeats: 2,
+            stalled: 1,
+            failed: 1,
+            ..RolloutStats::default()
+        };
+        assert_eq!(stats.valid(), 8);
+        assert_eq!(stats.invalid(), 2);
+        assert_eq!(stats.win_rate(), None);
+        let w = fight_estimate(&stats, "rule");
+        assert_eq!(w.p, None);
+        assert_eq!(w.ci95, None);
+        let cat = dd_ui::Catalog::english();
+        let src = cat.tr(&w.source.expect("source").message());
+        assert_eq!(
+            src,
+            "2 of 10 sim rollouts invalid (stalled or failed), rule policy"
+        );
+        let ok = RolloutStats {
+            n: 10,
+            victories: 6,
+            defeats: 3,
+            retreats: 1,
+            ..RolloutStats::default()
+        };
+        assert_eq!(ok.win_rate(), Some(0.6));
+
+        // Rollouts cut by the step budget are stalled, not losses, and the
+        // HUD shows "n/a" with the count.
+        let (c, s) = state();
+        let st = rollouts_with_budget(&RuleBrain::default(), &c, &s, 6, 1, 1);
+        assert_eq!(st.n, 6);
+        assert_eq!(st.stalled, 6, "{st:?}");
+        assert_eq!(st.defeats, 0);
+        assert_eq!(fight_estimate(&st, "rule").p, None);
+
+        // A Brain whose value is NaN: the status shows "n/a", not NaN.
+        struct NanValue;
+        impl Brain for NanValue {
+            fn name(&self) -> &'static str {
+                "nan"
+            }
+            fn evaluate(&self, _c: &Content, _s: &BattleState, m: u32) -> dd_brain::Decision {
+                dd_brain::Decision::uniform(m, f32::NAN)
+            }
+        }
+        let model = combat_model(
+            &NanValue,
+            &c,
+            &s,
+            AdviceOptions {
+                rollouts: 2,
+                ..Default::default()
+            },
+        );
+        assert_eq!(model.value, None);
     }
 
     #[test]

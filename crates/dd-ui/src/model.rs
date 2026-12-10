@@ -32,8 +32,15 @@ impl Scope {
 pub enum EstimateSource {
     /// A trained value head for this scope.
     ValueHead,
-    /// Monte Carlo rollouts in the simulator.
-    SimRollout { n: u32 },
+    /// Monte Carlo rollouts in the simulator: `valid` finished rollouts
+    /// (victory, defeat or retreat) out of `n` run, with every hero turn
+    /// played by `policy` (a Brain's internal name). `n - valid` rollouts
+    /// stalled (round cap) or failed and are not counted as losses.
+    SimRollout {
+        n: u32,
+        valid: u32,
+        policy: &'static str,
+    },
     /// Made-up numbers for demos and golden images.
     Sample,
 }
@@ -42,7 +49,17 @@ impl EstimateSource {
     pub fn message(self) -> Message {
         match self {
             EstimateSource::ValueHead => "source-value-head".into(),
-            EstimateSource::SimRollout { n } => Message::new("source-sim-rollout").arg("n", n),
+            EstimateSource::SimRollout { n, valid, policy } if valid == n => {
+                Message::new("source-sim-rollout")
+                    .arg("n", n)
+                    .arg("policy", policy)
+            }
+            EstimateSource::SimRollout { n, valid, policy } => {
+                Message::new("source-sim-rollout-invalid")
+                    .arg("n", n)
+                    .arg("invalid", n.saturating_sub(valid))
+                    .arg("policy", policy)
+            }
             EstimateSource::Sample => "source-sample".into(),
         }
     }
@@ -52,28 +69,51 @@ impl EstimateSource {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WinEstimate {
     pub scope: Scope,
-    /// Probability in 0..=1, `None` when there is no estimate.
+    /// Probability in 0..=1, `None` when there is no estimate. Layout shows
+    /// non-finite or out-of-range values as "n/a" (never as a number).
     pub p: Option<f32>,
+    /// 95 % interval `(low, high)` of `p` when it comes from a finite
+    /// sample (simulator rollouts); shown next to the source and used to
+    /// avoid printing a bare "0%" / "100%".
+    pub ci95: Option<(f32, f32)>,
     /// `true` only after the check against real-game outcomes (design 11.2).
     /// Everything is uncalibrated today.
     pub calibrated: bool,
     pub source: Option<EstimateSource>,
 }
 
-/// What the action scores mean.
+/// What the action scores mean (design 11.1). Only a policy network's
+/// masked softmax is a "policy %"; the rule Brain's softmax over hand-set
+/// heuristic scores is not a probability of anything and is labeled
+/// "rule score".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScoreKind {
-    /// Scores are policy probabilities after the legality mask.
+    /// Scores are policy probabilities after the legality mask (model Brain).
     Probability,
-    /// Scores only order the actions; no percentages are shown.
+    /// Heuristic scores normalized to 0..=1 (rule Brain); shown as a plain
+    /// number under "rule score", never as a percentage.
+    RuleScore,
+    /// Scores only order the actions; no numbers are shown.
     RankOnly,
+}
+
+/// What the status-line number is (design 11.1: "value" means a value
+/// head's expected return).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKind {
+    /// A trained value head's expected return (reward units).
+    ValueHead,
+    /// A hand-made heuristic (e.g. the rule Brain's HP balance); labeled
+    /// "heuristic", never "value".
+    Heuristic,
 }
 
 /// One row of the ranked-action box.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HudAction {
     pub label: Message,
-    /// Policy probability in 0..=1 (`None` for rank-only Brains).
+    /// Score in 0..=1: a policy probability or a normalized rule score, per
+    /// [`HudModel::score_kind`] (`None` for rank-only Brains).
     pub prob: Option<f32>,
     /// Why (catalog key derived from the Brain's reason).
     pub reason: Option<Message>,
@@ -90,8 +130,10 @@ pub struct HudModel {
     pub score_kind: ScoreKind,
     /// Best first.
     pub actions: Vec<HudAction>,
-    /// Value-head estimate (reward units, scope = fight for now).
+    /// Value estimate (reward units, scope = fight for now); its meaning
+    /// is `value_kind`.
     pub value: Option<f32>,
+    pub value_kind: ValueKind,
     /// Inference latency of the last decision.
     pub latency_ms: Option<f32>,
     /// Extra status lines (save-only advice, demo markers, last safety stop).
@@ -172,7 +214,7 @@ impl HudAction {
             .map(|r| HudAction {
                 label: action_label(&r.action),
                 prob: match kind {
-                    ScoreKind::Probability => clean_prob(r.score),
+                    ScoreKind::Probability | ScoreKind::RuleScore => clean_prob(r.score),
                     ScoreKind::RankOnly => None,
                 },
                 reason: reason_message(&r.reason),
@@ -191,13 +233,15 @@ impl HudModel {
                 .map(|scope| WinEstimate {
                     scope,
                     p: None,
+                    ci95: None,
                     calibrated: false,
                     source: None,
                 })
                 .to_vec(),
-            score_kind: ScoreKind::Probability,
+            score_kind: ScoreKind::RankOnly,
             actions: Vec::new(),
             value: None,
+            value_kind: ValueKind::ValueHead,
             latency_ms: None,
             notes: Vec::new(),
         }
@@ -213,7 +257,7 @@ impl HudModel {
                 if out.iter().all(|h| h.anchor != anchor) {
                     out.push(Highlight {
                         anchor,
-                        rank: (i + 1) as u8,
+                        rank: u8::try_from(i + 1).unwrap_or(u8::MAX),
                         prob: a.prob,
                     });
                 }
@@ -261,18 +305,21 @@ impl HudModel {
                 WinEstimate {
                     scope: Scope::Fight,
                     p: Some(0.83),
+                    ci95: None,
                     calibrated: false,
                     source: Some(EstimateSource::Sample),
                 },
                 WinEstimate {
                     scope: Scope::Expedition,
                     p: Some(0.61),
+                    ci95: None,
                     calibrated: false,
                     source: Some(EstimateSource::Sample),
                 },
                 WinEstimate {
                     scope: Scope::Campaign,
                     p: None,
+                    ci95: None,
                     calibrated: false,
                     source: None,
                 },
@@ -280,6 +327,7 @@ impl HudModel {
             score_kind: ScoreKind::Probability,
             actions,
             value: Some(0.42),
+            value_kind: ValueKind::ValueHead,
             latency_ms: Some(3.4),
             notes: vec!["note-demo-anchors".into()],
         }
@@ -357,7 +405,29 @@ mod tests {
         ] {
             assert!(c.has(&mode.message().key));
         }
-        assert!(c.has(&EstimateSource::SimRollout { n: 5 }.message().key));
+        for src in [
+            EstimateSource::SimRollout {
+                n: 5,
+                valid: 5,
+                policy: "rule",
+            },
+            EstimateSource::SimRollout {
+                n: 5,
+                valid: 3,
+                policy: "rule",
+            },
+        ] {
+            assert!(c.has(&src.message().key));
+        }
+        assert_eq!(
+            c.tr(&EstimateSource::SimRollout {
+                n: 200,
+                valid: 197,
+                policy: "rule"
+            }
+            .message()),
+            "3 of 200 sim rollouts invalid (stalled or failed), rule policy"
+        );
     }
 
     #[test]

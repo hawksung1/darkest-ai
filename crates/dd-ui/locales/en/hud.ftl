@@ -6,9 +6,13 @@ hud-title = DD-Advisor
 hud-section-win = Win probability
 hud-section-actions = Recommended actions
 hud-actions-hint = policy %
+hud-actions-hint-rule = rule score
 hud-actions-hint-rank = rank order only
 hud-actions-empty = No legal actions
 hud-pct = { $value }%
+hud-pct-above = >{ $value }%
+hud-pct-below = <{ $value }%
+hud-score = { $value }
 
 scope-fight = Fight
 scope-expedition = Expedition
@@ -17,7 +21,9 @@ scope-campaign = Campaign
 win-na = n/a
 badge-uncalibrated = uncalibrated
 source-value-head = value head
-source-sim-rollout = { $n } sim rollouts
+source-sim-rollout = { $n } sim rollouts, { $policy } policy
+source-sim-rollout-invalid = { $invalid } of { $n } sim rollouts invalid (stalled or failed), { $policy } policy
+source-ci = 95% CI { $low }–{ $high }%
 source-sample = sample data
 
 action-skill = { $skill }
@@ -33,6 +39,7 @@ brain-rule = rule Brain
 brain-model = model Brain
 
 status-value = value { $value }
+status-heuristic = heuristic { $value }
 status-latency = { $ms } ms
 status-na = n/a
 
@@ -47,6 +54,8 @@ note-demo-anchors = Demo highlight positions (not calibrated)
 note-emergency-stop = Emergency stop: all automation halted
 
 gate-needs-confirm = Confirm before running: { $action }
+gate-needs-confirm-auto = Confirm to start auto-play
+gate-denied-preconditions = Safety checks not ready: { $reason }
 gate-denied-mode = Input is off in this mode
 gate-denied-unknown = Unknown action kind: { $kind }
 gate-denied-stopped = Emergency stop is active

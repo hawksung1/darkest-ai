@@ -1,14 +1,25 @@
-//! Golden-image tests: the sample HUD rendered at several resolutions and
-//! aspect ratios must match the PNGs in `tests/golden/`.
+//! Golden tests: the sample HUD at several resolutions and aspect ratios
+//! must match `tests/golden/`, in two ways:
+//! 1. **Scene snapshot** (`<name>.scene.txt`), compared exactly: every text
+//!    run (string, position, size, weight, color) and every rect. This is
+//!    what catches content changes: one changed digit, swapped rows, the
+//!    mode pill, a label (review M-1).
+//! 2. **Pixels** (`<name>.png`), for raster regressions. The only tolerance
+//!    is for anti-aliasing float differences between platforms (Linux vs
+//!    Windows CI): channel difference > 2 on at most 0.002 % of the pixels
+//!    (at least 8). A 1-point change in a percentage moves far more pixels
+//!    than that (mutation tests below).
 //!
 //! Tests only read files. To (re)generate the goldens after an intended
-//! visual change, run `DD_UI_BLESS=1 cargo test -p dd-ui --test golden`,
-//! look at the PNGs, and commit them. Bless mode writes only into
-//! `tests/golden/`.
+//! change, run `DD_UI_BLESS=1 cargo test -p dd-ui --test golden`, look at
+//! the PNGs and the diff of the `.scene.txt` files, and commit them. Bless
+//! mode writes only into `tests/golden/`.
 
 use std::path::PathBuf;
 
-use dd_ui::{AnchorSet, Catalog, FontSet, HudModel, LayoutOptions, Pixmap, Renderer, render_hud};
+use dd_ui::{
+    AnchorSet, Catalog, FontSet, HudModel, LayoutOptions, Pixmap, Renderer, Scene, layout,
+};
 
 /// (name, width, height): 16:9 at 720p/1080p/4K and 21:9 ultrawide.
 const CASES: &[(&str, u32, u32)] = &[
@@ -24,22 +35,33 @@ fn golden_dir() -> PathBuf {
         .join("golden")
 }
 
-fn render(w: u32, h: u32) -> Pixmap {
-    let opts = LayoutOptions {
+fn opts() -> LayoutOptions {
+    LayoutOptions {
         draw_untrusted_anchors: true,
         ..Default::default()
-    };
-    let mut r = Renderer::new(FontSet::embedded());
-    render_hud(
-        &mut r,
-        &HudModel::sample(),
+    }
+}
+
+fn scene_of(model: &HudModel, w: u32, h: u32) -> Scene {
+    layout(
+        model,
         &Catalog::english(),
+        &FontSet::embedded(),
         &AnchorSet::demo_placeholder(),
         w,
         h,
-        &opts,
+        &opts(),
     )
-    .expect("non-empty")
+}
+
+fn render_model(model: &HudModel, w: u32, h: u32) -> Pixmap {
+    Renderer::new(FontSet::embedded())
+        .render(&scene_of(model, w, h))
+        .expect("non-empty")
+}
+
+fn render(w: u32, h: u32) -> Pixmap {
+    render_model(&HudModel::sample(), w, h)
 }
 
 /// Round-trips through PNG so both sides went through the same
@@ -49,11 +71,18 @@ fn png_roundtrip(pm: &Pixmap) -> Pixmap {
     Pixmap::decode_png(&bytes).expect("decode")
 }
 
-/// Pixels whose channels differ by more than `tol`.
+/// Pixels whose channels differ by more than `tol`, and the largest
+/// channel difference.
 fn diff(a: &Pixmap, b: &Pixmap, tol: u8) -> (usize, u8) {
     let mut n = 0;
     let mut max = 0u8;
-    for (x, y) in a.data().chunks_exact(4).zip(b.data().chunks_exact(4)) {
+    for (x, y) in a
+        .data()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.data().as_chunks::<4>().0)
+    {
         let d = x
             .iter()
             .zip(y)
@@ -68,30 +97,71 @@ fn diff(a: &Pixmap, b: &Pixmap, tol: u8) -> (usize, u8) {
     (n, max)
 }
 
+/// Channel difference treated as anti-aliasing noise.
+const AA_TOL: u8 = 2;
+
+/// Most pixels allowed above [`AA_TOL`]: 0.002 % of the image, at least 8
+/// (1280x720: 18, 1920x1080: 41, 3840x2160: 165).
+fn pixel_limit(w: u32, h: u32) -> usize {
+    ((w as usize * h as usize) / 50_000).max(8)
+}
+
+/// `Err(reason)` if `got` differs from `want` beyond the AA tolerance.
+fn pixels_match(got: &Pixmap, want: &Pixmap) -> Result<(), String> {
+    if (got.width(), got.height()) != (want.width(), want.height()) {
+        return Err("size differs".into());
+    }
+    let (n, max) = diff(got, want, AA_TOL);
+    let limit = pixel_limit(got.width(), got.height());
+    if n > limit {
+        return Err(format!(
+            "{n} pixels differ (limit {limit}, max channel diff {max})"
+        ));
+    }
+    Ok(())
+}
+
+fn read_golden(name: &str, ext: &str) -> Vec<u8> {
+    let path = golden_dir().join(format!("{name}.{ext}"));
+    std::fs::read(&path)
+        .unwrap_or_else(|e| panic!("{}: {e} (bless with DD_UI_BLESS=1)", path.display()))
+}
+
 #[test]
 fn sample_hud_matches_goldens() {
     let bless = std::env::var_os("DD_UI_BLESS").is_some();
     let mut failures = Vec::new();
     for &(name, w, h) in CASES {
+        let snap = scene_of(&HudModel::sample(), w, h).snapshot();
         let got = png_roundtrip(&render(w, h));
-        let path = golden_dir().join(format!("{name}.png"));
         if bless {
             std::fs::create_dir_all(golden_dir()).expect("mkdir");
-            std::fs::write(&path, got.encode_png().expect("encode")).expect("write golden");
+            std::fs::write(
+                golden_dir().join(format!("{name}.png")),
+                got.encode_png().expect("encode"),
+            )
+            .expect("write golden");
+            std::fs::write(golden_dir().join(format!("{name}.scene.txt")), &snap)
+                .expect("write snapshot");
             continue;
         }
-        let bytes = std::fs::read(&path)
-            .unwrap_or_else(|e| panic!("{}: {e} (bless with DD_UI_BLESS=1)", path.display()));
-        let want = Pixmap::decode_png(&bytes).expect("golden decodes");
+        // Git may check text files out with CRLF on Windows.
+        let want_snap = String::from_utf8(read_golden(name, "scene.txt"))
+            .expect("utf-8")
+            .replace("\r\n", "\n");
+        if snap != want_snap {
+            let first = snap
+                .lines()
+                .zip(want_snap.lines())
+                .find(|(a, b)| a != b)
+                .map(|(a, b)| format!("got  {a}\nwant {b}"))
+                .unwrap_or_else(|| "line count differs".into());
+            failures.push(format!("{name}: scene snapshot differs:\n{first}"));
+        }
+        let want = Pixmap::decode_png(&read_golden(name, "png")).expect("golden decodes");
         assert_eq!((want.width(), want.height()), (w, h), "{name}: size");
-        // Small tolerance for float differences between platforms
-        // (Linux vs Windows CI); real layout changes move many pixels.
-        let (n, max) = diff(&got, &want, 2);
-        let limit = (w as usize * h as usize) / 2000;
-        if n > limit {
-            failures.push(format!(
-                "{name}: {n} pixels differ (limit {limit}, max channel diff {max})"
-            ));
+        if let Err(e) = pixels_match(&got, &want) {
+            failures.push(format!("{name}: {e}"));
         }
     }
     assert!(
@@ -99,6 +169,48 @@ fn sample_hud_matches_goldens() {
         "golden mismatch:\n{}",
         failures.join("\n")
     );
+}
+
+/// Review M-1 mutation tests: each small content change must fail **both**
+/// comparisons against the golden at 1080p, and the snapshot at every size.
+#[test]
+fn small_content_changes_fail_the_golden_comparison() {
+    use dd_ui::AssistMode;
+    type Mutation = (&'static str, fn(&mut HudModel));
+    let mutations: &[Mutation] = &[
+        ("top action 46% -> 47%", |m| m.actions[0].prob = Some(0.47)),
+        ("fight 83% -> 84%", |m| m.win[0].p = Some(0.84)),
+        ("rows 6 and 7 swapped", |m| m.actions.swap(5, 6)),
+        ("mode pill Advice -> Auto-play", |m| {
+            m.mode = AssistMode::Auto
+        }),
+        ("latency 3.4 -> 3.5 ms", |m| m.latency_ms = Some(3.5)),
+        ("move to rank 2 -> rank 3", |m| {
+            m.actions[4].label = dd_ui::Message::new("action-move").arg("rank", 3)
+        }),
+    ];
+    for &(name, w, h) in CASES {
+        let want_snap = String::from_utf8(read_golden(name, "scene.txt"))
+            .expect("utf-8")
+            .replace("\r\n", "\n");
+        let want_png = Pixmap::decode_png(&read_golden(name, "png")).expect("golden decodes");
+        for (what, f) in mutations {
+            let mut m = HudModel::sample();
+            f(&mut m);
+            assert_ne!(
+                scene_of(&m, w, h).snapshot(),
+                want_snap,
+                "{name}: snapshot missed {what}"
+            );
+            if (w, h) == (1920, 1080) {
+                let got = png_roundtrip(&render_model(&m, w, h));
+                assert!(
+                    pixels_match(&got, &want_png).is_err(),
+                    "{name}: pixel comparison missed {what}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

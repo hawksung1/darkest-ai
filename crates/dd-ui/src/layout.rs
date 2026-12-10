@@ -6,7 +6,7 @@
 use crate::anchors::AnchorSet;
 use crate::geom::{FrameTransform, PxRect};
 use crate::i18n::{Catalog, Message};
-use crate::model::{HudModel, ScoreKind};
+use crate::model::{HudModel, ScoreKind, ValueKind};
 use crate::text::{FontSet, Weight};
 
 /// Straight (not premultiplied) RGBA.
@@ -67,6 +67,64 @@ pub struct Scene {
     pub items: Vec<Item>,
 }
 
+impl Scene {
+    /// A text snapshot of the scene for exact comparison in tests: every
+    /// rect (position, radius, colors) and every text run (position, size,
+    /// weight, color, measured width and the string itself), one per line,
+    /// coordinates to 0.1 px. Unlike a pixel diff it catches a changed
+    /// digit, a reordered row or another mode pill however few pixels move.
+    pub fn snapshot(&self) -> String {
+        use std::fmt::Write as _;
+        let c = |c: Rgba| format!("#{:02x}{:02x}{:02x}{:02x}", c.0, c.1, c.2, c.3);
+        let r = |r: &PxRect| format!("{:.1},{:.1} {:.1}x{:.1}", r.x, r.y, r.w, r.h);
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "scene {}x{} scale {:.4} panel {}",
+            self.width,
+            self.height,
+            self.scale,
+            r(&self.panel)
+        );
+        for h in &self.highlights {
+            let _ = writeln!(out, "highlight {}", r(h));
+        }
+        for it in &self.items {
+            let _ = match it {
+                Item::Rect {
+                    rect,
+                    radius,
+                    fill,
+                    stroke,
+                } => writeln!(
+                    out,
+                    "rect {} r{:.1} fill {} stroke {}",
+                    r(rect),
+                    radius,
+                    fill.map(c).unwrap_or_else(|| "-".into()),
+                    stroke
+                        .map(|(col, w)| format!("{}@{w:.1}", c(col)))
+                        .unwrap_or_else(|| "-".into()),
+                ),
+                Item::Text {
+                    x,
+                    baseline,
+                    text,
+                    px,
+                    weight,
+                    color,
+                    width,
+                } => writeln!(
+                    out,
+                    "text {x:.1},{baseline:.1} {px:.1}px {weight:?} {} w{width:.1} {text:?}",
+                    c(*color)
+                ),
+            };
+        }
+        out
+    }
+}
+
 /// Which corner of the client area the panel sits in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Corner {
@@ -112,6 +170,28 @@ impl Default for LayoutOptions {
     }
 }
 
+impl LayoutOptions {
+    /// The options with every number forced into a sane range; non-finite
+    /// values fall back to the defaults. `layout` always uses this, so a
+    /// bad settings file cannot move the panel off screen.
+    pub fn sanitized(&self) -> LayoutOptions {
+        let d = LayoutOptions::default();
+        let fix = |v: f32, lo: f32, hi: f32, dflt: f32| {
+            if v.is_finite() { v.clamp(lo, hi) } else { dflt }
+        };
+        LayoutOptions {
+            corner: self.corner,
+            margin: fix(self.margin, 0.0, 0.2, d.margin),
+            user_scale: fix(self.user_scale, 0.5, 2.0, d.user_scale),
+            max_rows: self.max_rows.min(32),
+            max_panel_width_frac: fix(self.max_panel_width_frac, 0.1, 1.0, d.max_panel_width_frac),
+            min_scale: fix(self.min_scale, 0.25, 4.0, d.min_scale),
+            highlight_ranks: self.highlight_ranks.min(8),
+            draw_untrusted_anchors: self.draw_untrusted_anchors,
+        }
+    }
+}
+
 // Base sizes at scale 1.0 (1080 px tall client).
 const PANEL_W: f32 = 380.0;
 const PAD: f32 = 14.0;
@@ -129,17 +209,67 @@ const BODY_PX: f32 = 14.0;
 const PCT_PX: f32 = 15.0;
 const SMALL_PX: f32 = 11.5;
 
-/// Formats a probability as a whole percent ("<1%" for tiny non-zero).
-pub fn pct_message(p: f32) -> Message {
-    let v = if p > 0.0 && p < 0.005 {
-        "<1".to_owned()
-    } else {
-        format!("{:.0}", p * 100.0)
-    };
-    Message::new("hud-pct").arg("value", v)
+/// A probability that is safe to draw: finite and in 0..=1 (a float
+/// overshoot of up to 1e-4 is clamped). Anything else is `None` and shows
+/// as "n/a" (CLAUDE.md rule 3): the HUD never prints "NaN%" or "170%" and
+/// never draws a bar outside its track.
+pub fn sane_unit(p: f32) -> Option<f32> {
+    const EPS: f32 = 1e-4;
+    (p.is_finite() && (-EPS..=1.0 + EPS).contains(&p)).then(|| p.clamp(0.0, 1.0))
 }
 
-fn panel_height(model: &HudModel, rows: usize) -> f32 {
+/// Formats a probability as a whole percent. Never prints a bare "0%" or
+/// "100%" for a value strictly between 0 and 1: "<1%" below 0.5 %, ">99%"
+/// at or above 99.5 %. `p` must be in 0..=1 ([`sane_unit`]).
+pub fn pct_message(p: f32) -> Message {
+    if p > 0.0 && p < 0.005 {
+        return Message::new("hud-pct-below").arg("value", 1);
+    }
+    if (0.995..1.0).contains(&p) {
+        return Message::new("hud-pct-above").arg("value", 99);
+    }
+    Message::new("hud-pct").arg("value", format!("{:.0}", p * 100.0))
+}
+
+/// Formats an estimate from a finite sample with 95 % interval `ci`:
+/// when the point estimate rounds to 0 % or 100 % but the interval does
+/// not, it shows the interval bound instead ("<2%", ">98%"), so 200/200
+/// wins never reads as a certain "100%".
+pub fn estimate_message(p: f32, ci: Option<(f32, f32)>) -> Message {
+    let ci = ci.and_then(|(lo, hi)| Some((sane_unit(lo)?, sane_unit(hi)?)));
+    if let Some((lo, hi)) = ci {
+        if p >= 0.995 && lo < 0.995 {
+            let v = (lo * 100.0).floor().clamp(0.0, 99.0) as u32;
+            return Message::new("hud-pct-above").arg("value", v);
+        }
+        if p < 0.005 && hi >= 0.005 {
+            let v = (hi * 100.0).ceil().clamp(1.0, 100.0) as u32;
+            return Message::new("hud-pct-below").arg("value", v);
+        }
+    }
+    pct_message(p)
+}
+
+/// The interval text "95% CI lo–hi%" (bounds rounded outwards).
+pub fn ci_message(lo: f32, hi: f32) -> Message {
+    Message::new("source-ci")
+        .arg("low", (lo * 100.0).floor().clamp(0.0, 100.0) as u32)
+        .arg("high", (hi * 100.0).ceil().clamp(0.0, 100.0) as u32)
+}
+
+/// A rule score (0..=1) as a plain two-decimal number, not a percentage.
+pub fn score_message(p: f32) -> Message {
+    Message::new("hud-score").arg("value", format!("{p:.2}"))
+}
+
+fn row_value(kind: ScoreKind, p: f32) -> Message {
+    match kind {
+        ScoreKind::Probability => pct_message(p),
+        ScoreKind::RuleScore | ScoreKind::RankOnly => score_message(p),
+    }
+}
+
+fn panel_height(model: &HudModel, rows: usize, notes: usize) -> f32 {
     let win: f32 = model
         .win
         .iter()
@@ -159,7 +289,7 @@ fn panel_height(model: &HudModel, rows: usize) -> f32 {
         + rows_h
         + GAP
         + STATUS_H
-        + model.notes.len() as f32 * NOTE_H
+        + notes as f32 * NOTE_H
 }
 
 struct Builder<'a> {
@@ -278,17 +408,25 @@ pub fn layout(
     height: u32,
     opts: &LayoutOptions,
 ) -> Scene {
+    let opts = &opts.sanitized();
     let (wf, hf) = (width as f32, height as f32);
     let auto = (hf / 1080.0).max(opts.min_scale).clamp(0.5, 4.0);
-    let mut s = auto * opts.user_scale.clamp(0.5, 2.0);
+    let mut s = auto * opts.user_scale;
     s = s.min(opts.max_panel_width_frac * wf / PANEL_W).max(0.25);
 
+    // Fit the panel into 94 % of the height: drop action rows down to one,
+    // then notes from the end (lowest priority).
     let mut rows = model.actions.len().min(opts.max_rows);
-    while rows > 1 && panel_height(model, rows) * s > hf * 0.94 {
+    let mut notes = model.notes.len();
+    let fits = |rows, notes| panel_height(model, rows, notes) * s <= hf * 0.94;
+    while rows > 1 && !fits(rows, notes) {
         rows -= 1;
     }
+    while notes > 0 && !fits(rows, notes) {
+        notes -= 1;
+    }
     let pw = (PANEL_W * s).round();
-    let ph = (panel_height(model, rows) * s).round();
+    let ph = (panel_height(model, rows, notes) * s).round();
     let m = (opts.margin * hf).round();
     let px = match opts.corner {
         Corner::TopLeft | Corner::BottomLeft => m,
@@ -321,15 +459,23 @@ pub fn layout(
                 (palette::SECOND, 2.0 * s)
             };
             b.rect(r, 6.0 * s, None, Some((color, sw.max(1.0))));
-            let label = match h.prob {
-                Some(p) => format!("{} · {}", h.rank, cat.tr(&pct_message(p))),
-                None => h.rank.to_string(),
+            // Only a policy probability is shown as a percentage.
+            let label = match (model.score_kind, h.prob.and_then(sane_unit)) {
+                (ScoreKind::Probability, Some(p)) => {
+                    format!("{} · {}", h.rank, cat.tr(&pct_message(p)))
+                }
+                _ => h.rank.to_string(),
             };
             let bh = (18.0 * s).round();
             let tw = fonts.measure(&label, (SMALL_PX * s).round().max(6.0), Weight::SemiBold);
+            // Above the target; below it when that would leave the screen.
+            let mut by = (r.y - bh - 2.0 * s).round();
+            if by < 0.0 {
+                by = (r.bottom() + 2.0 * s).round();
+            }
             let badge = PxRect::new(
-                r.x.round(),
-                (r.y - bh - 2.0 * s).round(),
+                r.x.round().clamp(0.0, (wf - tw - 12.0 * s).max(0.0)),
+                by.clamp(0.0, (hf - bh).max(0.0)),
                 (tw + 12.0 * s).round(),
                 bh,
             );
@@ -415,18 +561,19 @@ pub fn layout(
         );
         b.rect(bar, bar.h / 2.0, Some(palette::BAR_BG), None);
         let pct_x = bar.right() + 8.0 * s;
-        let pct_text = match w.p {
+        let p = w.p.and_then(sane_unit);
+        let pct_text = match p {
             Some(p) => {
                 if p > 0.0 {
-                    let fill = PxRect::new(bar.x, bar.y, (bar.w * p).max(bar.h), bar.h);
+                    let fill = PxRect::new(bar.x, bar.y, (bar.w * p).max(bar.h).min(bar.w), bar.h);
                     b.rect(fill, bar.h / 2.0, Some(palette::WIN_BAR), None);
                 }
-                cat.tr(&pct_message(p))
+                cat.tr(&estimate_message(p, w.ci95))
             }
             None => cat.tr(&"win-na".into()),
         };
         let mut badge_w = 0.0;
-        if !w.calibrated && w.p.is_some() {
+        if !w.calibrated && p.is_some() {
             badge_w = b.pill_right(
                 &cat.tr(&"badge-uncalibrated".into()),
                 right,
@@ -448,8 +595,16 @@ pub fn layout(
         );
         y += row_h;
         if let Some(src) = w.source {
+            let mut line = cat.tr(&src.message());
+            if p.is_some()
+                && let Some((lo, hi)) = w
+                    .ci95
+                    .and_then(|(lo, hi)| Some((sane_unit(lo)?, sane_unit(hi)?)))
+            {
+                line = format!("{line} · {}", cat.tr(&ci_message(lo, hi)));
+            }
             b.text(
-                &cat.tr(&src.message()),
+                &line,
                 left + label_w,
                 y - 3.0 * s,
                 SOURCE_H * s,
@@ -473,6 +628,7 @@ pub fn layout(
     // Ranked actions.
     let hint_key = match model.score_kind {
         ScoreKind::Probability => "hud-actions-hint",
+        ScoreKind::RuleScore => "hud-actions-hint-rule",
         ScoreKind::RankOnly => "hud-actions-hint-rank",
     };
     let hint = b.text_right(
@@ -512,6 +668,10 @@ pub fn layout(
     let num_w = 22.0 * s;
     let pct_w = 48.0 * s;
     for (i, a) in model.actions.iter().take(rows).enumerate() {
+        let prob = match model.score_kind {
+            ScoreKind::RankOnly => None,
+            _ => a.prob.and_then(sane_unit),
+        };
         let row = PxRect::new(
             left - 6.0 * s,
             y.round(),
@@ -521,13 +681,13 @@ pub fn layout(
         if i == 0 {
             b.rect(row, 4.0 * s, Some(palette::TOP_ROW), None);
         }
-        if let Some(p) = a.prob {
+        if let Some(p) = prob {
             let bh = (3.0 * s).round().max(1.0);
             let track = PxRect::new(left + num_w, row.bottom() - bh - s, inner - num_w, bh);
             b.rect(track, 0.0, Some(palette::BAR_BG), None);
             if p > 0.0 {
                 b.rect(
-                    PxRect::new(track.x, track.y, (track.w * p).max(1.0), bh),
+                    PxRect::new(track.x, track.y, (track.w * p).clamp(1.0, track.w), bh),
                     0.0,
                     Some(palette::ACTION_BAR),
                     None,
@@ -551,8 +711,8 @@ pub fn layout(
             palette::DIM,
             num_w,
         );
-        let pct = match a.prob {
-            Some(p) => cat.tr(&pct_message(p)),
+        let pct = match prob {
+            Some(p) => cat.tr(&row_value(model.score_kind, p)),
             None => cat.tr(&"win-na".into()),
         };
         b.text_right(&pct, right, y, band, BODY_PX, weight, color, pct_w);
@@ -589,8 +749,12 @@ pub fn layout(
         .filter(|v| v.is_finite())
         .map(|v| format!("{v:.1}"))
         .unwrap_or(na);
+    let value_key = match model.value_kind {
+        ValueKind::ValueHead => "status-value",
+        ValueKind::Heuristic => "status-heuristic",
+    };
     let status = [
-        cat.tr(&Message::new("status-value").arg("value", value)),
+        cat.tr(&Message::new(value_key).arg("value", value)),
         cat.tr(&Message::new("status-latency").arg("ms", latency)),
     ]
     .join("  ·  ");
@@ -605,7 +769,7 @@ pub fn layout(
         inner,
     );
     y += STATUS_H * s;
-    for n in &model.notes {
+    for n in model.notes.iter().take(notes) {
         b.text(
             &cat.tr(n),
             left,
@@ -767,5 +931,251 @@ mod tests {
         assert_eq!(c.tr(&pct_message(0.456)), "46%");
         assert_eq!(c.tr(&pct_message(0.001)), "<1%");
         assert_eq!(c.tr(&pct_message(0.0)), "0%");
+        assert_eq!(c.tr(&pct_message(0.996)), ">99%");
+        assert_eq!(c.tr(&pct_message(1.0)), "100%");
+        assert_eq!(c.tr(&score_message(0.456)), "0.46");
+    }
+
+    /// Review M-3: 200/200 rollout wins must not read as a certain "100%".
+    #[test]
+    fn sample_estimates_never_print_bare_0_or_100() {
+        let c = Catalog::english();
+        // Wilson 95 % for 200/200 has lower bound ~0.981.
+        assert_eq!(c.tr(&estimate_message(1.0, Some((0.981, 1.0)))), ">98%");
+        assert_eq!(c.tr(&estimate_message(0.0, Some((0.0, 0.019)))), "<2%");
+        assert_eq!(c.tr(&estimate_message(0.5, Some((0.43, 0.57)))), "50%");
+        // A bad interval is ignored, not trusted.
+        assert_eq!(c.tr(&estimate_message(1.0, Some((f32::NAN, 1.0)))), "100%");
+        assert_eq!(c.tr(&ci_message(0.981, 1.0)), "95% CI 98–100%");
+    }
+
+    fn texts(sc: &Scene) -> Vec<String> {
+        sc.items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn assert_inside_panel(sc: &Scene, fonts: &FontSet) {
+        let screen = PxRect::new(0.0, 0.0, sc.width as f32, sc.height as f32);
+        assert!(sc.panel.inside(&screen, 0.5), "panel {:?}", sc.panel);
+        for it in &sc.items {
+            match it {
+                Item::Text {
+                    x,
+                    baseline,
+                    px,
+                    width,
+                    text,
+                    weight,
+                    ..
+                } => {
+                    let (asc, desc) = fonts.line_metrics(*px, *weight);
+                    let r = PxRect::new(*x, baseline - asc, *width, asc - desc);
+                    assert!(r.inside(&screen, 1.5), "{text:?} {r:?} off screen");
+                }
+                Item::Rect { rect, .. } => {
+                    assert!(
+                        rect.x.is_finite() && rect.w.is_finite() && rect.inside(&screen, 1.5),
+                        "{rect:?} off screen"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Review M-4: public probability fields with NaN, inf or out-of-range
+    /// values show "n/a" and never draw outside their tracks.
+    #[test]
+    fn bad_numbers_render_as_na_and_bars_stay_in_the_panel() {
+        let fonts = FontSet::embedded();
+        let mut m = HudModel::sample();
+        m.win[0].p = Some(f32::NAN);
+        m.win[1].p = Some(1.7);
+        m.win[2].p = Some(f32::INFINITY);
+        m.win[2].ci95 = Some((f32::NEG_INFINITY, 4.0));
+        m.actions[0].prob = Some(4.0);
+        m.actions[1].prob = Some(f32::NAN);
+        m.actions[2].prob = Some(-0.3);
+        m.value = Some(f32::NAN);
+        m.latency_ms = Some(f32::INFINITY);
+        for (w, h) in SIZES {
+            let opts = LayoutOptions {
+                draw_untrusted_anchors: true,
+                ..Default::default()
+            };
+            let sc = layout(
+                &m,
+                &Catalog::english(),
+                &fonts,
+                &AnchorSet::demo_placeholder(),
+                w,
+                h,
+                &opts,
+            );
+            let t = texts(&sc);
+            for bad in ["NaN", "inf", "170", "400", "-30", "-0.30", "4.00"] {
+                assert!(t.iter().all(|s| !s.contains(bad)), "{bad} in {t:?}");
+            }
+            assert!(t.iter().filter(|s| *s == "n/a").count() >= 6, "{t:?}");
+            // No uncalibrated badge for a value that is not shown.
+            assert!(t.iter().filter(|s| *s == "uncalibrated").count() == 0);
+            for it in &sc.items {
+                if let Item::Rect { rect, .. } = it
+                    && !sc.highlights.iter().any(|h| h == rect)
+                    && rect.y >= sc.panel.y
+                    && rect.x >= sc.panel.x - 0.5
+                {
+                    assert!(rect.inside(&sc.panel, 1.0), "{w}x{h}: {rect:?}");
+                }
+            }
+        }
+    }
+
+    /// Review m-7: bad options and too many notes keep everything on screen.
+    #[test]
+    fn bad_options_and_note_floods_stay_on_screen() {
+        let fonts = FontSet::embedded();
+        let mut m = HudModel::sample();
+        m.notes = (0..60).map(|_| "note-demo".into()).collect();
+        let bad = [
+            LayoutOptions {
+                user_scale: f32::INFINITY,
+                ..Default::default()
+            },
+            LayoutOptions {
+                margin: -1.0,
+                max_panel_width_frac: -0.5,
+                ..Default::default()
+            },
+            LayoutOptions {
+                min_scale: f32::NAN,
+                margin: f32::NAN,
+                corner: Corner::BottomLeft,
+                ..Default::default()
+            },
+            LayoutOptions {
+                max_panel_width_frac: 50.0,
+                user_scale: 0.0,
+                ..Default::default()
+            },
+        ];
+        for opts in &bad {
+            for (w, h) in [(1280, 720), (1920, 1080), (100, 30), (64, 64)] {
+                let sc = layout(
+                    &m,
+                    &Catalog::english(),
+                    &fonts,
+                    &AnchorSet::none(),
+                    w,
+                    h,
+                    opts,
+                );
+                if w >= 1280 {
+                    assert_inside_panel(&sc, &fonts);
+                } else {
+                    assert!(sc.panel.x.is_finite() && sc.panel.y.is_finite());
+                }
+            }
+        }
+        // At 720p some notes are dropped, the rest fit in the panel.
+        let sc = layout(
+            &m,
+            &Catalog::english(),
+            &fonts,
+            &AnchorSet::none(),
+            1280,
+            720,
+            &LayoutOptions::default(),
+        );
+        let notes = texts(&sc).iter().filter(|s| s.starts_with("Demo")).count();
+        assert!(notes > 0 && notes < 60, "{notes}");
+    }
+
+    /// Review M-2: a rule Brain's softmax is a "rule score", not "policy %",
+    /// and a heuristic is not a "value".
+    #[test]
+    fn rule_scores_and_heuristics_are_labeled_honestly() {
+        let mut m = HudModel::sample();
+        m.score_kind = ScoreKind::RuleScore;
+        m.value_kind = ValueKind::Heuristic;
+        let opts = LayoutOptions {
+            draw_untrusted_anchors: true,
+            ..Default::default()
+        };
+        let sc = layout(
+            &m,
+            &Catalog::english(),
+            &FontSet::embedded(),
+            &AnchorSet::demo_placeholder(),
+            1920,
+            1080,
+            &opts,
+        );
+        let t = texts(&sc);
+        assert!(t.contains(&"rule score".to_owned()), "{t:?}");
+        assert!(!t.contains(&"policy %".to_owned()));
+        assert!(t.contains(&"0.46".to_owned()));
+        assert!(!t.contains(&"46%".to_owned()));
+        assert!(t.iter().any(|s| s.starts_with("heuristic +0.42")), "{t:?}");
+        assert!(t.iter().all(|s| !s.starts_with("value ")));
+        // Highlight badges show the rank only.
+        assert!(
+            t.iter()
+                .all(|s| !s.contains(" · 0.") && !s.contains(" · 46"))
+        );
+        // Win probabilities are unaffected (separate, uncalibrated).
+        assert!(t.contains(&"83%".to_owned()));
+        assert!(t.contains(&"uncalibrated".to_owned()));
+    }
+
+    /// Review m-10: badges of anchors at the top edge stay on screen.
+    #[test]
+    fn badges_near_the_top_edge_stay_on_screen() {
+        use crate::anchors::AnchorId;
+        use crate::geom::{AspectPolicy, NRect};
+        let mut anchors = AnchorSet::demo_placeholder();
+        anchors.aspect = AspectPolicy::Stretch;
+        anchors.entries = vec![(AnchorId::SkillSlot(1), NRect::new(0.0, 0.0, 0.05, 0.05))];
+        let opts = LayoutOptions {
+            draw_untrusted_anchors: true,
+            corner: Corner::BottomRight,
+            ..Default::default()
+        };
+        let fonts = FontSet::embedded();
+        let sc = layout(
+            &HudModel::sample(),
+            &Catalog::english(),
+            &fonts,
+            &anchors,
+            1920,
+            1080,
+            &opts,
+        );
+        assert_eq!(sc.highlights.len(), 1);
+        assert_inside_panel(&sc, &fonts);
+    }
+
+    #[test]
+    fn snapshot_lists_every_item_and_changes_with_one_digit() {
+        let a = scene(1920, 1080, &LayoutOptions::default());
+        let snap = a.snapshot();
+        assert_eq!(snap.lines().count(), 1 + a.items.len());
+        assert!(snap.contains("\"46%\""));
+        let mut m = HudModel::sample();
+        m.actions[0].prob = Some(0.47);
+        let b = layout(
+            &m,
+            &Catalog::english(),
+            &FontSet::embedded(),
+            &AnchorSet::demo_placeholder(),
+            1920,
+            1080,
+            &LayoutOptions::default(),
+        );
+        assert_ne!(snap, b.snapshot());
     }
 }

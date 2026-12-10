@@ -12,11 +12,18 @@ use crate::geom::PxRect;
 use crate::layout::{Item, Rgba, Scene};
 use crate::text::FontSet;
 
-/// Renders scenes; keeps a glyph cache between frames.
+/// Most glyph bitmaps kept between frames. Keys include the pixel size, so
+/// every new scale (window resize, DPI change) adds entries; when the
+/// cache is full it is cleared (one frame re-rasterizes what it needs).
+/// About 2 x 26 glyphs per size in practice, so this holds many sizes.
+pub const GLYPH_CACHE_MAX: usize = 4096;
+
+/// Renders scenes; keeps a bounded glyph cache between frames.
 #[derive(Debug)]
 pub struct Renderer {
     fonts: FontSet,
     glyphs: HashMap<(usize, u16, u32), (Metrics, Vec<u8>)>,
+    cache_max: usize,
 }
 
 fn paint(c: Rgba) -> Paint<'static> {
@@ -53,11 +60,26 @@ impl Renderer {
         Renderer {
             fonts,
             glyphs: HashMap::new(),
+            cache_max: GLYPH_CACHE_MAX,
+        }
+    }
+
+    /// Same, with another glyph cache bound (at least 1).
+    pub fn with_glyph_cache_max(fonts: FontSet, max: usize) -> Self {
+        Renderer {
+            cache_max: max.max(1),
+            ..Renderer::new(fonts)
         }
     }
 
     pub fn fonts(&self) -> &FontSet {
         &self.fonts
+    }
+
+    /// Glyph bitmaps currently cached (at most the bound, by default
+    /// [`GLYPH_CACHE_MAX`]).
+    pub fn glyph_cache_len(&self) -> usize {
+        self.glyphs.len()
     }
 
     /// Draws `scene` on a transparent bitmap of the scene's size. Returns
@@ -124,6 +146,9 @@ impl Renderer {
         let ca = u32::from(color.3);
         for g in glyphs {
             let key = (g.font, g.glyph, px.to_bits());
+            if self.glyphs.len() >= self.cache_max && !self.glyphs.contains_key(&key) {
+                self.glyphs.clear();
+            }
             let fonts = &self.fonts;
             let (m, cov) = self
                 .glyphs
@@ -172,7 +197,7 @@ impl Renderer {
 /// `UpdateLayeredWindow` expects) from a premultiplied RGBA pixmap.
 pub fn to_bgra_premultiplied(pm: &Pixmap) -> Vec<u8> {
     let mut out = pm.data().to_vec();
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     out
@@ -215,6 +240,32 @@ mod tests {
         assert_eq!(bgra.len(), 1280 * 720 * 4);
         let i = (cy as usize * 1280 + cx as usize) * 4;
         assert_eq!(bgra[i], pm.data()[i + 2]);
+    }
+
+    /// Review m-8: the glyph cache must not grow with every new scale, and
+    /// clearing it must not change the output.
+    #[test]
+    fn glyph_cache_stays_bounded_across_scales() {
+        let fonts = FontSet::embedded();
+        let mut small = Renderer::with_glyph_cache_max(fonts.clone(), 40);
+        let mut big = Renderer::new(fonts.clone());
+        for h in [360u32, 480, 600, 720, 900, 1080] {
+            let sc = layout(
+                &HudModel::sample(),
+                &Catalog::english(),
+                &fonts,
+                &AnchorSet::none(),
+                h * 16 / 9,
+                h,
+                &LayoutOptions::default(),
+            );
+            let a = small.render(&sc).expect("pixmap");
+            let b = big.render(&sc).expect("pixmap");
+            assert!(small.glyph_cache_len() <= 40);
+            assert_eq!(a.data(), b.data());
+        }
+        assert!(big.glyph_cache_len() > 40);
+        assert!(big.glyph_cache_len() <= GLYPH_CACHE_MAX);
     }
 
     #[test]

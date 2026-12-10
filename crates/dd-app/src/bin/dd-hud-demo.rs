@@ -16,7 +16,8 @@ use dd_sim::{Seed, compile, synthetic};
 use dd_ui::{AnchorSet, Catalog, FontSet, HudModel, LayoutOptions, Renderer, render_hud};
 
 const USAGE: &str = "usage: dd-hud-demo [--out FILE.png] [--size WxH] [--locale TAG] \
-[--seconds N] [--no-window] [--follow-title TITLE] [--sample] [--rollouts N]
+[--seconds N] [--no-window] [--follow-title TITLE] [--sample] [--rollouts N] \
+[--exclude-from-capture] [--show-in-background] [--licenses]
 
   --out FILE.png        PNG to write (default: dd-hud-demo.png in the current folder)
   --size WxH            PNG size (default 1920x1080)
@@ -25,7 +26,12 @@ const USAGE: &str = "usage: dd-hud-demo [--out FILE.png] [--size WxH] [--locale 
   --no-window           only write the PNG
   --follow-title TITLE  follow this window's client area instead of the primary monitor
   --sample              use the fixed sample numbers instead of the rule Brain
-  --rollouts N          simulator rollouts for the fight win probability (default 200)";
+  --rollouts N          simulator rollouts for the fight win probability (default 200)
+  --exclude-from-capture  hide the overlay from screenshots/recordings (off by default,
+                        so a screenshot shows the HUD; needs Windows 10 2004+)
+  --show-in-background  with --follow-title: keep the overlay visible while another
+                        app is in front (default: hidden)
+  --licenses            print the font license (SIL OFL 1.1) and exit";
 
 #[derive(Debug)]
 struct Args {
@@ -37,6 +43,8 @@ struct Args {
     follow: Option<String>,
     sample: bool,
     rollouts: u32,
+    exclude_from_capture: bool,
+    show_in_background: bool,
 }
 
 fn parse() -> Result<Args, String> {
@@ -49,6 +57,8 @@ fn parse() -> Result<Args, String> {
         follow: None,
         sample: false,
         rollouts: 200,
+        exclude_from_capture: false,
+        show_in_background: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -72,6 +82,16 @@ fn parse() -> Result<Args, String> {
             "--sample" => a.sample = true,
             "--rollouts" => {
                 a.rollouts = val("--rollouts")?.parse().map_err(|_| "bad --rollouts")?
+            }
+            "--exclude-from-capture" => a.exclude_from_capture = true,
+            "--show-in-background" => a.show_in_background = true,
+            "--licenses" => {
+                println!(
+                    "dd-hud-demo embeds the Inter font (Regular, SemiBold), \
+                     Copyright The Inter Project Authors, under the SIL Open Font License 1.1:\n"
+                );
+                println!("{}", dd_ui::text::FONT_LICENSE);
+                std::process::exit(0);
             }
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),
@@ -148,16 +168,27 @@ fn main() -> ExitCode {
         eprintln!("error: writing {}: {e}", args.out.display());
         return ExitCode::FAILURE;
     }
+    let fight = &model.win[0];
+    let fight_text = match fight.p.and_then(dd_ui::layout::sane_unit) {
+        Some(p) => {
+            let mut t = cat.tr(&dd_ui::layout::estimate_message(p, fight.ci95));
+            if let Some((lo, hi)) = fight.ci95 {
+                t = format!("{t} ({})", cat.tr(&dd_ui::layout::ci_message(lo, hi)));
+            }
+            format!("{t}, uncalibrated")
+        }
+        None => "n/a".into(),
+    };
+    let source = fight
+        .source
+        .map(|s| cat.tr(&s.message()))
+        .unwrap_or_else(|| "none".into());
     println!(
-        "dd-hud-demo {}: wrote {} ({w}x{h}, locale {}, {} action rows, fight win {})",
+        "dd-hud-demo {}: wrote {} ({w}x{h}, locale {}, {} action rows, fight win {fight_text}; {source})",
         env!("CARGO_PKG_VERSION"),
         args.out.display(),
         cat.locale(),
         model.actions.len(),
-        model.win[0]
-            .p
-            .map(|p| format!("{:.0}% (uncalibrated)", p * 100.0))
-            .unwrap_or_else(|| "n/a".into()),
     );
 
     if args.window && args.seconds > 0 {
@@ -175,11 +206,15 @@ fn show(
     opts: &LayoutOptions,
     renderer: &mut Renderer,
 ) -> ExitCode {
-    use dd_ui::display::aspect_class;
-    use dd_ui::win32::{self, GameWindow, Target};
+    use dd_ui::display::{aspect_class, min_scale_for_dpi};
+    use dd_ui::win32::{self, GameWindow, OverlayOptions, Target};
     use std::time::Duration;
 
     let dpi_set = win32::enable_per_monitor_dpi_awareness();
+    let overlay_opts = OverlayOptions {
+        exclude_from_capture: args.exclude_from_capture,
+        hide_when_game_not_foreground: !args.show_in_background,
+    };
     let target = match &args.follow {
         Some(title) => match GameWindow::find_by_title(title) {
             Some(gw) => Target::Window(gw),
@@ -191,44 +226,61 @@ fn show(
         None => Target::PrimaryMonitor,
     };
     let mut opts = opts.clone();
-    if let Target::Window(gw) = target
-        && let Some(g) = gw.geometry()
-    {
-        opts.min_scale = 0.85 * g.dpi as f32 / 96.0;
-    }
     println!(
         "showing the overlay for {} s (click-through; keep using the mouse and keyboard as usual)...",
         args.seconds
     );
-    let result = win32::run_for(Duration::from_secs(args.seconds), target, |w, h| {
-        render_hud(renderer, model, cat, anchors, w, h, &opts)
-            .map(|pm| dd_ui::to_bgra_premultiplied(&pm))
-            .unwrap_or_default()
-    });
+    if matches!(target, Target::Window(_)) && !args.show_in_background {
+        println!("(the overlay hides while another app is in front; click the followed window)");
+    }
+    let result = win32::run_for(
+        Duration::from_secs(args.seconds),
+        target,
+        &overlay_opts,
+        |w, h, dpi| {
+            // Re-rendered on every size or monitor-DPI change (review m-1).
+            opts.min_scale = min_scale_for_dpi(dpi);
+            render_hud(renderer, model, cat, anchors, w, h, &opts)
+                .map(|pm| dd_ui::to_bgra_premultiplied(&pm))
+                .unwrap_or_default()
+        },
+    );
     match result {
-        Ok(geom) => {
-            let mon = win32::primary_monitor_rect();
+        Ok(report) => {
             println!("--- PASTE-BACK SUMMARY (dd-hud-demo) ---");
             println!("dpi_awareness_set: {dpi_set}");
-            println!(
-                "primary_monitor: {}x{} aspect {:?}",
-                mon.width(),
-                mon.height(),
-                aspect_class(mon.width(), mon.height())
-            );
-            match geom {
+            println!("per_monitor_dpi_aware: {}", report.per_monitor_dpi_aware);
+            println!("os_build: {:?}", win32::os_build_number());
+            println!("capture_exclusion: {:?}", report.capture);
+            match win32::primary_monitor() {
+                Some((mon, dpi)) => println!(
+                    "primary_monitor: {}x{} dpi {dpi} aspect {:?}",
+                    mon.width(),
+                    mon.height(),
+                    aspect_class(mon.width(), mon.height())
+                ),
+                None => println!("primary_monitor: unknown"),
+            }
+            match report.last_geom {
                 Some(g) => println!(
-                    "followed_window: client {}x{} mode {:?} dpi {} caption {} minimized {} aspect {:?}",
+                    "followed_window: client {}x{} mode {:?} dpi {} caption {} minimized {} visible {} cloaked {} foreground {} aspect {:?}",
                     g.client.width(),
                     g.client.height(),
                     g.mode,
                     g.dpi,
                     g.has_caption,
                     g.minimized,
+                    g.state.visible,
+                    g.state.cloaked,
+                    g.state.foreground_is_game,
                     aspect_class(g.client.width(), g.client.height())
                 ),
                 None => println!("followed_window: none"),
             }
+            println!(
+                "hidden_in_background_polls: {} last_hide: {:?} present_errors: {}",
+                report.background_polls, report.last_hide, report.present_errors
+            );
             println!("--- END ---");
             ExitCode::SUCCESS
         }
