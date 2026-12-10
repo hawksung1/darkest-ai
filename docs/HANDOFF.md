@@ -1,6 +1,6 @@
 # HANDOFF - read this first when resuming
 
-Last updated: 2026-12-09. Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Placeholders: `<ID>` = Steam ID, `<PC>` = PC name, `<user>` = Windows user name (never write the real values in the repo).
+Last updated: 2026-12-10. Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Placeholders: `<ID>` = Steam ID, `<PC>` = PC name, `<user>` = Windows user name (never write the real values in the repo).
 Tags: [confirmed] seen in a primary source or the user's files, [reported] stated in session reports but not yet written to a research doc, [proposed] awaiting user approval.
 
 ## Goal
@@ -52,6 +52,10 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 7. Consent to collect advice-mode play logs (local only).
 8. HUD hotkeys (design 11.6); graphics setups the user can test; optional "make borderless" helper.
 9. If both burn and P1b fail in the PoC: P2 (training-only Python) or P3 (rules + search).
+
+## Codex plugin (optional cost saver)
+- Status: not installed / not verified. Policy and setup: `CLAUDE.md` "Codex routing", `docs/codex-integration.md`. Until verified, use Claude agents only.
+- Pending user action: install the plugin (`/plugin marketplace add openai/codex-plugin-cc`, `/plugin install codex@openai-codex`, `/reload-plugins`), run `/codex:setup`, run `codex login` yourself, then tell the head the result. Keep the review gate OFF.
 
 ## Next steps (in order)
 1. Collect and commit the in-flight research docs; review them (opus/high QA where needed).

@@ -23,6 +23,9 @@ description: Procedure for regularly inspecting, updating, and optimizing the ha
 - Edits that change the meaning of rules 1-8, the hiring criteria table, or agent permissions (tools) are not applied directly. Handle them in the order "proposal -> head (or user) approval -> applied", and when applying, write [meaning] and the approving party in the changelog. If an opus/high review is needed, the assignee does not do it directly; ask the head to hire for it.
 - Split harness changes into commits separate from app code changes.
 
+## Codex plugin routing
+When inspecting, check that `CLAUDE.md` "Codex routing", `docs/codex-integration.md`, team-lead/docs-lead guidance and the Codex status line in `docs/HANDOFF.md` agree, that the review gate is still documented as OFF, and that nothing claims the plugin is installed without user confirmation. Re-fetch the plugin README before changing commands or flags. Routing rules are [meaning] changes (hiring table).
+
 ## Recording
 Also refresh `docs/HANDOFF.md` (the resume file) when a harness change affects roles, decisions, or next steps.
 Add an entry at the top of `docs/harness-changelog.md`: date, what and why, whether it is a meaning change, confirmed facts/unconfirmed facts. Update the unconfirmed list entries when they are resolved.

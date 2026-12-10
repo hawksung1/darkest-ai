@@ -2,6 +2,11 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-10 Codex plugin routing policy (optional)
+- [meaning] Added a "Codex routing" section and a table note to CLAUDE.md (hiring criteria): when the OpenAI Codex plugin is installed and ready, eligible work goes to Codex first to save Claude tokens; safety-critical, PC-tool, cited-web-research and secret/PII work stays on Claude. Approving party: pending head/user approval (requested by the head; needs the usual opus/high review).
+- Added `docs/codex-integration.md` (setup, verify, privacy, limits, review gate OFF, fallback); added `codex-dispatcher` guidance to team-lead and docs-lead (instructions only, tools unchanged); added a Codex section to the harness-maintenance skill.
+- Confirmed (plugin README, fetched 2026-12-07): install commands, command list, flags, requirements, review-gate drain warning, Apache-2.0. Unconfirmed: that the plugin works in this project's environment; it is NOT installed or verified. User must install it and run `codex login`.
+
 ## 2026-12-09 Harness switched from Python to Rust/cargo (language verifier, ADR 0001 follow-up 1)
 - [meaning][user-requested] The user asked the head to verify the language, pick one and proceed; the head instructed this switch together with the ADR 0001 acceptance. Approving party: user (via head). Needs the usual opus/high review at the next harness review.
 - CLAUDE.md: "Structure" now lists the cargo workspace crates and a dependency-check line; "Commands" are `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; rule 5 exception changed from "pip-install pytest/ruff from PyPI" to "cargo fetches the crates declared in the workspace from crates.io; rustup installs the toolchain/components in `rust-toolchain.toml`; new crates follow the dependency check; anything else needs user permission".
