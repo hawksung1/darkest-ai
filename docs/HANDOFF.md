@@ -12,7 +12,8 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - A harness/optimization team exists (harness-manager + `harness-maintenance` skill); harness changes are logged in `docs/harness-changelog.md`; meaning changes need head/user approval.
 
 ## Decisions so far
-- Single language Rust for everything: [proposed] ADR 0001 (`docs/adr/0001-language-and-architecture.md`), **awaiting user approval**. Python/Java are not product or dev-comparison dependencies.
+- Single language Rust for everything: ADR 0001 **accepted** 2026-12-09 (rev 2) after the verification in `docs/research/language-verification.md` (crates.io/docs.rs/GitHub checks, published benchmarks only, reuse inventory). Python/Java are not product or dev-comparison dependencies.
+- Reuse first: adopt/vendor/ideas-only/write per the reuse inventory; vendor the ddsavelib decoder (MIT OR Apache-2.0) into `dd-save`; write Steam path detection ourselves (steamlocate pulls assembly on Windows); write masked PPO on burn 0.22 (burn-rl has interfaces, no PPO).
 - Working language English; i18n (message keys, English default catalog) set up from the start, other languages later. Head replies to the user in Korean.
 - Game: Steam DD1 at `F:\steam\steamapps\common\DarkestDungeon`.
 - HUD like spire-advisor: ranked action boxes with percentages, final win probability readout, in-game highlights (design section 11). Support windowed, borderless and fullscreen and many resolutions (support matrix in design 11.3).
@@ -36,6 +37,10 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Slot `profile_1` was created by the user for experiments and is theirs to delete. `profile_0` is the user's real campaign and must never be touched.
 - Repo `/home/claude/dd-advisor`. The Claude GitHub App has no write access to `hawksung1/darkest-ai`, so commits stay unpushed.
 
+## State of the code
+- Rust cargo workspace (`crates/`: dd-core, dd-data, dd-save, dd-sim, dd-brain, dd-train, dd-app); Python skeleton removed; `dd-core` holds the ported schema + `enforce_legal` with tests. Checks `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass locally (Linux). CI draft runs them on ubuntu + windows.
+- Not verified: any Windows build (sandbox proxy blocks the Windows std); first `windows-latest` CI run or a build on the user's PC closes it. No own performance numbers yet (user: use published benchmarks; own numbers come from the ML PoC on the user's PC).
+
 ## In-flight work (check `git status` / `git log` for results)
 - Training-speedup research agent: `docs/research/training-speedup.md` (file exists, uncommitted at last check).
 - Prior-art/data-sources agent: `docs/research/prior-art-and-data-sources.md` (not present yet).
@@ -43,8 +48,8 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - All commits are local and unpushed.
 
 ## Pending user decisions (`docs/adr/0001...` section 6, `docs/design.md` section 8)
-1. Approve ADR 0001 (Rust only, burn for ML).
-2. Confirm the one-language reading (ADR 1.1): OS APIs count as OS use; shipped exe has no bundled C/C++; ONNX Runtime/LibTorch/LLVM/GLFW excluded.
+1. (Done 2026-12-09: ADR 0001 accepted.)
+2. Confirm the one-language reading (ADR 1.1) in detail if desired: OS APIs count as OS use; shipped exe has no bundled C/C++; ONNX Runtime/LibTorch/LLVM/GLFW excluded.
 3. burn `cpu` backend (vendors LLVM/MLIR): dev-only exception for `dd-train` if much faster, or `flex` only (default).
 4. Optional LLM: local localhost server only, or none.
 5. Clear-goal scope: DLC inclusion and difficulty (Radiant/Darkest/Stygian).
@@ -61,7 +66,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 1. Collect and commit the in-flight research docs; review them (opus/high QA where needed).
 2. Finish E3/E4 (save timing in dungeon/battle on fresh slot) -> write `docs/research/save-timing-experiment.md`; decide battle-state reading (ADR follow-up 15).
 3. Get user decisions above (at least ADR 0001 approval).
-4. Phase 1: Rust harness switch, workspace skeleton, port schema, i18n scaffolding, ML PoC (top risk, includes benchmark B3), `dd-save`, `dd-data`.
+4. Phase 1 (harness switch + workspace skeleton done): i18n scaffolding (fluent-bundle), ML PoC on the user's desktop (top risk, B3/B4/B7), `dd-save` (vendor ddsavelib, fix 3 unknown fields, 75 fixtures), `dd-data`, Steam path detection.
 5. Start `dd-sim` design doc (follow-up 11), pulled forward per the speed-up research.
 6. Later: E5/E6 (display, input) experiments only when the user allows them.
 

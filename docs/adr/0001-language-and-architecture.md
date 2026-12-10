@@ -1,8 +1,8 @@
 # ADR 0001 - Implementation language (single language) and runtime structure
 
-- Status: **Proposed** (awaiting head/user approval). It becomes "Accepted" only after the user approves it.
-- Written: 2026-12-09. Revised: 2026-12-09 (see "Revision log" at the end).
-- Related: `docs/design.md` section 0 (fixed decisions), `docs/phase0-recon.md`, `docs/roadmap.md`, `docs/research/adr-0001-review.md` (independent QA review), `docs/research/save-inspection.md`, `docs/research/orak-dd1-state.md`.
+- Status: **Accepted** by the user on 2026-12-09 (the user asked the head to verify the ecosystem, choose Rust only if it is truly efficient, and proceed; the verification in `docs/research/language-verification.md` chose Rust). The items in `docs/HANDOFF.md` "Pending user decisions" that this ADR leaves open (e.g. burn `cpu` exception, LLM mode) stay open.
+- Written: 2026-12-09. Revised: 2026-12-09 twice (see "Revision log" at the end).
+- Related: `docs/research/language-verification.md` (verification evidence, benchmarks, reuse inventory), `docs/design.md` section 0 (fixed decisions), `docs/phase0-recon.md`, `docs/roadmap.md`, `docs/research/adr-0001-review.md` (independent QA review), `docs/research/save-inspection.md`, `docs/research/orak-dd1-state.md`.
 
 Tags: [confirmed] read directly in a primary source (official docs, crate metadata, repository README, or the user's own files). [partial] secondary source or indirect evidence. [unverified] could not be checked. [inferred] judgment based on general knowledge or experience. Web content is summarized, not quoted. Versions and dates are as of the 2026-12 survey; some pages were read as stored copies (collected 2026-09 to 2026-12).
 
@@ -62,7 +62,7 @@ Game-side constraint: DD1 has no mod type that runs code inside the game [partia
 |---|---|---|---|---|---|
 | R1 capture | `windows-capture` 2.0.1 (MIT, Windows Graphics Capture + DXGI duplication, frame callback) [confirmed] | Python bindings of the same library exist [confirmed], mss/dxcam etc. | WGC/DXGI directly | WinRT capture directly [inferred] | robotgo: needs cgo + MinGW (pure-Go backend experimental) [confirmed] |
 | R2 input/hotkeys | `enigo` 0.6.1 (depends on `windows ^0.61`; license shown on lib.rs only for an older version; no release for about 15 months) [partial], `global-hotkey` 0.11 (Windows needs a Win32 message loop) [unverified in QA review], or the `windows` crate directly | pydirectinput etc. [inferred] | direct | P/Invoke | robotgo (cgo) |
-| R3 DSON | own parser; `ddsavelib` (Rust) as reference, see 3.1 | own parser | own parser | own parser | own parser |
+| R3 DSON | vendored and patched `ddsavelib` decoder (MIT OR Apache-2.0), see 3.1 | own parser | own parser | own parser | own parser |
 | R4 overlay | Win32 layered window through the `windows` crate (pure Rust bindings) [inferred: standard Win32 technique]; `egui_overlay` 0.9.0 exists but bundles GLFW C + OpenGL (see 1.1) [confirmed] | tkinter/Qt [inferred] | Win32/D2D directly | WPF/WinForms easy [inferred]. Native AOT cannot use built-in COM etc. [confirmed] | weak GUI ecosystem [inferred] |
 | R5 single exe | statically linked single exe is the norm [inferred] | PyInstaller bundles, tens to hundreds of MB, slow start [inferred]. spire-advisor asks users to install or bundle Python + torch [confirmed] | possible, build-chain burden | Native AOT single file, larger because the runtime is included [confirmed] | single exe if pure Go |
 | R6 inference (same language) | burn: `flex` (pure Rust, no native deps) / `cpu` (CubeCL, LLVM JIT, vendors LLVM/MLIR) backends [confirmed]. candle: optimized CPU backend, inference-focused [confirmed] | PyTorch/NumPy (bring a C++ native runtime) | LibTorch C++ API (large DLLs) [inferred] | TorchSharp = LibTorch wrapper [confirmed] -> conflicts with R0 | see R7 |
@@ -91,17 +91,19 @@ Not compared in the table: Zig, Odin and Nim. They are light and native, but the
   - thrust-rl 0.4.0 (2026-07-10; PPO family, A2C, DQN, SAC, behavior cloning; multi-agent parts experimental): depends on **burn ^0.21 with the NdArray backend**.
   - ember-rl 0.3.4 (2026-03-25; PPO/DQN, discrete actions; states it was developed with AI coding tools): depends on **burn ^0.20.1**.
   - rl4burn 0.1.1 (module list includes PPO, DQN, masked PPO, behavior cloning; CartPole only; date, license and burn version not shown) [partial].
-  - **burn-rl 0.21.0** exists on docs.rs (modules: environment, policy, transition_buffer). It may come from the Burn project, but the page does not say who publishes it [partial]. It was missed in the first draft.
+  - **burn-rl 0.22.1** (2026-10-20) is published from the tracel-ai/burn repository at the same version as burn, enabled by burn's `rl` feature [confirmed, rev 2]. It contains interfaces only (`Environment`, `Policy`, `PolicyLearner`, `TransitionBuffer`, `AsyncPolicy`); burn-train's `rl` feature adds an off-policy learner and env runners. **Neither contains PPO.**
 - Consequence: thrust-rl and ember-rl **cannot be linked next to a pinned burn 0.22** without pulling in a second burn version. They can be read as references, not used as dependencies. This answers the earlier open question about thrust-rl's backend and supports the default below.
 - Rayon (1.12) is the standard Rust data-parallelism crate [confirmed: exists on docs.rs].
 
 **Plan and remaining risks**
 - **Default: write masked PPO directly on burn** (unchanged). RL crates are references for comparison only. Estimated size: a few hundred to about a thousand lines [inferred].
-- The ML PoC also checks `burn-rl`: who publishes it, which burn version it needs, and whether it can be used with our pinned version. It is adopted only if it matches the pinned burn and stays within the 1.1 rule.
+- `burn-rl` matches the pinned burn and has no native code [confirmed, rev 2]; the ML PoC decides whether its traits help our PPO loop or get in the way.
 - Frequent burn breaking changes: pin the version (lockfile) and accept retraining/migration when the record format changes [confirmed: the repository mentions a migration path for older record formats].
-- burn CPU training speed for a small MLP/CNN versus PyTorch CPU is [unverified] -> PoC (follow-up 7). `flex` versus `cpu` speed is also measured there, because `cpu` is only an exception candidate (1.1).
+- burn CPU training speed for a small MLP/CNN versus PyTorch CPU is [unverified] -> PoC (follow-up 7). The `cpu` backend stays excluded unless the user grants the 1.1 exception.
 - Rust is weak for training analysis/visualization (plots, notebooks) [inferred]. Write logs as CSV/JSON and view them with a small Rust tool (an HTML report).
 - Build cost: burn compiles slowly. The shipped `dd-advisor` uses burn with only the `flex` backend and no `autodiff`/`train` features; CI caches builds.
+
+**Verification (rev 2, details in `docs/research/language-verification.md`; performance figures there are published/secondhand only, per the user's instruction not to run our own benchmarks):** the burn-flex authors report flex as the fastest pure-Rust burn CPU backend (faster than burn-ndarray and candle on their M3 Max benches); no published burn-vs-PyTorch CPU comparison exists, so that stays [unverified] for the ML PoC. Published simulator reports show native roguelike sims at 10^5-10^6 steps/s against about 1.5k env steps/s for the published Python DD1 sim. Compile checks (not benchmarks): burn with `std,flex,autodiff,optim,rl` builds on stable 1.97 with no C/C++ in its dependency graph; burn `cpu` pulls `llvm-sys`, `cmake`, `aws-lc-sys`. A Windows build could not be run in the sandbox (the proxy blocks the Windows std download); the Windows dependency graph was resolved and scanned instead, and CI now builds on `windows-latest`.
 
 **Assessment:** At the scale this project needs (structured feature vectors -> small MLP policy; small CNN for screen-type and icon classification; CPU training), Rust-only training is **judged feasible, but the productivity and maturity risk is real** [inferred + facts above]. The PoC right after Phase 1 checks it early. Training and inference in the same language need no ONNX conversion (same model code + saved weights), and the simulator and training loop run in one process with no data-transfer cost.
 
@@ -120,13 +122,14 @@ If the PoC shows burn-based training is impractical, the fallbacks are tried in 
 - **Vision fallback.** If the small screen-recognition CNN cannot be trained (under P1 or P1b), screen recognition falls back to **template matching plus color and layout rules** (fixed UI regions per calibrated resolution, icon templates, digit templates). This stays in Rust and needs no training. It must still follow 4.8 (no templates whose only signal is localized text).
 - design.md section 4 and the roadmap use the same wording: P1b is the first fallback; P2 and P3 are proposals for the user to choose from.
 
-## 3. Decision (proposed)
+## 3. Decision (accepted 2026-12-09)
 
 **Use Rust as the single language** for the runtime, save/data parsers, simulator, training, inference and dev tools. Windows x64 only, single process. Deliverable: one `dd-advisor.exe` plus model weight files if needed.
 
 - Inference/training: burn. The shipped exe uses the `flex` backend (pure Rust) with no training features. Training uses `flex`; the `cpu` backend only under the 1.1 exception. No external native runtimes such as ONNX Runtime (`ort`) or LibTorch.
 - RL: masked PPO written directly on burn by default; existing RL crates are references. Fallback order in 2.4.
-- Saves: own read-only DSON parser in stable Rust. No Java tool in any form, and no parser in any other language.
+- Saves: read-only DSON parser in stable Rust, built by **vendoring the `ddsavelib` 0.1.1 decoder** (MIT OR Apache-2.0) with its notice, patched for stable Rust and for the fields it does not know. No Java tool in any form, and no parser in any other language.
+- Reuse first: every capability is matched against existing crates before writing code; the reuse inventory and the minimum custom-code list are in `docs/research/language-verification.md` section 5.
 - Overlay: Win32 layered window through the `windows` crate (4.3).
 - Screen recognition must not depend on displayed game text (see 4.8). It relies on layout, icons, numbers and small classifiers (or templates, 2.4). OCR is a last resort for digits only: Windows built-in OCR (OS API; recognizer languages depend on installed language packs [confirmed]) or a Rust implementation. `ocrs` (Rust) is an early Latin-only release [confirmed], acceptable at most for digits.
 
@@ -135,7 +138,7 @@ If the PoC shows burn-based training is impractical, the fallbacks are tried in 
 Agreement: Rust meets single exe, lightness, Windows API access and simulator speed. It is not the only language that could also do training under a single-language rule: C++ can, and at small-MLP scale hand-written training is possible in C#, Go or Zig too. Rust is chosen because it combines that with **no garbage collector or managed runtime, pure-Rust Windows bindings (`windows` crate), simulator speed, strong compiler checks for agent-written code, and a single static exe**, and because it has the most usable ML framework of the light options (burn).
 
 Points that needed correction:
-1. **ddsavelib cannot be used as a dependency.** Nightly Rust only, no release since 2020-07 (0.1.1), no license in crate metadata (upstream DarkestDungeonSaveEditor is MIT) [confirmed]. Same language, so no R0 conflict, but we write a new read-only parser in stable Rust and use ddsavelib only as a reference (porting parts with the MIT notice if needed). ddsavelib carries little weight as a reason for Rust. The save format turned out simpler than assumed: field names are stored in plain text, so no name file is needed to recover them (4.6).
+1. **ddsavelib is not a usable crates.io dependency, but it can be vendored.** No release since 2020-07 (0.1.1). Rev 2 correction: its crate metadata says `MIT OR Apache-2.0` (upstream repo MIT) [confirmed]; it fails on stable only because of two `#![feature]` gates that are stable today; with them removed it builds on stable 1.97 and decodes 72 of the 75 upstream fixture saves (3 fail on fields added later) [confirmed]. Decision: vendor its decoder into `dd-save` with the notice and patch the missing fields. ddsavelib carries little weight as a reason for Rust. The save format turned out simpler than assumed: field names are stored in plain text, so no name file is needed to recover them (4.6).
 2. **The real reasons are "one language including training" and "simulator speed".** In CPU-first self-play, simulator throughput is the amount of training, and keeping simulator, training loop and inference in one language and one process removes conversion steps.
 3. **The biggest risk is the maturity of the training ecosystem** (2.3). It was not in the initial opinion; the PoC checks it early, and the 2.4 fallbacks apply on failure.
 4. **Cross-platform is not a goal.** Windows only, so Win32/WinRT are used directly.
@@ -163,20 +166,21 @@ dd-advisor.exe
 - By default the decide thread does only local inference (no network). Only if the optional LLM is enabled does it make time-limited calls, falling back to the local Brain on failure or timeout.
 - Training runs as a separate binary in the same workspace (`dd-train`). It is not shipped.
 
-### 4.2 Cargo workspace (proposed)
+### 4.2 Cargo workspace
 
-| crate | Role |
-|---|---|
-| `dd-core` | Observation/Action/RankedAction types, `enforce_legal`, feature-vector conversion, common errors, i18n catalog (or a small `dd-i18n`) |
-| `dd-data` | `.darkest`/`.json` game data parser (skill launch/target etc.), install path detection |
-| `dd-save` | read-only DSON parser, hashed-value name table, save folder detection, copy/backup management |
-| `dd-vision` | capture, screen-type classification, screen-element recognition (combat/dungeon/town), layout calibration |
-| `dd-brain` | rule Brain, model Brain (burn inference), optional LLM Brain, long-term strategy, value estimates |
-| `dd-act` | Actuator (SendInput), coordinate mapping, safety gate, ConfirmGate |
-| `dd-sim` | combat simulator (reuses `dd-data` rules), Rayon parallel batch runs |
-| `dd-train` (bin) | self-play (PPO etc.), imitation learning, evaluation, value-head calibration; same process as `dd-sim` |
-| `dd-tools` (bin) | save dump, data dump, screen labeling, log reports and other dev tools |
-| `dd-advisor` (bin) | shipped exe: config, overlay HUD, hotkeys, thread wiring, logs |
+Skeleton created 2026-12-09 (rev 2) under `crates/`; placeholders only, no external dependencies yet.
+
+| crate | Role | State |
+|---|---|---|
+| `dd-core` | Observation/Action/RankedAction types, `enforce_legal`, StateSource/Brain/Output traits; later feature-vector conversion, common errors, i18n catalog | ported from the Python draft, tested |
+| `dd-data` | `.darkest`/`.json` game data parser (skill launch/target etc.), install path detection | placeholder |
+| `dd-save` | read-only DSON parser (vendored ddsavelib), hashed-value name table, save folder detection, copy/backup management | placeholder |
+| `dd-sim` | combat simulator (reuses `dd-data` rules), Rayon parallel batch runs | placeholder |
+| `dd-brain` | rule Brain, model Brain (burn inference), optional LLM Brain, long-term strategy, value estimates | trivial baseline Brain |
+| `dd-train` (bin) | self-play (PPO etc.), imitation learning, evaluation, value-head calibration; same process as `dd-sim` | placeholder |
+| `dd-app` (bin `dd-advisor`) | shipped exe: config, overlay HUD, hotkeys, capture and screen recognition, Actuator (SendInput), ConfirmGate, thread wiring, logs | placeholder |
+
+Planned splits when the code grows: `dd-vision` (capture, screen recognition, layout calibration) and `dd-act` (Actuator, coordinate mapping, safety gate, ConfirmGate) out of `dd-app`; a `dd-tools` bin for save/data dumps and labeling. Release profile: fat LTO, `codegen-units = 1`, strip, `panic = "unwind"` (needed to release held input on panic, 4.1); static MSVC CRT via `.cargo/config.toml`. Toolchain: stable with MSRV 1.97.
 
 ### 4.3 Overlay HUD
 
@@ -256,13 +260,13 @@ Risks (highest first):
 
 ## 6. Follow-ups (outside this ADR; handled by the responsible team)
 
-1. Harness switch: remove `pyproject.toml`; update `CLAUDE.md` commands (pytest/ruff -> `cargo test`/`cargo clippy`/`cargo fmt --check`) and the rule 5 exception (pip -> crates.io via cargo), `.github/workflows/ci.yml` (windows-latest build + pure-logic tests), `run-checks` skill, `harness-changelog.md`. (Harness team; meaning change, so head approval procedure.)
+1. **Done 2026-12-09 (rev 2).** Harness switch: remove `pyproject.toml`; update `CLAUDE.md` commands (pytest/ruff -> `cargo test`/`cargo clippy`/`cargo fmt --check`) and the rule 5 exception (pip -> crates.io via cargo), `.github/workflows/ci.yml` (windows-latest build + pure-logic tests), `run-checks` skill, `harness-changelog.md`. (Harness team; meaning change, so head approval procedure.)
 2. Replace procedures that use the Java tool (DarkestDungeonSaveEditor), e.g. `.claude/skills/dd1-save-inspection`, with a Rust `dd-tools` save dump. (Harness team)
-3. Port the Python draft schema (state/brain/io) in `src/dd_advisor/` and `tests/test_legal.py` to `dd-core`, then delete the Python code (R0). (Implementation team)
-4. Cargo workspace skeleton (4.2), MSRV/edition, release build settings (static CRT, LTO), pinned burn version, dependency audit against the 1.1 rule. (Implementation team)
-5. `dd-save` read-only DSON parser + ported ddsavelib reference comparison tests (MIT notice) + in-game value acceptance test (4.6). (Implementation team)
-6. Install/save path detection: Steam path from the registry -> `libraryfolders.vdf` -> app 262060 -> install folder, `userdata\<id>\262060\remote\profile_N`. Use `steamlocate` 2.0.1 (looks MIT [partial]) or write it. (Implementation team)
-7. **ML PoC (top risk)**: (a) small MLP CPU training on burn `flex` (and `cpu` only for measurement, see 1.1), (b) masked PPO written directly on a toy environment until it converges, (c) Rayon parallel environment throughput, (d) `flex` inference latency, (e) check `burn-rl` (publisher, burn version, fit), (f) a value head trained on toy outcomes with a calibration check. Record failure criteria and results as an ADR amendment; on failure switch to P1b. (Implementation team + opus review)
+3. **Done 2026-12-09 (rev 2).** Port the Python draft schema (state/brain/io) in `src/dd_advisor/` and `tests/test_legal.py` to `dd-core`, then delete the Python code (R0). (Implementation team)
+4. **Partly done 2026-12-09 (rev 2):** workspace skeleton, MSRV/edition, release settings (static CRT, LTO), dependency audit of the planned crates (`docs/research/language-verification.md`). Open: pin burn when the first crate uses it. (Implementation team)
+5. `dd-save` read-only DSON parser: vendor the ddsavelib decoder (notice kept), patch the 3 unknown fields, test against the 75 upstream fixtures (MIT) and the user's town saves, plus the in-game value acceptance test (4.6). (Implementation team)
+6. Install/save path detection: Steam path from the registry -> `libraryfolders.vdf` -> app 262060 -> install folder, `userdata\<id>\262060\remote\profile_N`. Write it ourselves (registry via `windows` + a small VDF subset parser): `steamlocate` 2.1.1 (MIT) pulls `pest` -> `psm`/`stacker` assembly on Windows, which the 1.1 rule keeps out of the shipped exe; use it as a reference only. (Implementation team)
+7. **ML PoC (top risk)**; rev 2 answered only `burn-rl` provenance (official, interfaces only) and the compile/dependency checks. All speed numbers are still to be measured on the user's desktop: (a) small MLP CPU training on burn `flex` on the user's desktop (`cpu` stays excluded, see 1.1), (b) masked PPO written directly on a toy environment until it converges, (c) Rayon parallel environment throughput, (d) `flex` inference latency, (e) check `burn-rl` (publisher, burn version, fit), (f) a value head trained on toy outcomes with a calibration check. Record failure criteria and results as an ADR amendment; on failure switch to P1b. (Implementation team + opus review)
 8. Capture/input/overlay PoC: capture the DD1 window with `windows-capture`, SendInput click reception, overlay display and capture method per display mode, resolution, aspect ratio, DPI and monitor setup (design.md 11.3-11.5, experiments E5a-E5g), overlay excluded from capture, both stop keys, injected-flag filtering in low-level hooks, release of held input. Needs the user's PC -> add to E5/E6 in `docs/phase0-recon.md`. (Research team + user)
 9. Update `docs/phase0-recon.md`: R3 becomes "ddsavelib: nightly/2020/no license metadata -> reference only, own parser; field names are plain text"; remove the Java tool from the E2 procedure. **Also update `docs/research/save-inspection.md` section 8**: its suggestion of a Python DSON reader and the Java jar route are superseded by the Rust `dd-save` parser (R0). (Research team)
 10. Log format includes an "inferred user action" field (rank-2 data in 4.7). Local only, enabled after consent. (Implementation team)
@@ -295,3 +299,11 @@ Risks (highest first):
   - 4.9 (new): input method note (Orak uses a simulated gamepad); generic ConfirmGate from the first input phase; spare save slot for tests (H1).
   - 5: WGC needs Windows 10 1903+; capture border on Windows 10 (C16, L2).
   - 6: follow-ups 7, 8, 9 extended; follow-up 15 added (L7).
+
+- **2026-12-09, rev 2** (language/ecosystem verification, `docs/research/language-verification.md`; status -> **Accepted** by the user):
+  - Rust confirmed after comparison with Python, C#/.NET and C++/Go using published benchmarks and registry/dependency checks (no own benchmarks, per the user); scoring and reuse inventory in the research doc. Training speed vs PyTorch stays [unverified] until the ML PoC.
+  - 2.3: `burn-rl` is the official 0.22.1 crate with interfaces only (no PPO); burn-train `rl` is off-policy only; verification numbers added. `ndarray` backend deprecated; `cpu` backend dependency graph confirmed native (LLVM, cmake, aws-lc).
+  - 3 / 3.1: ddsavelib has `MIT OR Apache-2.0` metadata and builds on stable after removing two attribute lines -> vendor and patch instead of rewriting; reuse-first rule added.
+  - 4.2: workspace skeleton created with seven crates (`dd-vision`, `dd-act`, `dd-tools` deferred as later splits); release profile keeps `panic = "unwind"`.
+  - 6: follow-ups 1 and 3 done, 4 partly done, 5 and 6 updated (vendor ddsavelib; write Steam detection because steamlocate pulls assembly on Windows), 7 narrowed.
+  - Known gap: no Windows build in the sandbox (proxy blocks the Windows std); covered by the new `windows-latest` CI job and the user's PC.
