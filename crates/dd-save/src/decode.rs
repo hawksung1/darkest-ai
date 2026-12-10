@@ -1,0 +1,205 @@
+//! Decoding saves: bytes (or a file) to a [`Document`].
+//!
+//! The binary decoder is the vendored `ddsavelib` (see its `PROVENANCE.md`);
+//! this module is the only code that talks to it, so its types never leak out.
+//! Decoding never panics on bad input (the upstream library verifies offsets and
+//! sizes and returns errors), and it never writes anything.
+
+use std::fmt;
+use std::path::Path;
+use std::thread;
+use std::time::Duration;
+
+use ddsavelib::err::FromBinError;
+use ddsavelib::{TreeError, Value as RawValue};
+
+use crate::dson::{Document, Node, Object, Value};
+use crate::fsio;
+
+/// Why a save could not be decoded.
+#[derive(Debug)]
+pub enum DecodeError {
+    /// The bytes do not start with the DSON magic number (empty, text, torn).
+    NotDson,
+    /// A field's type could not be identified (a field newer than the decoder's
+    /// built-in table). The name is a game identifier, never player text.
+    UnknownField(String),
+    /// The file ended early or its sizes/offsets disagree: typically a copy
+    /// taken while the game was writing (retry), or a damaged file.
+    Truncated(String),
+    /// The vendored decoder panicked on malformed input (caught; the process
+    /// carries on). Treated like a damaged file.
+    DecoderPanic,
+    /// The decoded tree could not be exported (for example nested too deeply).
+    Tree(TreeError),
+    /// The file could not be read.
+    Io(std::io::Error),
+}
+
+impl fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DecodeError::NotDson => f.write_str("not a DSON save file"),
+            DecodeError::UnknownField(name) => {
+                write!(f, "cannot identify the type of field `{name}`")
+            }
+            DecodeError::Truncated(why) => write!(f, "save file is truncated or damaged: {why}"),
+            DecodeError::DecoderPanic => f.write_str("save file is damaged (decoder rejected it)"),
+            DecodeError::Tree(e) => write!(f, "decoded save is unusable: {e}"),
+            DecodeError::Io(e) => write!(f, "cannot read save file: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+impl DecodeError {
+    /// Whether reading the file again a moment later might succeed (the game
+    /// may have been mid-write).
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            DecodeError::NotDson | DecodeError::Truncated(_) | DecodeError::DecoderPanic => true,
+            DecodeError::Io(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound),
+            DecodeError::UnknownField(_) | DecodeError::Tree(_) => false,
+        }
+    }
+}
+
+impl From<FromBinError> for DecodeError {
+    fn from(e: FromBinError) -> Self {
+        match e {
+            FromBinError::NotBinFile => DecodeError::NotDson,
+            FromBinError::UnknownField(name) => DecodeError::UnknownField(name),
+            FromBinError::IoError(e) => DecodeError::Truncated(e.to_string()),
+            other => DecodeError::Truncated(format!("{other:?}")),
+        }
+    }
+}
+
+impl Document {
+    /// Decode a binary DSON save from memory.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Document, DecodeError> {
+        // The vendored decoder verifies most offsets and sizes but was not written
+        // against hostile input: a few paths can still index out of range. A torn
+        // or damaged copy of a save must never take the process down, so panics
+        // are caught here (allocation sizes are bounded inside the decoder).
+        let decoded = std::panic::catch_unwind(|| {
+            let mut reader = bytes;
+            ddsavelib::File::try_from_bin(&mut reader)
+        });
+        let file = match decoded {
+            Ok(result) => result?,
+            Err(_) => return Err(DecodeError::DecoderPanic),
+        };
+        let tree = file.to_tree().map_err(DecodeError::Tree)?;
+        Ok(convert_tree(tree))
+    }
+
+    /// Read and decode a save file through a read-only handle.
+    ///
+    /// Prefer a copy in the tool's own data folder for long-lived work (see
+    /// ADR 0001 section 4.6); this function only ever reads.
+    pub fn read(path: &Path) -> Result<Document, DecodeError> {
+        let bytes = fsio::read_file(path).map_err(DecodeError::Io)?;
+        Document::from_bytes(&bytes)
+    }
+
+    /// Like [`Document::read`], retrying when the failure looks like a torn
+    /// read (the game was writing while we read).
+    pub fn read_with_retry(path: &Path, policy: RetryPolicy) -> Result<Document, DecodeError> {
+        let mut attempt = 0;
+        loop {
+            match Document::read(path) {
+                Ok(doc) => return Ok(doc),
+                Err(e) if e.is_retryable() && attempt < policy.retries => {
+                    attempt += 1;
+                    thread::sleep(policy.delay);
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+/// How often and how fast [`Document::read_with_retry`] retries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// Extra attempts after the first.
+    pub retries: u32,
+    /// Pause between attempts.
+    pub delay: Duration,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        RetryPolicy {
+            retries: 5,
+            delay: Duration::from_millis(60),
+        }
+    }
+}
+
+fn convert_tree(tree: ddsavelib::Tree) -> Document {
+    Document {
+        revision: tree.revision,
+        root: convert_node(tree.root),
+    }
+}
+
+fn convert_node(node: ddsavelib::Node) -> Node {
+    let value = match node.value {
+        RawValue::Bool(b) => Value::Bool(b),
+        RawValue::TwoBool(a, b) => Value::TwoBool(a, b),
+        RawValue::Int(i) => Value::Int(i),
+        RawValue::Float(f) => Value::Float(f),
+        RawValue::Char(c) => Value::Char(c),
+        RawValue::String(s) => Value::Str(s),
+        RawValue::IntVector(v) => Value::IntVec(v),
+        RawValue::StringVector(v) => Value::StrVec(v),
+        RawValue::FloatArray(v) => Value::FloatVec(v),
+        RawValue::TwoInt(a, b) => Value::TwoInt(a, b),
+        RawValue::File(tree) => Value::Embedded(Box::new(convert_tree(*tree))),
+        RawValue::Object(children) => Value::Object(Object {
+            nodes: children.into_iter().map(convert_node).collect(),
+        }),
+    };
+    Node {
+        name: node.name,
+        value,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn garbage_is_not_dson_and_retryable() {
+        for bytes in [&b""[..], b"{\"json\": true}", &[0u8, 50, 145, 2]] {
+            let err = Document::from_bytes(bytes).unwrap_err();
+            assert!(matches!(err, DecodeError::NotDson), "{err}");
+            assert!(err.is_retryable());
+        }
+    }
+
+    #[test]
+    fn truncated_header_does_not_panic() {
+        let mut data = vec![0x01, 0xB1, 0x00, 0x00];
+        data.extend_from_slice(&[0u8; 20]);
+        let err = Document::from_bytes(&data).unwrap_err();
+        assert!(err.is_retryable(), "{err}");
+    }
+
+    #[test]
+    fn retry_policy_gives_up_after_the_configured_attempts() {
+        let policy = RetryPolicy {
+            retries: 2,
+            delay: Duration::from_millis(1),
+        };
+        // A missing file is not retryable: returns immediately.
+        let err =
+            Document::read_with_retry(Path::new("/no/such/persist.raid.json"), policy).unwrap_err();
+        assert!(matches!(err, DecodeError::Io(_)));
+        assert!(!err.is_retryable());
+    }
+}

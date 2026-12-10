@@ -19,6 +19,14 @@ dd-data = { path = "crates/dd-data" }
 dd-save = { path = "crates/dd-save" }
 dd-sim = { path = "crates/dd-sim" }
 dd-brain = { path = "crates/dd-brain" }
+ddsavelib = { path = "crates/ddsavelib" }
+# File-change notifications for the save watcher (dd-save). No bundled C; the
+# default `macos_fsevent` feature is off because the product is Windows-only.
+notify = { version = "9", default-features = false }
+# Raw Win32 registry bindings for Steam path detection (dd-save, cfg(windows)
+# only). `windows-sys` is the no-proc-macro sibling of `windows`, already in the
+# Windows graph through `notify`, and (unlike `windows`) it type-checks on Linux.
+windows-sys = { version = "0.61", default-features = false }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

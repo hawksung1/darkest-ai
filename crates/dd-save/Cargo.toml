@@ -1,14 +1,22 @@
 [package]
 name = "dd-save"
-description = "Read-only DSON save parser and save folder handling"
+description = "Read-only DSON save reader, Steam save-folder detection and save watcher"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[dependencies]
+[[bin]]
+name = "dd-save-dump"
+path = "src/bin/dd-save-dump.rs"
 
+[dependencies]
+ddsavelib.workspace = true
+notify.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Registry"] }
 
 [lints]
 workspace = true

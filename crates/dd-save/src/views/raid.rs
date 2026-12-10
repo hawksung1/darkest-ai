@@ -1,0 +1,384 @@
+//! View over `persist.raid.json`: the current dungeon run and battle.
+//!
+//! The file exists only while the player is in a dungeon (`persist.game`
+//! `inraid`). Layout and field meanings come from `docs/research/orak-dd1-state.md`
+//! and the upstream fixture saves.
+
+use crate::dson::{Document, Object, Value};
+
+use super::{ViewError, indexed_objects, root_of};
+
+/// `persist.raid.json`.
+#[derive(Clone, Copy, Debug)]
+pub struct RaidView<'a> {
+    root: &'a Object,
+}
+
+impl<'a> RaidView<'a> {
+    /// Wrap a decoded `persist.raid.json`.
+    pub fn new(doc: &'a Document) -> Result<Self, ViewError> {
+        Ok(RaidView {
+            root: root_of(doc)?,
+        })
+    }
+
+    /// The whole root object, including fields this view does not model.
+    pub fn raw(&self) -> &'a Object {
+        self.root
+    }
+
+    /// `inbattle`: whether a battle is in progress, as last written.
+    pub fn in_battle(&self) -> Option<bool> {
+        self.root.bool("inbattle")
+    }
+
+    /// `raid_instance.dungeon`: the dungeon id (`crypts`, `warrens`, ...).
+    pub fn dungeon(&self) -> Option<&'a str> {
+        self.instance()?.str("dungeon")
+    }
+
+    /// `raid_instance.type`: the quest type (`explore`, `kill_monster`, ...).
+    pub fn quest_type(&self) -> Option<&'a str> {
+        self.instance()?.str("type")
+    }
+
+    /// `raid_instance.difficulty` (the quest tier number as stored).
+    pub fn difficulty(&self) -> Option<i32> {
+        self.instance()?.i32("difficulty")
+    }
+
+    /// `raid_instance.length` (the quest length class as stored).
+    pub fn length(&self) -> Option<i32> {
+        self.instance()?.i32("length")
+    }
+
+    /// `raid_instance.goal_ids`: the quest goal ids.
+    pub fn goal_ids(&self) -> Option<&'a [String]> {
+        match self.instance()?.get("goal_ids")? {
+            Value::StrVec(v) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// `torchlight` as a number. The decoder stores it as integer bits; it is
+    /// read as a float (the value 70.0 appears in real saves).
+    pub fn torchlight(&self) -> Option<f32> {
+        self.root.f32_lenient("torchlight")
+    }
+
+    /// `in_area`: id of the area (room or hallway) the party is in, a hash that
+    /// matches [`AreaView::id`](super::AreaView::id) in `persist.map`.
+    pub fn in_area(&self) -> Option<i32> {
+        self.root.i32("in_area")
+    }
+
+    /// `areatile`: tile index inside the current area.
+    pub fn area_tile(&self) -> Option<i32> {
+        self.root.i32("areatile")
+    }
+
+    /// `party.heroes`: roster guids of the party, front rank first.
+    pub fn party_roster_guids(&self) -> Option<&'a [i32]> {
+        self.root.object("party")?.get("heroes")?.as_int_vec()
+    }
+
+    /// `party.inventory.items`: supplies, gold, heirlooms carried in the dungeon.
+    pub fn inventory(&self) -> Vec<InventoryItem<'a>> {
+        let Some(items) = self
+            .root
+            .object("party")
+            .and_then(|p| p.object("inventory"))
+            .and_then(|i| i.object("items"))
+        else {
+            return Vec::new();
+        };
+        indexed_objects(items)
+            .map(|(_, o)| InventoryItem {
+                id: o.str("id"),
+                kind: o.str("type"),
+                amount: o.i32("amount"),
+            })
+            .collect()
+    }
+
+    /// The `battle` block, present whenever the game wrote one. Check
+    /// [`RaidView::in_battle`] to know whether a battle is actually running.
+    pub fn battle(&self) -> Option<BattleView<'a>> {
+        self.root.object("battle").map(|raw| BattleView { raw })
+    }
+
+    fn instance(&self) -> Option<&'a Object> {
+        self.root.object("raid_instance")
+    }
+}
+
+/// One stack in the party inventory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InventoryItem<'a> {
+    /// Item id (empty for gold and provisions).
+    pub id: Option<&'a str>,
+    /// Item type (`supply`, `gold`, `heirloom`, `trinket`, `provision`).
+    pub kind: Option<&'a str>,
+    /// Stack size.
+    pub amount: Option<i32>,
+}
+
+/// The `battle` block.
+#[derive(Clone, Copy, Debug)]
+pub struct BattleView<'a> {
+    raw: &'a Object,
+}
+
+impl<'a> BattleView<'a> {
+    /// The raw block, including fields this view does not model.
+    pub fn raw(&self) -> &'a Object {
+        self.raw
+    }
+
+    /// `round`: the battle round counter.
+    pub fn round(&self) -> Option<i32> {
+        self.raw.i32("round")
+    }
+
+    /// `currentturn`: the game's turn counter within the round. Its exact
+    /// meaning (an index into which ordered list) is **unverified**; Orak's
+    /// authors call it unreliable. Do not decode it into an actor until
+    /// experiments E3/E4 have measured it.
+    pub fn current_turn(&self) -> Option<i32> {
+        self.raw.i32("currentturn")
+    }
+
+    /// `before_turn_save`: `true` for the save written at the start of a round,
+    /// `false` for saves written after an action [reported by jjong0/dd-overlay;
+    /// not yet confirmed here].
+    pub fn before_turn_save(&self) -> Option<bool> {
+        self.raw.bool("before_turn_save")
+    }
+
+    /// `seed`: the battle RNG seed word as stored. Advice must not use it to
+    /// predict rolls (`docs/research/prior-art-and-data-sources.md` 4.4).
+    pub fn seed(&self) -> Option<i32> {
+        self.raw.i32("seed")
+    }
+
+    /// `round_stall_count`.
+    pub fn round_stall_count(&self) -> Option<i32> {
+        self.raw.i32("round_stall_count")
+    }
+
+    /// `retreatattempts`.
+    pub fn retreat_attempts(&self) -> Option<i32> {
+        self.raw.i32("retreatattempts")
+    }
+
+    /// `party_surprised`.
+    pub fn party_surprised(&self) -> Option<bool> {
+        self.raw.bool("party_surprised")
+    }
+
+    /// `monsters_surprised`.
+    pub fn monsters_surprised(&self) -> Option<bool> {
+        self.raw.bool("monsters_surprised")
+    }
+
+    /// `enemies`: the monsters, in the order the game stores them.
+    pub fn enemies(&self) -> Vec<EnemyView<'a>> {
+        let Some(enemies) = self.raw.object("enemies") else {
+            return Vec::new();
+        };
+        indexed_objects(enemies)
+            .map(|(slot, raw)| EnemyView { slot, raw })
+            .collect()
+    }
+
+    /// `initiative.heroes`: heroes with their initiative roll, as stored.
+    pub fn initiative_heroes(&self) -> Vec<InitiativeEntry> {
+        self.initiative_list("heroes", "roster_guid")
+    }
+
+    /// `initiative.monsters`: monsters with their initiative roll, as stored.
+    pub fn initiative_monsters(&self) -> Vec<InitiativeEntry> {
+        self.initiative_list("monsters", "battle_guid")
+    }
+
+    fn initiative_list(&self, list: &str, guid_key: &str) -> Vec<InitiativeEntry> {
+        let Some(entries) = self.raw.object("initiative").and_then(|i| i.object(list)) else {
+            return Vec::new();
+        };
+        indexed_objects(entries)
+            .map(|(_, o)| InitiativeEntry {
+                guid: o.i32(guid_key),
+                initiative_bits: o.i32("initiative"),
+                // Floats (8.008, 17.01 in real saves); the decoder does not know
+                // the field, so it arrives as bits.
+                initiative: o.f32_lenient("initiative"),
+                is_bonus: o.bool("is_bonus"),
+            })
+            .collect()
+    }
+}
+
+/// One entry of the initiative lists.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InitiativeEntry {
+    /// `roster_guid` (heroes) or `battle_guid` (monsters).
+    pub guid: Option<i32>,
+    /// The stored integer.
+    pub initiative_bits: Option<i32>,
+    /// The stored integer read as an IEEE-754 float. Plausible values (about
+    /// 8.0 for heroes, 17.0 for monsters in the fixtures) support this reading,
+    /// but it has not been compared against in-game values yet.
+    pub initiative: Option<f32>,
+    /// `is_bonus`.
+    pub is_bonus: Option<bool>,
+}
+
+/// One monster of `battle.enemies`.
+#[derive(Clone, Copy, Debug)]
+pub struct EnemyView<'a> {
+    slot: u64,
+    raw: &'a Object,
+}
+
+impl<'a> EnemyView<'a> {
+    /// The raw entry, including fields this view does not model.
+    pub fn raw(&self) -> &'a Object {
+        self.raw
+    }
+
+    /// Key of the entry in `enemies` (not a rank).
+    pub fn slot(&self) -> u64 {
+        self.slot
+    }
+
+    /// `is_hero` (false for monsters).
+    pub fn is_hero(&self) -> Option<bool> {
+        self.raw.bool("is_hero")
+    }
+
+    /// `data.battle_guid`: matches `initiative.monsters[].battle_guid`.
+    pub fn battle_guid(&self) -> Option<i32> {
+        self.data()?.i32("battle_guid")
+    }
+
+    /// `data.monster_class`: the monster id (`cultist_acolyte_D`, ...).
+    pub fn monster_class(&self) -> Option<&'a str> {
+        self.data()?.str("monster_class")
+    }
+
+    /// `data.actor.current_hp`: absolute hit points.
+    pub fn current_hp(&self) -> Option<f32> {
+        self.actor()?.f32("current_hp")
+    }
+
+    /// `data.actor.stunned`: stun counter as stored.
+    pub fn stunned(&self) -> Option<i32> {
+        self.actor()?.i32("stunned")
+    }
+
+    /// `data.actor.performing_turn`: as stored (meaning unverified).
+    pub fn performing_turn(&self) -> Option<i32> {
+        self.actor()?.i32("performing_turn")
+    }
+
+    /// `data.actor.buff_group`: active buffs and debuffs.
+    pub fn buffs(&self) -> Vec<BuffView<'a>> {
+        buffs_of(self.actor())
+    }
+
+    /// `data.monster_brain.skill_cooldown_*`: skills on cooldown (skill name
+    /// hashes, see [`NameTable`](crate::NameTable)). `None` if the two arrays
+    /// are missing or disagree in length.
+    pub fn skill_cooldowns(&self) -> Option<Vec<SkillCooldown>> {
+        let brain = self.data()?.object("monster_brain")?;
+        let keys = brain.get("skill_cooldown_keys")?.as_int_vec()?;
+        let values = brain.get("skill_cooldown_values")?.as_int_vec()?;
+        (keys.len() == values.len()).then(|| {
+            keys.iter()
+                .zip(values)
+                .map(|(&skill_hash, &rounds)| SkillCooldown { skill_hash, rounds })
+                .collect()
+        })
+    }
+
+    fn data(&self) -> Option<&'a Object> {
+        self.raw.object("data")
+    }
+
+    fn actor(&self) -> Option<&'a Object> {
+        self.data()?.object("actor")
+    }
+}
+
+/// A skill cooldown entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SkillCooldown {
+    /// Name hash of the skill id.
+    pub skill_hash: i32,
+    /// Value as stored (rounds remaining).
+    pub rounds: i32,
+}
+
+/// One entry of an actor's `buff_group`.
+#[derive(Clone, Copy, Debug)]
+pub struct BuffView<'a> {
+    key: u64,
+    raw: &'a Object,
+}
+
+impl<'a> BuffView<'a> {
+    /// Key in the buff group (the buff guid).
+    pub fn key(&self) -> u64 {
+        self.key
+    }
+
+    /// The raw entry.
+    pub fn raw(&self) -> &'a Object {
+        self.raw
+    }
+
+    /// `id`: buff id (often empty for skill-applied buffs).
+    pub fn id(&self) -> Option<&'a str> {
+        self.raw.str("id")
+    }
+
+    /// `stat_type`: numeric stat category as stored (mapping not documented).
+    pub fn stat_type(&self) -> Option<i32> {
+        self.raw.i32("stat_type")
+    }
+
+    /// `stat_sub_type`: for example `damage_low`.
+    pub fn stat_sub_type(&self) -> Option<&'a str> {
+        self.raw.str("stat_sub_type")
+    }
+
+    /// `amount`: the buff magnitude (a float field).
+    pub fn amount(&self) -> Option<f32> {
+        self.raw.f32("amount")
+    }
+
+    /// `duration`: remaining duration as stored (-1 for none).
+    pub fn duration(&self) -> Option<i32> {
+        self.raw.i32("duration")
+    }
+
+    /// `duration_type`: for example `after_turn`.
+    pub fn duration_type(&self) -> Option<&'a str> {
+        self.raw.str("duration_type")
+    }
+
+    /// `source_guid`: the actor that applied it (0 when none).
+    pub fn source_guid(&self) -> Option<i32> {
+        self.raw.i32("source_guid")
+    }
+}
+
+/// Buffs of an actor object (`actor.buff_group`); shared with the roster view.
+pub(super) fn buffs_of<'a>(actor: Option<&'a Object>) -> Vec<BuffView<'a>> {
+    let Some(group) = actor.and_then(|a| a.object("buff_group")) else {
+        return Vec::new();
+    };
+    indexed_objects(group)
+        .map(|(key, raw)| BuffView { key, raw })
+        .collect()
+}
