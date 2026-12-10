@@ -1,20 +1,40 @@
-//! Deterministic, data-driven combat simulator for self-play (placeholder).
-//! Design targets (zero allocation per step, bit-mask legality, per-env named
-//! PRNG, Rayon over env chunks) are in `docs/research/training-speedup.md` 3.1;
-//! the toy benchmark in `docs/research/language-verification.md` shows them.
+//! Deterministic, data-driven Darkest Dungeon 1 combat simulator (v0).
+//!
+//! Design, RNG contract and the fidelity ledger: `docs/design/dd-sim.md`.
+//! - [`content`]: tables compiled once from `dd_data::GameData`.
+//! - [`state::BattleState`]: fixed-size, `Copy` per-battle state.
+//! - [`sim`]: turn loop and skill resolution (no heap allocation).
+//! - [`action`]: fixed 22-action space, legality mask, `dd_core` mapping.
+//! - [`obs`], [`reward`]: hooks for the Brain/trainer.
+//! - [`scenario`], [`synthetic`]: scenario builders; invented test content.
+//! - [`env`], [`batch`]: single-env API, simple policies, Rayon batches.
 
-use dd_core::{Observation, Phase};
+// Struct-of-arrays code indexes several arrays by the same slot index.
+#![allow(clippy::needless_range_loop)]
 
-/// Placeholder: the observation a fresh combat would start from.
-pub fn empty_combat() -> Observation {
-    Observation::empty(Phase::Combat)
-}
+pub mod action;
+pub mod batch;
+pub mod content;
+pub mod env;
+pub mod obs;
+pub mod reward;
+pub mod rng;
+pub mod rules;
+pub mod scenario;
+pub mod sim;
+pub mod state;
+pub mod synthetic;
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn empty_combat_reads_nothing() {
-        let obs = super::empty_combat();
-        assert!(obs.heroes.is_empty() && obs.torch.is_none());
-    }
-}
+mod tests;
+
+pub use action::{NUM_ACTIONS, SimAction, legal_core_actions, mask, to_core_action};
+pub use batch::BatchEnv;
+pub use content::Content;
+pub use env::{Env, ScriptedPolicy, StepResult, random_legal, step};
+pub use obs::{BasicEncoder, ObsEncoder, Preview, preview};
+pub use reward::{DefaultReward, RewardFn};
+pub use rng::{Pcg32, Seed};
+pub use rules::SimRules;
+pub use scenario::{CompiledScenario, HeroSpec, Scenario, ScenarioError, compile};
+pub use state::{BattleState, Outcome};

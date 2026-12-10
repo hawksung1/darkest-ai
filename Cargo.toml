@@ -27,6 +27,9 @@ notify = { version = "9", default-features = false }
 # only). `windows-sys` is the no-proc-macro sibling of `windows`, already in the
 # Windows graph through `notify`, and (unlike `windows`) it type-checks on Linux.
 windows-sys = { version = "0.61", default-features = false }
+# Data parallelism for batched simulator stepping (dd-sim). Pure Rust,
+# MIT OR Apache-2.0, "adopt" in the reuse inventory.
+rayon = "1.12"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

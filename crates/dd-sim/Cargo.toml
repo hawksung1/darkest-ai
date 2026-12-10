@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 dd-core.workspace = true
+dd-data.workspace = true
+rayon.workspace = true
 
 [lints]
 workspace = true
