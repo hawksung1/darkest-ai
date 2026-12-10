@@ -13,14 +13,14 @@ The upstream repository head already contains those fixes and has no `#![feature
 
 ## Changes against upstream
 
-Source under `src/` is byte-identical to upstream except for these dd-advisor additions (read-only, no behaviour change):
+Source under `src/` is byte-identical to upstream except for these dd-advisor changes (none changes behaviour on valid saves):
 1. `src/file/tree.rs` (new file): `File::to_tree()` and the public `Tree`/`Node`/`Value` types, because upstream keeps the decoded data private and only exposes a JSON writer.
-2. `src/file/mod.rs`: 3 lines adding `mod tree;` and its re-export.
-3. `src/lib.rs`: the `pub use` line for the new types.
+2. `src/file/mod.rs`: 3 lines adding `mod tree;` and its re-export. `src/lib.rs`: the `pub use` line for the new types.
+3. Hardening in `src/file/bin.rs` `decode_fields_bin` (found by a mutation test that flipped bytes in real saves and aborted the process with an allocation failure): (a) the data block is read with `take(data_size).read_to_end` instead of pre-allocating the size the header claims (up to 4 GiB); (b) an object index outside the object table, or objects claiming more children than the file has fields, now return `FormatErr` instead of panicking or allocating gigabytes. Other index-out-of-range panics on damaged input remain possible in upstream paths; dd-save catches them (`catch_unwind`) and reports `DecodeError::DecoderPanic`.
 
 Other differences: `Cargo.toml` (`publish = false`, a `[lints]` table that keeps this third-party crate out of the workspace lint level), `rustfmt.toml` (upstream's only setting was the nightly-only `imports_granularity`; dropped so stable `cargo fmt` stays warning-free), `README.md` copied as is (it still says "nightly-rust"; that is outdated), `tests/` and `fuzz/`/`benches` not vendored.
 
 ## Rules for this crate
 - Only `dd-save` depends on it; no other crate may use its types directly.
-- Do not edit upstream files. Add dd-advisor behaviour in `dd-save`; add to the three files above only when a read-only accessor is missing. Note any change here.
+- Do not edit upstream files. Add dd-advisor behaviour in `dd-save`; change this crate only for a missing read-only accessor or a robustness fix, and note every change here.
 - Encoding functions (`write_to_bin`, `write_to_json`) exist upstream; dd-save never calls them outside tests (the crate is read-only by construction).

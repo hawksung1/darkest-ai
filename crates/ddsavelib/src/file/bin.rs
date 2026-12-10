@@ -424,8 +424,16 @@ fn decode_fields_bin<R: Read>(
     header: &Header,
 ) -> Result<Data, FromBinError> {
     let max_size = header.data_size as usize;
-    let mut buf = vec![0; max_size];
-    reader.read_exact(&mut buf)?;
+    // dd-advisor hardening (see PROVENANCE.md): read what the stream really holds
+    // instead of pre-allocating the size a damaged header claims (up to 4 GiB).
+    let mut buf = Vec::new();
+    reader
+        .by_ref()
+        .take(u64::from(header.data_size))
+        .read_to_end(&mut buf)?;
+    if buf.len() != max_size {
+        return Err(FromBinError::Eof);
+    }
 
     let mut offset_sizes = HashMap::<usize, usize>::new();
     let mut offsets = f
@@ -443,6 +451,7 @@ fn decode_fields_bin<R: Read>(
 
     let mut data = Data { dat: vec![] };
     let mut obj_stack: Vec<BinObjectFrame> = vec![];
+    let mut claimed_children = 0usize;
     for (idx, field) in f.fields.iter().enumerate() {
         // Read name
         let off = field.offset as usize;
@@ -460,7 +469,18 @@ fn decode_fields_bin<R: Read>(
         let data_begin = off + len;
         let data_end = off + offset_sizes[&(field.offset as usize)]; // exclusive
         let field_type = if let Some(obj_idx) = field.object_index() {
+            // dd-advisor hardening (see PROVENANCE.md): a damaged object table must
+            // not index out of range or claim more children than there are fields.
+            if obj_idx.numeric() >= o.len() {
+                return Err(FromBinError::FormatErr);
+            }
             let num_childs = o[obj_idx].num_direct_childs;
+            claimed_children = claimed_children
+                .checked_add(num_childs as usize)
+                .ok_or(FromBinError::Arith)?;
+            if claimed_children > f.fields.len() {
+                return Err(FromBinError::FormatErr);
+            }
             FieldType::Object(vec![FieldIdx::dangling(); num_childs as usize].into_boxed_slice())
         } else {
             if data_end <= data_begin {
