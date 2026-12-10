@@ -206,10 +206,10 @@ Recommendation: rules -> Rust combat simulator -> self-play combat model -> exte
 Direct user requirement (via head, 2026-12-09): the UI works like spire-advisor's. A v0 renderer and overlay window exist (`crates/dd-ui`, design `docs/design/dd-hud.md`); recognition, calibration, companion window and hotkeys are still planned.
 
 ### 11.1 HUD elements
-1. **Ranked-action box.** An on-screen box listing the **top-N ranked legal actions**, each with a **percentage**. Default N = 8 (spire-advisor shows the top 8 [per head's description]); configurable. Each row: action (in words built from message keys and internal IDs: skill, target rank, move, room, item, town action), percentage, short reason. The percentage is the policy probability after the legal-action mask, so the rows sum to at most 100%; the box labels it as "policy %", not as a chance to win. With the rule Brain (no probabilities) the box shows rank order and "n/a" instead of a percentage, or a simulator-rollout estimate when that is available, labeled as such.
+1. **Ranked-action box.** An on-screen box listing the **top-N ranked legal actions**, each with a **percentage**. Default N = 8 (spire-advisor shows the top 8 [per head's description]); configurable. Each row: action (in words built from message keys and internal IDs: skill, target rank, move, room, item, town action), percentage, short reason. The percentage is the policy probability after the legal-action mask, so the rows sum to at most 100%; the box labels it as "policy %", not as a chance to win. With the rule Brain (no probabilities) the box shows no percentage: either rank order only, or its normalized heuristic score as a plain number labeled "rule score" (what v0 does, `docs/design/dd-hud.md` 5), or a simulator-rollout estimate when that is available, labeled as such.
 2. **Always-visible readout.** A small panel, always on screen while the HUD is on, showing:
    - **overall win probability** for the current scope (11.2),
-   - **value estimate** (the value head's expected return, shown as a number with its scope),
+   - **value estimate** (the value head's expected return, shown as a number with its scope; a hand-made heuristic, such as the rule Brain's HP balance, is labeled "heuristic", never "value"),
    - where meaningful (in combat), **predicted HP after the fight** per hero (expected HP at fight end, given a win),
    - **inference latency** of the last decision (ms),
    - a calibration badge: **"uncalibrated"** whenever the estimate has not passed the calibration check (11.2).
@@ -292,16 +292,16 @@ Manual tests on real hardware (experiments E5a-E5g in the roadmap; setups the us
 | T10 | fullscreen | any | any | 2 | companion window on the other monitor while the game is fullscreen |
 | T11 | any | change resolution / move window while running | any | any | pause, recalibration, resume |
 
-### 11.6 Hotkeys (proposed, configurable)
-spire-advisor uses F9/F10/F11 [per head's description]. We choose our own set that avoids F-keys the game might use and avoids the emergency-stop keys. All use `Ctrl+Shift` so they are unlikely to clash with DD1's own keys; E6 checks that DD1 does not use them and that they work while DD1 has focus.
+### 11.6 Hotkeys (proposed, configurable; D-039 pending user)
+spire-advisor uses F9/F10/F11 [per head's description]. We choose our own set that avoids F-keys the game might use and avoids the emergency-stop keys. Updated 2026-12-10 after the HUD QA review (M-8, `docs/reviews/2026-12-10-hud-review.md` 3); details and sources in `docs/design/dd-hud.md` 6.
 
 | Action | Proposed key |
 |---|---|
 | HUD on/off | `Ctrl+Shift+H` |
-| Single-step assist: run exactly the top suggested action once | `Ctrl+Shift+S` |
-| Auto-play on/off | `Ctrl+Shift+A` |
-| Confirm (ConfirmGate / single-step confirm) | `Ctrl+Shift+Enter` |
-| Settings menu | `Ctrl+Shift+O` (also from the tray icon) |
-| **Emergency stop** | `Pause/Break`, or `Ctrl+Shift+Backspace` (laptops) |
+| Assist mode cycle: Advice -> Single step -> Auto-play -> Advice (never skips single step; entering auto-play needs Confirm) | `Ctrl+Shift+A` |
+| Confirm (ConfirmGate / single-step confirm; the only key that ever causes input) | `Ctrl+Shift+Enter` |
+| Settings menu | `Ctrl+Shift+K` (also from the tray icon) |
+| Move overlay panel | `Ctrl+Shift+P` |
+| **Emergency stop** | `Pause/Break` with any modifiers held, `Ctrl+Break`, or `Ctrl+Shift+Backspace` (laptops) |
 
-Rules: emergency stop keys are never reassignable to another action and always work, even while the HUD is off; turning auto-play on always starts in single-step mode unless the user changed that in settings; all key labels and menu text go through the i18n catalog.
+Rules: `Ctrl+Shift+S` and `Ctrl+Shift+O` are not used (AMD Software defaults: save instant replay, performance overlay); there is no "run the top action once" key, so no single mistyped chord can act; all non-stop keys are registered only while DD1 is the foreground window, so they never swallow the chord in other apps; emergency stop keys are always registered, never reassignable to another action and always work, even while the HUD is off; if any stop or Confirm chord fails to register, single step and auto-play stay disabled and the HUD says why; turning auto-play on always starts in single-step mode unless the user changed that in settings; all key labels and menu text go through the i18n catalog. E6 checks the set against DD1 and common overlay/recorder defaults (AMD, NVIDIA, Xbox Game Bar, Steam, Discord, OBS) on the user's PC.
