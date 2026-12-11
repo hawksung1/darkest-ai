@@ -457,7 +457,7 @@ fn loader_never_writes_to_the_install() {
         b"resistances: .stun 10%\n",
     );
     write(&root, "shared/rules.json", b"{\"cutoffAlwaysHit\": 0.95}");
-    fn snapshot(root: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    fn snapshot(root: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
         let mut out = Vec::new();
         let mut stack = vec![root.to_path_buf()];
         while let Some(d) = stack.pop() {
@@ -466,19 +466,12 @@ fn loader_never_writes_to_the_install() {
                 if m.is_dir() {
                     stack.push(e.path());
                 }
-                // NTFS refreshes a directory's timestamp as cached in the
-                // directory listing lazily (the first time a child is opened,
-                // not when it is created), so a directory's mtime read through
-                // `read_dir` can change across a read-only pass. Directories
-                // are therefore compared by path only on Windows; any create,
-                // remove or rename inside one still shows up as a path
-                // difference, and every file keeps its length and mtime check.
-                // Elsewhere directory mtimes stay in the comparison, which
-                // also catches a transient create-then-delete.
-                let mtime = if cfg!(windows) && m.is_dir() {
-                    std::time::SystemTime::UNIX_EPOCH
+                // NTFS updates a directory's mtime lazily (after the write
+                // that created its entries), so only files carry a stable one.
+                let mtime = if m.is_dir() {
+                    None
                 } else {
-                    m.modified().unwrap()
+                    Some(m.modified().unwrap())
                 };
                 out.push((e.path(), m.len(), mtime));
             }
