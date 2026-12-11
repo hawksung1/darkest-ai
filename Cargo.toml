@@ -3,6 +3,8 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
+# Version policy (docs/releasing.md): stays 0.0.1 until a release PR bumps it;
+# 0.y.z until the first playable release. Feature PRs never change it.
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.97"

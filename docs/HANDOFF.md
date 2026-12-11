@@ -22,7 +22,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Do NOT run window-control/input-driving experiments now. State reading is saves-only first; input automation comes later (Phase 3).
 - The user must be able to keep using the PC: background training runs at low priority, pauses when the user is active, and writes checkpoints.
 - Always keep docs sufficient to resume (this file, roadmap, changelog).
-- Rules in `CLAUDE.md` (read-only toward game/saves, enforce_legal, no guessed state, no push without permission, test-slot rule for auto-play).
+- Rules in `CLAUDE.md` (read-only toward game/saves, enforce_legal, no guessed state, no direct push to `main`, feature branches + PR into `develop`, test-slot rule for auto-play).
 
 ## Findings so far
 - Save format is DSON in Steam userdata `remote/profile_N`; field names are plain text; all 15 town-save files parse [confirmed, `docs/research/save-inspection.md`]. Orak reads `persist.raid.json`/`persist.map.json` only in a dungeon (`docs/research/orak-dd1-state.md`).
@@ -35,7 +35,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Desktop Commander is installed on the user's PC. `device_bash` is a Linux VM, not the PC. computer-use cannot see Steam apps.
 - Recorder output lives in `C:\Users\<user>\dd-watch` on the PC.
 - Slot `profile_1` was created by the user for experiments and is theirs to delete. `profile_0` is the user's real campaign and must never be touched.
-- Repo `/home/claude/dd-advisor`, remote `publish` = `hawksung1/darkest-ai`; pushed to `main` with `git -c push.negotiate=true push publish HEAD:refs/heads/main` when the head asks (worked 2026-12-10).
+- Repo `/home/claude/dd-advisor`, remote `publish` = `hawksung1/darkest-ai`. Git flow (since 2026-12-11, `docs/git-workflow.md`): `main` = releases only (head, via PR + tag), `develop` = integration, `feature/<name>` PRs into `develop`; agents may push feature branches, never `main`. Pushing worked with `git -c push.negotiate=true push publish <branch>` (2026-12-10). GitHub CLI auth (`GH_TOKEN`) was invalid on 2026-12-11, so PRs may need to be opened by the user or after the token is fixed.
 
 ## State of the code
 - Rust cargo workspace (`crates/`: dd-core, dd-data, dd-save, ddsavelib (vendored), dd-sim, dd-brain, dd-train, dd-app); Python skeleton removed; `dd-core` holds the ported schema + `enforce_legal` with tests. Checks `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass locally (Linux). CI (`.github/workflows/ci.yml`, also `workflow_dispatch`) runs them on ubuntu + windows and uploads release tools as artifact `windows-tools` (14 days).
@@ -50,7 +50,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Training-speedup research agent: `docs/research/training-speedup.md` (file exists, uncommitted at last check).
 - Prior-art/data-sources agent: `docs/research/prior-art-and-data-sources.md` (not present yet).
 - Uncommitted edit to `docs/roadmap.md` by another agent at last check.
-- `publish/main` is at the latest pushed commit (`git log publish/main -1`); 5bcbdc1 (HUD QA review) was the head before the HUD review fixes.
+- Integration state lives on `publish/develop` (`git log publish/develop -1`); `publish/main` only moves at releases.
 
 ## Pending user decisions (`docs/adr/0001...` section 6, `docs/design.md` section 8)
 0. **Rule 1 and live save reads (review M-9)**: rule 1 says "open saves only as copies", but `SaveFolder::load` / `Document::read` open the live `persist.*.json` read-only. On Windows Rust opens with share read/write/delete, so our handle does not block the game's replace-by-rename; if the game held its save with an exclusive share mode, its write could fail for the few milliseconds our handle is open [guess]. Question for the head/user: (a) keep rule 1 and copy first (still a brief read of the live file, into the tool's own folder), or (b) amend rule 1 to "read-only handles, held briefly" and add a sharing-violation check to experiments E3/E4. Live reads stay as they are and no copy feature is implemented until decided (a copy feature would also belong in a separate component, not the read-only crate).

@@ -52,3 +52,4 @@ One row per decision, newest last within each group. Details stay in the source 
 | D-042 | 2026-12-09 | team-lead hires only researcher, implementer, qa-reviewer, harness-manager; criteria table kept only in CLAUDE.md; run-checks pip command fixed | accepted | head | harness-changelog.md |
 | D-043 | 2026-12-09 | Documentation team (docs-lead, scribe, docs-upkeep skill) added | accepted | user (via head request) | harness-changelog.md |
 | D-044 | 2026-12-09 | Harness switched to cargo (fmt/clippy/test, Windows CI, rule 5 crates.io exception); Python skeleton removed | accepted | user (via head) | harness-changelog.md |
+| D-045 | 2026-12-11 | Git flow: `main` releases only, `develop` integration, `feature/<name>` PRs into `develop`; head-only releases tagged `vX.Y.Z` (0.y.z until first playable); squash messy branches, merge-commit clean ones | accepted | user (via head) | harness-changelog.md; git-workflow.md |

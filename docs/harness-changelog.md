@@ -2,6 +2,11 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-11 Git flow: develop/feature branches, PR template, release workflow
+- [meaning][user-approved] The user decided: `main` = versioned/latest release only, `develop` = integration, `feature/<name>` per feature merged into `develop` by pull request; pushing completed features is allowed. Approving party: user (via head). Needs the usual opus/high review at the next harness review.
+- CLAUDE.md: rule 7 ("No push/accounts") replaced by the git-flow rule; new "Git workflow" section (branches, PR template, merge policy, releases, worktrees). New: `docs/git-workflow.md`, `docs/releasing.md`, `CHANGELOG.md`, `.github/pull_request_template.md`, `.github/workflows/release.yml`. `ci.yml` triggers narrowed to push on main/develop/feature/** and PRs to develop/main, with per-ref concurrency cancellation. `harness-maintenance` skill: inspection step for the git-flow docs. HANDOFF updated.
+- Unconfirmed: branch protection and default branch (needs repo admin; see `docs/git-workflow.md` "Repository settings"). The release workflow has not run yet (first tag will test it).
+
 ## 2026-12-10 Codex plugin routing policy (optional)
 - [meaning] Added a "Codex routing" section and a table note to CLAUDE.md (hiring criteria): when the OpenAI Codex plugin is installed and ready, eligible work goes to Codex first to save Claude tokens; safety-critical, PC-tool, cited-web-research and secret/PII work stays on Claude. Approving party: pending head/user approval (requested by the head; needs the usual opus/high review).
 - Added `docs/codex-integration.md` (setup, verify, privacy, limits, review gate OFF, fallback); added `codex-dispatcher` guidance to team-lead and docs-lead (instructions only, tools unchanged); added a Codex section to the harness-maintenance skill.
