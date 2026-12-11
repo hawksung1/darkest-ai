@@ -1,0 +1,20 @@
+action_utc,action,target_write_utc,delay_s,raid_state_after_write,note
+08:11:17.589,hero1 skill1 on enemy (battle1 r1),08:11:21.523,3.9,"inbattle=1 round=1 currentturn=0 before_turn_save=0",first action write; enemy hp 14.4->10.4
+08:12:18.280,hero2 skill1 on enemy (battle1 r1),08:12:20.660,2.4,"round=1 currentturn=1 bts=0",enemy hp 1.4
+,monster turn + round end,08:12:25.814,5.5,"round=2 currentturn=0 bts=1",round-start write (before_turn_save=true)
+08:13:59.967,hero pass (battle1 r2),08:14:02.133,2.2,"round=2 currentturn=0 bts=0",pass also saved
+08:14:29.899,kill enemy (battle1 r2),08:14:51.437,,"inbattle=0",write delayed until tutorial popup closed (close click 08:14:50.644)
+08:18:55.144,hero skill1 (battle2 r1),08:18:59.059,3.9,"round=1 currentturn=0 bts=0",
+08:19:24.239,hero skill1 (battle2 r1),08:19:26.623,2.4,"round=1 currentturn=1 bts=0",
+,monster turn,08:19:31.608,5.0,"round=1 currentturn=2 bts=0",performing_turn counter of that monster 0->1
+,last monster turn + round end,08:19:38.289,6.7,"round=2 currentturn=0 bts=1",round-start write
+08:20:10.199,hero skill1 (battle2 r2),08:20:14.104,3.9,"round=2 currentturn=0 bts=0",
+,monster turn,08:20:18.306,4.2,"round=2 currentturn=1 bts=0",
+08:22:07.536,hero skill1 (battle2 r2),08:22:09.917,2.4,"round=2 currentturn=2 bts=0",
+,last actor + round end,08:22:18.400,8.9,"round=3 currentturn=0 bts=1",
+08:22:42.935,kill enemy (battle2 r3),08:23:05.020,,"round=3 enemy becomes corpse object",write delayed until tutorial popup closed (close click 08:23:04.421)
+08:25:20.729,hero skill1 on corpse (battle2 r3),08:25:23.090,2.4,"round=3 currentturn=1 bts=0",
+,round end,08:25:24.787,4.1,"round=4 currentturn=0 bts=1",
+08:26:58.505,hero skill1 on corpse (battle2 r4),08:27:01.831,3.3,"round=4 currentturn=0 bts=0",
+,monster turn,08:27:06.028,7.5,"round=4 currentturn=1 bts=0",
+08:28:45.920,hero skill1 after resume (battle2 r4),08:28:48.496,2.6,"round=5 currentturn=0 bts=1",single write: last actor of round
