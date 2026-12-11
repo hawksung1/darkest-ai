@@ -15,6 +15,18 @@ pub fn setup() -> (Content, Vec<CompiledScenario>) {
     (c, sc)
 }
 
+/// The mechanics fixture (torch, horror, diseases, life links, weighted
+/// summons, extra targets, conditional bonuses), retreat disabled.
+pub fn setup_mechanics() -> (Content, Vec<CompiledScenario>) {
+    let mut c = synthetic::mechanics_content();
+    c.rules.allow_retreat = false;
+    let sc = synthetic::mechanics_scenarios()
+        .iter()
+        .map(|s| compile(&c, s, true).expect("mechanics scenario compiles"))
+        .collect();
+    (c, sc)
+}
+
 /// Same as [`setup`] with the retreat action disabled (deeper fights).
 pub fn setup_no_retreat() -> (Content, Vec<CompiledScenario>) {
     let (mut c, sc) = setup();

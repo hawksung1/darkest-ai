@@ -128,6 +128,24 @@ pub struct SimRules {
     pub allow_retreat: bool,
     /// When durations count down [unverified switch].
     pub duration_tick: DurationTick,
+    /// Rounds a stat buff/debuff effect lasts when its `.duration` is absent
+    /// [wiki S13: buffs and debuffs default to three rounds when no other
+    /// duration is given]; `None` makes such effects unsupported (v0
+    /// behaviour).
+    pub default_buff_duration: Option<u8>,
+    /// `.duration -1` on a buff lasts the whole battle [wiki S16: the
+    /// Madman's stress debuff, written with `-1`, stays until the party next
+    /// camps]; `false` makes it unsupported.
+    pub negative_duration_is_battle: bool,
+    /// Removal of life-linked units when the last unit of their base family
+    /// dies [community S17 for the Necromancer; other bosses unverified];
+    /// `false` makes fights where a link can trigger unsupported.
+    pub life_link: bool,
+    /// Chance of an effect without `.chance` [data convention: the 12 such
+    /// effects of the base game are guards, curio buffs and a curio heal,
+    /// which always apply; wiki S13 lists hero guards with a duration and
+    /// no chance]; `None` makes them unsupported (v0 behaviour).
+    pub absent_effect_chance: Option<f32>,
     /// Truncation after this many rounds [design].
     pub max_rounds: u16,
 }
@@ -166,6 +184,10 @@ impl SimRules {
             retreat_chance: 0.75,
             allow_retreat: true,
             duration_tick: DurationTick::TurnStart,
+            default_buff_duration: Some(3),
+            negative_duration_is_battle: true,
+            life_link: true,
+            absent_effect_chance: Some(1.0),
             max_rounds: 50,
         }
     }

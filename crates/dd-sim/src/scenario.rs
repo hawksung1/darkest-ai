@@ -5,7 +5,7 @@ use crate::rng::{Seed, Streams};
 use crate::sim;
 use crate::state::{
     BattleState, BuffInst, Dot, MAX_BUFFS, MAX_DOTS, MAX_QUEUE, NO_SLOT, Outcome, SIDE, SLOTS,
-    Stats, flag,
+    Stats, TORCH_MAX, TORCH_UNKNOWN, flag,
 };
 
 /// One hero of a scenario.
@@ -51,6 +51,9 @@ pub struct Scenario {
     /// The party may retreat from this fight (some fights forbid it
     /// [unverified which]); the action also needs `SimRules::allow_retreat`.
     pub allow_retreat: bool,
+    /// Torch level at the start of the fight (0-100), `None` if unknown.
+    /// Torch skills change it; with `None` it stays unknown.
+    pub torch: Option<u8>,
 }
 
 /// What a compiled scenario does not model exactly.
@@ -112,6 +115,7 @@ fn empty_state() -> BattleState {
         miss_streak: [0; SLOTS],
         bleed: [[Dot::default(); MAX_DOTS]; SLOTS],
         blight: [[Dot::default(); MAX_DOTS]; SLOTS],
+        horror: [[Dot::default(); MAX_DOTS]; SLOTS],
         buffs: [[None::<BuffInst>; MAX_BUFFS]; SLOTS],
         skills: [[NONE16; 8]; SLOTS],
         uses: [[0; 8]; SLOTS],
@@ -127,6 +131,7 @@ fn empty_state() -> BattleState {
         retreat_attempts: 0,
         retreat_allowed: true,
         max_rounds: 0,
+        torch: TORCH_UNKNOWN,
         rng: Streams::from_seed(Seed::default()),
     }
 }
@@ -349,6 +354,28 @@ pub fn compile(
             ));
         }
     }
+    // Life links: a link triggers only if a unit of the base family can be
+    // in the fight (listed or summoned); otherwise it never matters.
+    let fams: Vec<u16> = seen
+        .iter()
+        .map(|&m| c.monsters[m as usize].family)
+        .collect();
+    for &m in &seen {
+        let def = &c.monsters[m as usize];
+        if def.life_link == NONE16 || !fams.contains(&def.life_link) {
+            continue;
+        }
+        let base = &c.families[def.life_link as usize];
+        if c.rules.life_link {
+            rep.approximated.push(format!(
+                "{}: life link, removed when the last {base} dies [unverified]",
+                def.id
+            ));
+        } else {
+            rep.unsupported
+                .push(format!("{}: life link to {base} (switch off)", def.id));
+        }
+    }
     // Initiative queue capacity: overflow would drop turns.
     let turns: usize = sc.heroes.len()
         + listed_turns(c, sc)
@@ -380,6 +407,14 @@ pub fn compile(
     }
     s.max_rounds = max_rounds;
     s.retreat_allowed = sc.allow_retreat;
+    s.torch = match sc.torch {
+        None => TORCH_UNKNOWN,
+        Some(t) if t <= TORCH_MAX => t,
+        Some(t) => return Err(ScenarioError::BadShape(format!("torch {t} > {TORCH_MAX}"))),
+    };
+    rep.approximated.push(
+        "torchlight band modifiers not modelled (engine numbers, not in the data files)".into(),
+    );
     rep.unsupported.sort();
     rep.unsupported.dedup();
     rep.approximated.sort();

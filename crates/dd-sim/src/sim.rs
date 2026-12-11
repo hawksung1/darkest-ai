@@ -3,11 +3,11 @@
 //! Everything here works on `&Content` and `&mut BattleState` with fixed-size
 //! locals only: no heap allocation.
 
-use crate::content::{Content, MAX_MONSTER_SKILLS, NONE16, Op, ResistKind, Side, StatKind};
+use crate::content::{Cond, Content, MAX_MONSTER_SKILLS, NONE16, Op, ResistKind, Side, StatKind};
 use crate::rules::{DamageRounding, DurationTick, SimRules};
 use crate::state::{
     BattleState, BuffInst, Dot, MAX_BUFFS, MAX_DOTS, MAX_QUEUE, NO_SLOT, Outcome, PERMANENT, SIDE,
-    SLOTS, flag,
+    SLOTS, TORCH_MAX, TORCH_UNKNOWN, flag,
 };
 
 // ---------------------------------------------------------------- stats ----
@@ -21,7 +21,7 @@ fn status_delta(c: &Content, s: &BattleState, slot: usize, stat: StatKind) -> f3
     let mut sum = 0.0;
     let add = |list: &[crate::content::BuffDelta], sum: &mut f32| {
         for d in list {
-            if d.stat == stat {
+            if d.stat == stat && d.stress_above.is_none_or(|x| s.stress[slot] > x) {
                 *sum += d.amount;
             }
         }
@@ -61,6 +61,54 @@ pub fn speed(c: &Content, s: &BattleState, slot: usize) -> i32 {
     i32::from(s.stats[slot].spd) + stat_mod(c, s, slot, StatKind::Spd).round() as i32
 }
 
+/// True if `target` meets a conditional-bonus condition.
+pub fn cond_met(c: &Content, s: &BattleState, cond: Cond, target: usize) -> bool {
+    if !s.occupied(target) {
+        return false;
+    }
+    let dot = |d: &[Dot; MAX_DOTS]| d.iter().any(|x| x.rounds > 0 && x.amount > 0);
+    match cond {
+        Cond::Marked => s.mark[target] > 0,
+        Cond::Blighted => dot(&s.blight[target]),
+        Cond::Bleeding => dot(&s.bleed[target]),
+        Cond::Stunned => s.has(target, flag::STUNNED),
+        // Heroes have no enemy type [unverified].
+        Cond::MonsterType(i) => {
+            !s.has(target, flag::HERO)
+                && c.monsters[s.class[target] as usize].types & (1u32 << i) != 0
+        }
+    }
+}
+
+/// Sum of the conditional attack bonuses (`EffectDef::bonus`) of `skill`
+/// for a stat when it attacks `target` (design 5): they change only this
+/// attack and draw no random numbers.
+pub fn attack_bonus(
+    c: &Content,
+    s: &BattleState,
+    skill: u16,
+    target: usize,
+    stat: StatKind,
+) -> f32 {
+    let sk = &c.skills[skill as usize];
+    let mut sum = 0.0;
+    for &e in &sk.effects[..sk.n_effects as usize] {
+        let ed = &c.effects[e as usize];
+        let Some(cond) = ed.bonus else { continue };
+        if !cond_met(c, s, cond, target) {
+            continue;
+        }
+        for op in &ed.ops[..ed.n_ops as usize] {
+            if let Op::Buff { delta, .. } = *op
+                && delta.stat == stat
+            {
+                sum += delta.amount;
+            }
+        }
+    }
+    sum
+}
+
 /// Hit chance of `skill` from `perf` against `target` (design 5).
 pub fn hit_chance(c: &Content, s: &BattleState, perf: usize, skill: u16, target: usize) -> f32 {
     let sk = &c.skills[skill as usize];
@@ -68,30 +116,55 @@ pub fn hit_chance(c: &Content, s: &BattleState, perf: usize, skill: u16, target:
         return 1.0;
     }
     let r = &c.rules;
-    let acc = sk.atk + s.stats[perf].acc + stat_mod(c, s, perf, StatKind::Acc);
+    let acc = sk.atk
+        + s.stats[perf].acc
+        + stat_mod(c, s, perf, StatKind::Acc)
+        + attack_bonus(c, s, skill, target, StatKind::Acc);
     let dodge = s.stats[target].dodge + stat_mod(c, s, target, StatKind::Dodge);
     let streak = f32::from(s.miss_streak[perf].saturating_sub(1)) * r.miss_streak_bonus;
     (acc - dodge + r.hidden_acc_bonus + streak).clamp(r.hit_floor, r.hit_ceiling)
 }
 
-/// Crit chance of `skill` from `perf`.
-pub fn crit_chance(c: &Content, s: &BattleState, perf: usize, skill: u16) -> f32 {
+/// Crit chance of `skill` from `perf` against `target` (conditional bonuses
+/// and the target's crit-received modifier included).
+pub fn crit_chance(c: &Content, s: &BattleState, perf: usize, skill: u16, target: usize) -> f32 {
     let sk = &c.skills[skill as usize];
     if !sk.crit_valid {
         return 0.0;
     }
-    (sk.crit + s.stats[perf].crit + stat_mod(c, s, perf, StatKind::Crit)).clamp(0.0, 1.0)
+    let recv = if target < SLOTS {
+        stat_mod(c, s, target, StatKind::CritReceived)
+            + attack_bonus(c, s, skill, target, StatKind::Crit)
+    } else {
+        0.0
+    };
+    (sk.crit + s.stats[perf].crit + stat_mod(c, s, perf, StatKind::Crit) + recv).clamp(0.0, 1.0)
 }
 
-/// Pre-protection damage range of `skill` from `perf`, or `None` if it deals
-/// no damage.
-pub fn damage_range(c: &Content, s: &BattleState, perf: usize, skill: u16) -> Option<(f32, f32)> {
+/// Pre-protection damage range of `skill` from `perf` against `target`
+/// (`NO_SLOT` as usize: no conditional bonus), or `None` if it deals no
+/// damage. Conditional bonuses add to the buff multipliers.
+pub fn damage_range(
+    c: &Content,
+    s: &BattleState,
+    perf: usize,
+    skill: u16,
+    target: usize,
+) -> Option<(f32, f32)> {
     let sk = &c.skills[skill as usize];
     if !sk.attack {
         return None;
     }
-    let lo_m = 1.0 + stat_mod(c, s, perf, StatKind::DmgLow);
-    let hi_m = 1.0 + stat_mod(c, s, perf, StatKind::DmgHigh);
+    let (b_lo, b_hi) = if target < SLOTS {
+        (
+            attack_bonus(c, s, skill, target, StatKind::DmgLow),
+            attack_bonus(c, s, skill, target, StatKind::DmgHigh),
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    let lo_m = 1.0 + stat_mod(c, s, perf, StatKind::DmgLow) + b_lo;
+    let hi_m = 1.0 + stat_mod(c, s, perf, StatKind::DmgHigh) + b_hi;
     let (lo, hi, m) = if s.has(perf, flag::HERO) {
         let (lo, hi) = s.stats[perf].dmg;
         (f32::from(lo), f32::from(hi), 1.0 + sk.dmg_mod)
@@ -232,6 +305,7 @@ fn clear_status(s: &mut BattleState, slot: usize) {
     s.miss_streak[slot] = 0;
     s.bleed[slot] = [Dot::default(); MAX_DOTS];
     s.blight[slot] = [Dot::default(); MAX_DOTS];
+    s.horror[slot] = [Dot::default(); MAX_DOTS];
     s.buffs[slot] = [None; MAX_BUFFS];
     for g in 0..SLOTS {
         if s.guard_by[g] as usize == slot {
@@ -306,7 +380,9 @@ pub fn add_stress(c: &Content, s: &mut BattleState, slot: usize, amount: i16) {
         && after >= r.resolve_threshold
         && !s.has(slot, flag::AFFLICTED | flag::VIRTUOUS)
     {
-        if s.rng.combat.chance(r.virtue_chance) {
+        let virtue =
+            (r.virtue_chance + stat_mod(c, s, slot, StatKind::VirtueChance)).clamp(0.0, 1.0);
+        if s.rng.combat.chance(virtue) {
             s.flags[slot] |= flag::VIRTUOUS;
             s.stress[slot] = r.virtue_stress.min(after);
             // The rest of the party gets a small stress heal [wiki].
@@ -373,8 +449,38 @@ fn kill_hero(c: &Content, s: &mut BattleState, slot: usize) {
     stress_others(c, s, slot, c.rules.death_party_stress);
 }
 
+/// Removes a monster slot outright (no corpse, no stress).
+fn remove_monster(s: &mut BattleState, slot: usize) {
+    remove_from_line(s, slot);
+    clear_status(s, slot);
+    s.flags[slot] = 0;
+    s.hp[slot] = 0;
+}
+
+/// Life link (design 5): after a unit of `family` died, if no active unit
+/// of that family is left, every active monster linked to it is removed
+/// (no corpse, no killing-blow relief [unverified]). Chains are followed.
+fn life_link_check(c: &Content, s: &mut BattleState, family: u16) {
+    if family == NONE16 || !c.rules.life_link {
+        return;
+    }
+    let alive =
+        (SIDE..SLOTS).any(|x| s.active(x) && c.monsters[s.class[x] as usize].family == family);
+    if alive {
+        return;
+    }
+    for x in SIDE..SLOTS {
+        if s.active(x) && c.monsters[s.class[x] as usize].life_link == family {
+            let f = c.monsters[s.class[x] as usize].family;
+            remove_monster(s, x);
+            life_link_check(c, s, f);
+        }
+    }
+}
+
 fn kill_monster(c: &Content, s: &mut BattleState, slot: usize, killer: usize) {
     let was_corpse = s.has(slot, flag::CORPSE);
+    let family = c.monsters[s.class[slot] as usize].family;
     let corpse = c.monsters[s.class[slot] as usize].corpse;
     if !was_corpse
         && corpse != NONE16
@@ -385,16 +491,16 @@ fn kill_monster(c: &Content, s: &mut BattleState, slot: usize, killer: usize) {
         s.size[slot] = size;
         s.flags[slot] |= flag::CORPSE;
     } else {
-        remove_from_line(s, slot);
-        clear_status(s, slot);
-        s.flags[slot] = 0;
-        s.hp[slot] = 0;
+        remove_monster(s, slot);
     }
     if !was_corpse && killer < SIDE && s.occupied(killer) {
         let kr = c.rules.kill_relief;
         if kr.amount != 0 && s.rng.combat.chance(kr.chance) {
             add_stress(c, s, killer, -kr.amount);
         }
+    }
+    if !was_corpse {
+        life_link_check(c, s, family);
     }
 }
 
@@ -405,7 +511,9 @@ pub fn apply_damage(c: &Content, s: &mut BattleState, target: usize, dmg: i16, k
     }
     if s.has(target, flag::HERO) {
         if s.has(target, flag::DEATHS_DOOR) {
-            let resist = (s.stats[target].deathblow).clamp(0.0, c.rules.deathblow_cap);
+            let resist = (s.stats[target].deathblow
+                + stat_mod(c, s, target, StatKind::ResDeathblow))
+            .clamp(0.0, c.rules.deathblow_cap);
             if !s.rng.combat.chance(resist) {
                 kill_hero(c, s, target);
             }
@@ -422,6 +530,13 @@ pub fn apply_damage(c: &Content, s: &mut BattleState, target: usize, dmg: i16, k
             kill_monster(c, s, target, killer);
         }
     }
+}
+
+/// Heal amount after the target's heal-received modifier
+/// (`hp_heal_received_percent`; rounding [unverified]).
+pub fn heal_received(c: &Content, s: &BattleState, target: usize, amount: i16) -> i16 {
+    let m = 1.0 + stat_mod(c, s, target, StatKind::HealReceived);
+    (f32::from(amount) * m.max(0.0)).round() as i16
 }
 
 /// Heals a unit; healing a hero at Death's Door ends it.
@@ -459,28 +574,50 @@ fn push_dot(stacks: &mut [Dot; MAX_DOTS], amount: i16, rounds: u8) {
 
 fn push_buff(s: &mut BattleState, slot: usize, b: BuffInst) {
     let buffs = &mut s.buffs[slot];
-    let i = buffs.iter().position(Option::is_none).unwrap_or(0);
+    // Full: replace the timed buff closest to expiry (permanent ones stay).
+    let i = buffs.iter().position(Option::is_none).unwrap_or_else(|| {
+        let mut best = 0;
+        let mut left = u8::MAX;
+        for (j, x) in buffs.iter().enumerate() {
+            if let Some(x) = x
+                && x.rounds != PERMANENT
+                && x.rounds < left
+            {
+                left = x.rounds;
+                best = j;
+            }
+        }
+        best
+    });
     buffs[i] = Some(b);
 }
 
-fn resist_of(s: &BattleState, slot: usize, k: ResistKind) -> f32 {
+/// Resistance of a unit, buffs included.
+pub fn resist_of(c: &Content, s: &BattleState, slot: usize, k: ResistKind) -> f32 {
     let r = s.stats[slot].resist;
-    match k {
-        ResistKind::None => 0.0,
-        ResistKind::Stun => r.stun,
-        ResistKind::Bleed => r.bleed,
-        ResistKind::Blight => r.blight,
-        ResistKind::Move => r.mov,
-        ResistKind::Debuff => r.debuff,
-    }
+    let (base, stat) = match k {
+        ResistKind::None => return 0.0,
+        ResistKind::Stun => (r.stun, StatKind::ResStun),
+        ResistKind::Bleed => (r.bleed, StatKind::ResBleed),
+        ResistKind::Blight => (r.blight, StatKind::ResBlight),
+        ResistKind::Move => (r.mov, StatKind::ResMove),
+        ResistKind::Debuff => (r.debuff, StatKind::ResDebuff),
+    };
+    base + stat_mod(c, s, slot, stat)
 }
 
 /// Rolls and applies one effect from `perf` to `target`.
 pub fn apply_effect(c: &Content, s: &mut BattleState, perf: usize, target: usize, effect: u16) {
     let e = &c.effects[effect as usize];
     let opponent = BattleState::side_of(perf) != BattleState::side_of(target);
-    let resist = if opponent {
-        resist_of(s, target, e.resist)
+    let disease = e.ops[..e.n_ops as usize]
+        .iter()
+        .any(|o| matches!(o, Op::Disease(_)));
+    let resist = if disease && e.resist == ResistKind::None {
+        // Disease resistance (heroes), also against an ally's effect.
+        s.stats[target].resist.disease + stat_mod(c, s, target, StatKind::ResDisease)
+    } else if opponent {
+        resist_of(c, s, target, e.resist)
     } else {
         0.0
     };
@@ -506,7 +643,10 @@ pub fn apply_effect(c: &Content, s: &mut BattleState, perf: usize, target: usize
                 }
             }
             Op::Riposte { rounds } => s.riposte[target] = s.riposte[target].max(rounds),
-            Op::Heal(n) => heal(s, target, n),
+            Op::Heal(n) => {
+                let n = heal_received(c, s, target, n);
+                heal(s, target, n);
+            }
             Op::Stress(n) => add_stress(c, s, target, n),
             Op::StressHeal(n) => add_stress(c, s, target, -n),
             Op::Buff { delta, rounds } => push_buff(
@@ -516,6 +656,7 @@ pub fn apply_effect(c: &Content, s: &mut BattleState, perf: usize, target: usize
                     stat: delta.stat,
                     amount: delta.amount,
                     rounds,
+                    stress_above: delta.stress_above.unwrap_or(i16::MIN),
                 },
             ),
             Op::Summon(m) => {
@@ -525,7 +666,97 @@ pub fn apply_effect(c: &Content, s: &mut BattleState, perf: usize, target: usize
                 s.bleed[target] = [Dot::default(); MAX_DOTS];
                 s.blight[target] = [Dot::default(); MAX_DOTS];
             }
+            Op::Horror { amount, rounds } => push_dot(&mut s.horror[target], amount, rounds),
+            Op::Torch(d) => {
+                if s.torch != TORCH_UNKNOWN {
+                    s.torch = (i16::from(s.torch) + d).clamp(0, i16::from(TORCH_MAX)) as u8;
+                }
+            }
+            Op::Kill => {
+                if s.has(target, flag::HERO) {
+                    kill_hero(c, s, target);
+                } else {
+                    kill_monster(c, s, target, NO_SLOT as usize);
+                }
+            }
+            Op::Untag => s.mark[target] = 0,
+            Op::ClearGuard => {
+                s.guard_by[target] = NO_SLOT;
+                s.guard_rounds[target] = 0;
+                for g in 0..SLOTS {
+                    if s.guard_by[g] as usize == target {
+                        s.guard_by[g] = NO_SLOT;
+                        s.guard_rounds[g] = 0;
+                    }
+                }
+            }
+            Op::SummonTable(t) => {
+                // One extra combat draw picks the monster (design 3).
+                let table = &c.summon_tables[t as usize];
+                let mut w = [0f32; 8];
+                let mut total = 0.0;
+                for (i, x) in table.iter().take(8).enumerate() {
+                    w[i] = x.1;
+                    total += x.1;
+                }
+                let n = table.len().min(8);
+                let i = pick(&w[..n], total, s.rng.combat.next_u32());
+                spawn_monster(c, s, table[i].0);
+            }
+            Op::Disease(d) => {
+                if s.has(target, flag::HERO) {
+                    give_disease(c, s, target, d);
+                }
+            }
         }
+    }
+}
+
+/// Gives hero `slot` disease `d` (or a random one for `NONE16`: one extra
+/// combat draw, weighted by `random_chance` [unverified]). Its stat changes
+/// last the whole battle; a max-HP change scales max HP at once and caps
+/// current HP [unverified].
+fn give_disease(c: &Content, s: &mut BattleState, slot: usize, d: u16) {
+    let idx = if d == NONE16 {
+        let n = c.diseases.len();
+        if n == 0 {
+            return;
+        }
+        let total: f32 = c.diseases.iter().map(|x| x.weight).sum();
+        let x = (f64::from(s.rng.combat.next_u32()) / 4_294_967_296.0) as f32 * total;
+        let mut acc = 0.0;
+        let mut pickd = n - 1;
+        for (i, dd) in c.diseases.iter().enumerate() {
+            if dd.weight <= 0.0 {
+                continue;
+            }
+            acc += dd.weight;
+            pickd = i;
+            if x < acc {
+                break;
+            }
+        }
+        pickd
+    } else {
+        d as usize
+    };
+    for delta in &c.diseases[idx].deltas {
+        if delta.stat == StatKind::MaxHp {
+            let m = (f32::from(s.max_hp[slot]) * (1.0 + delta.amount)).round() as i16;
+            s.max_hp[slot] = m.max(1);
+            s.hp[slot] = s.hp[slot].min(s.max_hp[slot]);
+            continue;
+        }
+        push_buff(
+            s,
+            slot,
+            BuffInst {
+                stat: delta.stat,
+                amount: delta.amount,
+                rounds: PERMANENT,
+                stress_above: delta.stress_above.unwrap_or(i16::MIN),
+            },
+        );
     }
 }
 
@@ -619,7 +850,7 @@ fn riposte(
 
 fn attack_one(c: &Content, s: &mut BattleState, perf: usize, skill: u16, t: usize) {
     let sk = &c.skills[skill as usize];
-    let damaging = damage_range(c, s, perf, skill).is_some();
+    let damaging = damage_range(c, s, perf, skill, t).is_some();
     let p_hit = hit_chance(c, s, perf, skill, t);
     let hit = s.rng.combat.chance(p_hit);
     if !hit {
@@ -627,7 +858,7 @@ fn attack_one(c: &Content, s: &mut BattleState, perf: usize, skill: u16, t: usiz
         riposte(c, s, perf, skill, t, damaging);
         for &e in &sk.effects[..sk.n_effects as usize] {
             let ed = &c.effects[e as usize];
-            if !ed.on_performer && ed.on_miss && s.active(perf) && s.occupied(t) {
+            if !ed.on_performer && !ed.global && ed.on_miss && s.active(perf) && s.occupied(t) {
                 apply_effect(c, s, perf, t, e);
             }
         }
@@ -635,8 +866,8 @@ fn attack_one(c: &Content, s: &mut BattleState, perf: usize, skill: u16, t: usiz
     }
     s.miss_streak[perf] = 0;
     let corpse_before = s.has(t, flag::CORPSE);
-    let crit = sk.crit_valid && s.rng.combat.chance(crit_chance(c, s, perf, skill));
-    if let Some((lo, hi)) = damage_range(c, s, perf, skill) {
+    let crit = sk.crit_valid && s.rng.combat.chance(crit_chance(c, s, perf, skill, t));
+    if let Some((lo, hi)) = damage_range(c, s, perf, skill, t) {
         let rolled = s.rng.combat.range_i32(lo.round() as i32, hi.round() as i32) as f32;
         let raw = if crit {
             hi * crit_mult(c, s, perf)
@@ -677,7 +908,8 @@ fn attack_one(c: &Content, s: &mut BattleState, perf: usize, skill: u16, t: usiz
     let killed = !s.occupied(t) || (!corpse_before && s.has(t, flag::CORPSE));
     for &e in &sk.effects[..sk.n_effects as usize] {
         let ed = &c.effects[e as usize];
-        if !ed.on_performer && ed.on_hit && !killed && s.occupied(t) && s.active(perf) {
+        if !ed.on_performer && !ed.global && ed.on_hit && !killed && s.occupied(t) && s.active(perf)
+        {
             apply_effect(c, s, perf, t, e);
         }
     }
@@ -687,7 +919,37 @@ fn attack_one(c: &Content, s: &mut BattleState, perf: usize, skill: u16, t: usiz
 pub fn use_skill(c: &Content, s: &mut BattleState, perf: usize, entry: usize, aim: usize) {
     let skill = s.skills[perf][entry];
     let sk = &c.skills[skill as usize];
-    let (tgts, n) = targets(c, s, perf, skill, aim);
+    let (mut tgts, mut n) = targets(c, s, perf, skill, aim);
+    // Extra random targets (monster skills): one combat draw for the
+    // chance, then one draw per extra target among the other units on the
+    // skill's target ranks [unverified reading of the two fields].
+    if sk.extra_targets > 0 && n == 1 && s.rng.combat.chance(sk.extra_targets_chance) {
+        let side = if sk.side == Side::Enemy {
+            1 - BattleState::side_of(perf)
+        } else {
+            BattleState::side_of(perf)
+        };
+        for _ in 0..sk.extra_targets {
+            let mut cand = [NO_SLOT; 4];
+            let mut m = 0;
+            for rank in 1..=4u8 {
+                if sk.target & (1 << (rank - 1)) == 0 {
+                    continue;
+                }
+                let t = s.at_rank(side, rank);
+                if t != NO_SLOT && !tgts[..n].contains(&t) && !cand[..m].contains(&t) {
+                    cand[m] = t;
+                    m += 1;
+                }
+            }
+            if m == 0 || n == 4 {
+                break;
+            }
+            let i = s.rng.combat.range_i32(0, m as i32 - 1) as usize;
+            tgts[n] = cand[i];
+            n += 1;
+        }
+    }
     s.uses[perf][entry] = s.uses[perf][entry].saturating_add(1);
     if !s.has(perf, flag::HERO) {
         let def = &c.monsters[s.class[perf] as usize];
@@ -708,17 +970,27 @@ pub fn use_skill(c: &Content, s: &mut BattleState, perf: usize, entry: usize, ai
         } else {
             if let Some((lo, hi)) = sk.heal {
                 let amt = s.rng.combat.range_i32(i32::from(lo), i32::from(hi)) as i16;
+                let amt = heal_received(c, s, t, amt);
                 heal(s, t, amt);
             }
             for &e in &sk.effects[..sk.n_effects as usize] {
-                if !c.effects[e as usize].on_performer && s.occupied(t) {
+                let ed = &c.effects[e as usize];
+                if !ed.on_performer && !ed.global && s.occupied(t) {
                     apply_effect(c, s, perf, t, e);
                 }
             }
         }
     }
+    // Performer effects, then global effects (torch), once per use; the
+    // conditional attack bonuses were applied inside the attack rolls.
     for &e in &sk.effects[..sk.n_effects as usize] {
-        if c.effects[e as usize].on_performer && s.active(perf) {
+        let ed = &c.effects[e as usize];
+        if ed.on_performer && ed.bonus.is_none() && s.active(perf) {
+            apply_effect(c, s, perf, perf, e);
+        }
+    }
+    for &e in &sk.effects[..sk.n_effects as usize] {
+        if c.effects[e as usize].global && s.active(perf) {
             apply_effect(c, s, perf, perf, e);
         }
     }
@@ -889,8 +1161,19 @@ fn tick_dots(c: &Content, s: &mut BattleState, slot: usize) {
             d.rounds -= 1;
         }
     }
+    // Horror: stress per turn, ticked with the DoTs [unverified timing].
+    let mut horror = 0i16;
+    for d in s.horror[slot].iter_mut() {
+        if d.rounds > 0 {
+            horror = horror.saturating_add(d.amount);
+            d.rounds -= 1;
+        }
+    }
     if total > 0 {
         apply_damage(c, s, slot, total, NO_SLOT as usize);
+    }
+    if horror > 0 && s.occupied(slot) {
+        add_stress(c, s, slot, horror);
     }
 }
 

@@ -9,12 +9,17 @@ pub const SLOTS: usize = 8;
 pub const SIDE: usize = 4;
 /// DoT stacks kept per kind and unit.
 pub const MAX_DOTS: usize = 4;
-/// Buffs kept per unit.
-pub const MAX_BUFFS: usize = 8;
+/// Buffs kept per unit (diseases add up to 4 lasting ones).
+pub const MAX_BUFFS: usize = 12;
 /// Initiative queue capacity.
 pub const MAX_QUEUE: usize = 16;
 /// "No slot" marker.
 pub const NO_SLOT: u8 = u8::MAX;
+/// Torch level unknown (the scenario gave none).
+pub const TORCH_UNKNOWN: u8 = u8::MAX;
+/// Highest torch level [wiki/community: the meter runs 0-100, light above
+/// 100 is wasted].
+pub const TORCH_MAX: u8 = 100;
 
 /// Unit flags.
 pub mod flag {
@@ -81,6 +86,9 @@ pub struct BuffInst {
     pub amount: f32,
     /// Turns left; 255 = whole battle.
     pub rounds: u8,
+    /// Active only while the unit's stress is above this (`i16::MIN` =
+    /// always; `rule_type stress_above`).
+    pub stress_above: i16,
 }
 
 /// Permanent rounds marker for buffs.
@@ -138,6 +146,8 @@ pub struct BattleState {
     pub bleed: [[Dot; MAX_DOTS]; SLOTS],
     /// Blight stacks.
     pub blight: [[Dot; MAX_DOTS]; SLOTS],
+    /// Horror (stress over time) stacks.
+    pub horror: [[Dot; MAX_DOTS]; SLOTS],
     /// Buffs (`None` = empty).
     pub buffs: [[Option<BuffInst>; MAX_BUFFS]; SLOTS],
     /// Selected skills: hero loadout or monster skill list index (u16::MAX empty).
@@ -168,6 +178,9 @@ pub struct BattleState {
     pub retreat_allowed: bool,
     /// Round cap.
     pub max_rounds: u16,
+    /// Torch level 0-100, or [`TORCH_UNKNOWN`]. Skills change it; its band
+    /// modifiers are not modelled (engine numbers, not in the data files).
+    pub torch: u8,
     /// Random streams.
     pub rng: Streams,
 }
@@ -259,7 +272,7 @@ impl BattleState {
     pub fn buff_sum(&self, slot: usize, stat: StatKind) -> f32 {
         let mut sum = 0.0;
         for b in self.buffs[slot].iter().flatten() {
-            if b.stat == stat {
+            if b.stat == stat && self.stress[slot] > b.stress_above {
                 sum += b.amount;
             }
         }

@@ -102,7 +102,7 @@ stats: .hp 8 .def 0% .prot 0 .spd 0 .stun_resist 200% .poison_resist 200% .bleed
 const EFFECTS: &str = r#"effect: .name "Syn Stun" .target "target" .chance 100% .stun 1 .on_hit true .on_miss false
 effect: .name "Syn Bleed" .target "target" .chance 100% .dotBleed 2 .duration 3 .on_hit true
 effect: .name "Syn Blight" .target "target" .chance 100% .dotPoison 3 .duration 3 .on_hit true
-effect: .name "Syn Mark" .target "target" .chance 100% .tag 1 .keyStatus "tagged" .duration 3 .on_hit true
+effect: .name "Syn Mark" .target "target" .chance 100% .tag 1 .duration 3 .on_hit true
 effect: .name "Syn Guard" .target "target" .chance 100% .guard 1 .duration 2
 effect: .name "Syn Riposte" .target "performer" .chance 100% .riposte 1 .duration 2
 effect: .name "Syn Push" .target "target" .chance 100% .push 1 .on_hit true
@@ -213,11 +213,166 @@ pub fn scenarios() -> Vec<Scenario> {
         monsters: m.iter().map(|s| (*s).to_owned()).collect(),
         max_rounds: None,
         allow_retreat: true,
+        torch: None,
     };
     vec![
         fight(&["syn_grunt", "syn_grunt", "syn_caster", "syn_caster"]),
         fight(&["syn_brute", "syn_caster", "syn_summoner"]),
         fight(&["syn_grunt", "syn_brute", "syn_caster"]),
         fight(&["syn_grunt", "syn_summoner", "syn_caster", "syn_grunt"]),
+    ]
+}
+
+// ------------------------------------------------- mechanics fixture ----
+// A second invented set on top of the first, for the mechanics added for
+// real first-dungeon fights (design 11.1): conditional attack bonuses,
+// stat-key buffs with the default duration, crit received, torch changes,
+// horror, battle-long debuffs, diseases, life links, weighted summons,
+// extra targets, self-kill. Every id and number is invented.
+
+const PRIEST: &str = r#"resistances: .stun 30% .poison 30% .bleed 30% .disease 30% .move 20% .debuff 30% .death_blow 60% .trap 10%
+weapon: .name "syn_priest_w0" .atk 0% .dmg 5 9 .crit 3% .spd 2
+armour: .name "syn_priest_a0" .def 5% .prot 0 .hp 28 .spd 0
+combat_skill: .id "hallow" .level 0 .type "melee" .atk 85% .dmg 0% .crit 2% .launch 123 .target 12 .is_crit_valid True .effect "Syn Hallow Bonus"
+combat_skill: .id "glow" .level 0 .type "ranged" .launch 1234 .target .effect "Syn Light"
+combat_skill: .id "pin" .level 0 .type "ranged" .atk 90% .dmg -50% .crit 1% .launch 234 .target 1234 .is_crit_valid True .effect "Syn Acc Down" "Syn Exposed" "Syn Bleed Weak" "Syn Pin Marked"
+combat_skill: .id "haste" .level 0 .type "ranged" .launch 1234 .target .effect "Syn Haste"
+combat_move_skill: .id "move" .type "move" .move 1 1 .launch 4321
+deaths_door: .buffs syn_dd_acc .recovery_buffs syn_rec_acc
+"#;
+
+const LORD: &str = r#"display: .size 1
+enemy_type: .id syn_unholy
+stats: .hp 20 .def 5% .prot 0 .spd 5 .stun_resist 30% .poison_resist 20% .bleed_resist 20% .debuff_resist 20% .move_resist 30%
+skill: .id "gloom" .type "ranged" .atk 0% .dmg 0 0 .crit 0% .launch 1234 .target .effect "Syn Dark"
+skill: .id "pack" .type "ranged" .atk 0% .dmg 0 0 .crit 0% .launch 1234 .target .effect "Syn Call Pack"
+skill: .id "lash" .type "ranged" .atk 80% .dmg 2 4 .crit 4% .launch 1234 .target 1234 .is_crit_valid True .effect "Syn Wail"
+monster_brain: .id syn_lord_brain
+initiative: .number_of_turns_per_round 1
+"#;
+
+const IMP: &str = r#"display: .size 1
+enemy_type: .id syn_beast
+stats: .hp 8 .def 10% .prot 0 .spd 6 .stun_resist 10% .poison_resist 10% .bleed_resist 10% .debuff_resist 10% .move_resist 10%
+skill: .id "bite" .type "melee" .atk 80% .dmg 2 4 .crit 5% .launch 1234 .target 1234 .is_crit_valid True .effect "Syn Bite Marked" "Syn Sick" .extra_targets_count 1 .extra_targets_chance 0.5
+skill: .id "burst" .type "ranged" .atk 85% .dmg 3 5 .crit 0% .launch 1234 .target ~123 .is_crit_valid False .effect "Syn Burst"
+monster_brain: .id syn_imp_brain
+initiative: .number_of_turns_per_round 1
+life_link: .base_class "syn_lord"
+"#;
+
+const GHOST: &str = r#"display: .size 1
+enemy_type: .id syn_unholy
+enemy_type: .id syn_beast
+stats: .hp 14 .def 15% .prot 0.1 .spd 4 .stun_resist 20% .poison_resist 50% .bleed_resist 50% .debuff_resist 20% .move_resist 20%
+skill: .id "wail" .type "ranged" .atk 85% .dmg 1 3 .crit 3% .launch 1234 .target 1234 .is_crit_valid True .effect "Syn Wail" "Syn Doom" "Syn Sick"
+skill: .id "drain" .type "melee" .atk 80% .dmg 2 5 .crit 5% .launch 12 .target 12 .is_crit_valid True .effect "Syn Drain Self"
+monster_brain: .id syn_ghost_brain
+initiative: .number_of_turns_per_round 1
+"#;
+
+const MECH_EFFECTS: &str = r#"effect: .name "Syn Hallow Bonus" .target "performer" .chance 100% .monsterType "syn_unholy" .combat_stat_buff 1 .damage_low_multiply 50% .damage_high_multiply 50% .on_hit true .on_miss false
+effect: .name "Syn Pin Marked" .target "performer" .chance 100% .keyStatus "tagged" .combat_stat_buff 1 .attack_rating_add 10% .crit_chance_add 20% .on_hit true .on_miss false
+effect: .name "Syn Bite Marked" .target "performer" .chance 100% .keyStatus "tagged" .combat_stat_buff 1 .damage_low_multiply 100% .damage_high_multiply 100% .on_hit true .on_miss false
+effect: .name "Syn Acc Down" .target "target" .chance 100% .combat_stat_buff 1 .attack_rating_add -10% .on_hit true .on_miss false
+effect: .name "Syn Exposed" .target "target" .chance 100% .buff_type crit_received_chance .buff_amount 10% .duration 3 .on_hit true .on_miss false
+effect: .name "Syn Bleed Weak" .target "target" .chance 100% .buff_ids syn_bleedres_down .duration 3 .on_hit true .on_miss false
+effect: .name "Syn Haste" .target "performer" .chance 100% .combat_stat_buff 1 .speed_rating_add 3 .duration 2
+effect: .name "Syn Drain Self" .target "performer" .chance 100% .combat_stat_buff 1 .protection_rating_add 10% .defense_rating_add 5% .on_hit true .on_miss true .queue true
+effect: .name "Syn Light" .target "global" .chance 100% .torch_increase 10 .on_hit true .on_miss true .apply_once true
+effect: .name "Syn Dark" .target "global" .chance 100% .torch_decrease 15 .on_hit true .on_miss true .apply_once true
+effect: .name "Syn Wail" .target "target" .chance 100% .dotStress 3 .duration 3 .on_hit true .on_miss false .queue true
+effect: .name "Syn Doom" .target "target" .chance 100% .buff_ids syn_stress_up .duration -1 .on_hit true .on_miss false
+effect: .name "Syn Sick" .target "target" .chance 40% .disease any .on_hit true .on_miss false .crit_doesnt_apply_to_roll true
+effect: .name "Syn Call Pack" .target "performer" .chance 100% .summon_count 1 .summon_can_spawn_loot false .summon_monsters syn_imp syn_grunt .summon_chances 2.0 1.0 .on_hit true .on_miss true .apply_once true
+effect: .name "Syn Burst" .target "performer" .chance 100% .kill 1 .on_hit true .on_miss true .apply_once true .queue true
+"#;
+
+const MECH_BUFFS: &str = r#"{"buffs": [
+ {"id": "syn_stress_up", "stat_type": "stress_dmg_received_percent", "stat_sub_type": "", "amount": 0.2, "rule_type": "always"},
+ {"id": "syn_bleedres_down", "stat_type": "resistance", "stat_sub_type": "bleed", "amount": -0.2, "rule_type": "always"},
+ {"id": "syn_sick_dmg", "stat_type": "combat_stat_multiply", "stat_sub_type": "damage_low", "amount": -0.1, "rule_type": "always"},
+ {"id": "syn_sick_hp", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": -0.25, "rule_type": "always"},
+ {"id": "syn_jitter_acc", "stat_type": "combat_stat_add", "stat_sub_type": "attack_rating", "amount": -0.2, "rule_type": "stress_above", "rule_data": {"float": 50, "string": ""}},
+ {"id": "syn_camp_heal", "stat_type": "hp_heal_percent", "stat_sub_type": "", "amount": -0.2, "rule_type": "in_camp"}
+]}"#;
+
+const MECH_QUIRKS: &str = r#"{"quirks": [
+ {"id": "syn_ague", "is_positive": false, "is_disease": true, "classification": "physical", "buffs": ["syn_sick_dmg", "syn_sick_hp"], "incompatible_quirks": [], "random_chance": 1},
+ {"id": "syn_jitters", "is_positive": false, "is_disease": true, "classification": "mental", "buffs": ["syn_jitter_acc", "syn_camp_heal"], "incompatible_quirks": [], "random_chance": 3},
+ {"id": "syn_brave", "is_positive": true, "is_disease": false, "classification": "mental", "buffs": [], "incompatible_quirks": [], "random_chance": 1}
+]}"#;
+
+const MECH_BRAINS: &str = r#"{"monster_brains": [
+ {"id": "syn_lord_brain", "skill_cooldowns": [{"combat_skill_id": "pack", "amount": 2}],
+  "skill_selection_desires": [{"type": "random_skill", "data": {"base_chance": 1}}],
+  "target_selection_desires": [{"type": "random_target", "data": {"base_chance": 1}}]},
+ {"id": "syn_imp_brain", "skill_cooldowns": [],
+  "skill_selection_desires": [
+   {"type": "specific_skill", "data": {"combat_skill_id": "bite", "base_chance": 4}},
+   {"type": "specific_skill", "data": {"combat_skill_id": "burst", "base_chance": 1}}],
+  "target_selection_desires": [
+   {"type": "random_target", "data": {"base_chance": 1}},
+   {"type": "marked_target", "data": {"base_chance": 2}}]},
+ {"id": "syn_ghost_brain", "skill_cooldowns": [],
+  "skill_selection_desires": [{"type": "random_skill", "data": {"base_chance": 1}}],
+  "target_selection_desires": [{"type": "random_target", "data": {"base_chance": 1}}]}
+]}"#;
+
+/// The first invented set plus the mechanics fixture.
+pub fn mechanics_game_data() -> GameData {
+    let mut d = Diagnostics::new();
+    let mut g = game_data();
+    g.heroes.insert(
+        "syn_priest".into(),
+        dd_data::hero::parse_hero("syn_priest", PRIEST, &mut d),
+    );
+    for (id, text) in [("syn_lord", LORD), ("syn_imp", IMP), ("syn_ghost", GHOST)] {
+        let mut m = dd_data::monster::parse_monster(id, text, &mut d);
+        // The loader takes the family from the folder name; set it here.
+        m.family = Some(id.to_owned());
+        g.monsters.insert(id.into(), m);
+    }
+    for e in dd_data::effects::parse_effects(MECH_EFFECTS, &mut d).0 {
+        g.effects.insert(e.name.clone(), e);
+    }
+    for b in dd_data::buffs::parse_buffs(MECH_BUFFS, &mut d) {
+        g.buffs.insert(b.id.clone(), b);
+    }
+    for q in dd_data::quirks::parse_quirks(MECH_QUIRKS, &mut d) {
+        g.quirks.insert(q.id.clone(), q);
+    }
+    for b in dd_data::brains::parse_brains(MECH_BRAINS, &mut d) {
+        g.brains.insert(b.id.clone(), b);
+    }
+    g
+}
+
+/// Compiled mechanics fixture with fallback rules.
+pub fn mechanics_content() -> Content {
+    Content::from_game_data(&mechanics_game_data(), SimRules::fallback())
+}
+
+/// Fights over the mechanics fixture (torch known, so torch skills act).
+pub fn mechanics_scenarios() -> Vec<Scenario> {
+    let party = || {
+        vec![
+            HeroSpec::new("syn_guard", &["strike", "bash", "cover", "rally"]),
+            HeroSpec::new("syn_priest", &["hallow", "glow", "pin", "haste"]),
+            HeroSpec::new("syn_archer", &["shot", "flag", "volley", "parry"]),
+            HeroSpec::new("syn_healer", &["smite", "mend", "purge", "zap"]),
+        ]
+    };
+    let fight = |m: &[&str], torch: Option<u8>| Scenario {
+        heroes: party(),
+        monsters: m.iter().map(|s| (*s).to_owned()).collect(),
+        max_rounds: None,
+        allow_retreat: true,
+        torch,
+    };
+    vec![
+        fight(&["syn_imp", "syn_lord", "syn_ghost"], Some(60)),
+        fight(&["syn_ghost", "syn_imp", "syn_imp", "syn_lord"], Some(20)),
+        fight(&["syn_ghost", "syn_grunt", "syn_caster"], None),
     ]
 }

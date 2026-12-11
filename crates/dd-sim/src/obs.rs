@@ -49,14 +49,14 @@ pub fn preview(c: &Content, s: &BattleState, a: u8) -> Option<Preview> {
         return None;
     }
     let hit = hit_chance(c, s, actor, skill, t);
-    let crit = crit_chance(c, s, actor, skill);
+    let crit = crit_chance(c, s, actor, skill, t);
     let mut p = Preview {
         hit,
         crit,
         target: t as u8,
         ..Preview::default()
     };
-    let Some((lo, hi)) = damage_range(c, s, actor, skill) else {
+    let Some((lo, hi)) = damage_range(c, s, actor, skill, t) else {
         return Some(p);
     };
     let f = prot_factor(c, s, skill, t);

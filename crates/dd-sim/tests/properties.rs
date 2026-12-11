@@ -62,7 +62,11 @@ fn check(c: &Content, s: &BattleState) {
 #[test]
 fn invariants_hold_over_random_play() {
     let mut outcomes = [0usize; 5];
-    for (c, scs) in [common::setup(), common::setup_no_retreat()] {
+    for (c, scs) in [
+        common::setup(),
+        common::setup_no_retreat(),
+        common::setup_mechanics(),
+    ] {
         for (i, sc) in scs.iter().enumerate() {
             for seed in 0..150 {
                 let trace = common::random_episode(&c, sc, seed * 7 + i as u64);

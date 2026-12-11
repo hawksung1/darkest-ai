@@ -57,6 +57,74 @@ fn a_diverging_copy_leaves_the_original_future_intact() {
     assert!(diverged > 0, "the copies really took a different path");
 }
 
+#[test]
+fn new_mechanics_are_deterministic_and_actually_happen() {
+    let (c, scs) = common::setup_mechanics();
+    let (mut torch, mut horror, mut disease, mut summoned, mut linked) = (0, 0, 0, 0, 0);
+    for sc in &scs {
+        for seed in 0..40 {
+            let a = common::random_episode(&c, sc, seed);
+            let b = common::random_episode(&c, sc, seed);
+            assert_eq!(a, b, "seed {seed}");
+            for w in a.windows(2) {
+                let (p, n) = (&w[0], &w[1]);
+                torch += usize::from(p.torch != n.torch);
+                horror += usize::from((0..4).any(|h| n.horror[h].iter().any(|d| d.rounds > 0)));
+                // A max-HP drop only comes from a disease.
+                disease += usize::from((0..4).any(|h| n.max_hp[h] < p.max_hp[h]));
+                summoned += usize::from((4..8).any(|m| !p.occupied(m) && n.occupied(m)));
+                // Several monsters gone in one step with no corpse left.
+                linked +=
+                    usize::from((4..8).filter(|&m| p.active(m) && !n.occupied(m)).count() >= 2);
+            }
+        }
+    }
+    for (name, n) in [
+        ("torch change", torch),
+        ("horror", horror),
+        ("disease", disease),
+        ("summon", summoned),
+        ("life link", linked),
+    ] {
+        assert!(n > 0, "{name} never happened in the random episodes");
+    }
+}
+
+#[test]
+fn new_mechanics_batch_is_identical_for_one_and_four_threads() {
+    let run = |threads: usize| {
+        let (c, scs) = common::setup_mechanics();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut b = BatchEnv::new(
+                Arc::new(c),
+                Arc::new(scs),
+                BasicEncoder,
+                DefaultReward::default(),
+                77,
+                32,
+            );
+            let mut policy = Pcg32::new(3, 3);
+            for _ in 0..300 {
+                let actions: Vec<u8> = b
+                    .envs
+                    .iter()
+                    .map(|e| random_legal(e.mask, &mut policy).unwrap())
+                    .collect();
+                b.step(&actions).unwrap();
+            }
+            (
+                b.envs.iter().map(|e| e.state).collect::<Vec<_>>(),
+                b.obs.clone(),
+            )
+        })
+    };
+    assert_eq!(run(1), run(4));
+}
+
 fn run_batch(threads: usize) -> (Vec<dd_sim::BattleState>, Vec<f32>, Vec<f32>) {
     let (c, scs) = common::setup();
     let pool = rayon::ThreadPoolBuilder::new()

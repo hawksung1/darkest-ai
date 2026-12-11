@@ -40,6 +40,7 @@ fn missing_rule_keys_and_dangling_corpses_are_rejected_in_strict_mode() {
         monsters: vec!["test_bone_A".into(), "test_bone_B".into()],
         max_rounds: Some(30),
         allow_retreat: true,
+        torch: None,
     };
     // The fixture rules.json lacks the kill/Death's Door/death stress keys:
     // those rules would be off, so strict mode refuses (review B-1).
@@ -81,6 +82,7 @@ fn supported_fixture_fight_runs_to_the_end() {
         monsters: vec!["test_bone_B".into(), "test_bone_B".into()],
         max_rounds: Some(30),
         allow_retreat: true,
+        torch: None,
     };
     let cs = compile(&c, &sc, true).expect("strict compile");
     assert!(
@@ -117,7 +119,8 @@ fn boss_summons_with_rank_lists_are_unsupported() {
         .iter()
         .find(|e| e.name == "Test Summon")
         .expect("fixture effect");
-    for k in ["summon_ranks", "summon_limits", "summon_chances"] {
+    // `summon_chances` is modelled (weighted table); ranks and limits not.
+    for k in ["summon_ranks", "summon_limits"] {
         assert!(
             summon.unsupported.iter().any(|w| w.contains(k)),
             "{k}: {:?}",
@@ -135,6 +138,7 @@ fn unsupported_mechanics_are_rejected_in_strict_mode() {
         monsters: vec!["test_bone_A".into()],
         max_rounds: None,
         allow_retreat: true,
+        torch: None,
     };
     match compile(&c, &sc, true) {
         Err(ScenarioError::Unsupported(why)) => {
@@ -157,6 +161,7 @@ fn unsupported_mechanics_are_rejected_in_strict_mode() {
         monsters: vec!["test_boss_A".into()],
         max_rounds: None,
         allow_retreat: true,
+        torch: None,
     };
     assert!(matches!(
         compile(&c, &boss, true),
@@ -167,6 +172,7 @@ fn unsupported_mechanics_are_rejected_in_strict_mode() {
         monsters: vec!["test_bone_A".into()],
         max_rounds: None,
         allow_retreat: true,
+        torch: None,
     };
     assert!(matches!(
         compile(&c, &mage, true),
@@ -182,6 +188,7 @@ fn unknown_ids_are_errors_not_defaults() {
         monsters: vec!["test_bone_A".into()],
         max_rounds: None,
         allow_retreat: true,
+        torch: None,
     };
     assert!(matches!(
         compile(&c, &sc, false),
@@ -192,6 +199,7 @@ fn unknown_ids_are_errors_not_defaults() {
         monsters: vec!["test_bone_A".into()],
         max_rounds: None,
         allow_retreat: true,
+        torch: None,
     };
     assert!(matches!(
         compile(&c, &sc, false),

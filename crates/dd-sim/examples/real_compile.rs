@@ -115,6 +115,7 @@ fn main() {
             monsters: ids.clone(),
             max_rounds: Some(30),
             allow_retreat: true,
+            torch: None,
         };
         match compile(&content, &sc, true) {
             Ok(c) => {
