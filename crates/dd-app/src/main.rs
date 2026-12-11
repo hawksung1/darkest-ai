@@ -224,6 +224,10 @@ struct Session {
     pending: Option<(AdviceRecord, Instant)>,
     /// Write the record at the next rendered frame instead of at once.
     defer_log: bool,
+    /// Acting-hero debounce: (last read actor, consecutive reads) and the
+    /// last actor that was stable for 3 reads.
+    actor_streak: (Option<u8>, u8),
+    stable_actor: Option<u8>,
     /// When advice was last recomputed for an HP-only screen change.
     last_hp_advice: Instant,
     /// Save every Nth captured frame as PNG under out-dir/capture (0 = off).
@@ -293,6 +297,8 @@ impl Session {
             defer_log: false,
             cache: std::collections::HashMap::new(),
             last_hp_advice: Instant::now(),
+            actor_streak: (None, 0),
+            stable_actor: None,
             dump_every: args.dump_frames,
             dump_count: 0,
         })
@@ -389,6 +395,22 @@ impl Session {
         started: Instant,
         timings: Vec<(&'static str, f32)>,
     ) -> bool {
+        // The acting-hero bracket flickers between heroes in some frames
+        // (play-test 2026-12-12: ranks 2 and 3 alternated every ~170 ms
+        // for 40 s while a third hero was acting). Only an actor seen in
+        // 3 consecutive reads is used; until then the screen gives no
+        // actor and the save decides.
+        let mut r = r;
+        if r.acting_hero_rank == self.actor_streak.0 {
+            self.actor_streak.1 = self.actor_streak.1.saturating_add(1);
+        } else {
+            self.actor_streak = (r.acting_hero_rank, 1);
+        }
+        if self.actor_streak.1 < 3 {
+            r.acting_hero_rank = self.stable_actor;
+        } else {
+            self.stable_actor = r.acting_hero_rank;
+        }
         let key = r.key();
         if self.screen_key == Some(key) {
             if let Some(s) = &mut self.screen {
