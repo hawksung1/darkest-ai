@@ -294,6 +294,7 @@ struct Session {
     portraits: screen::PortraitBook,
     last_portrait: Option<screen::Portrait>,
     actor_source: &'static str,
+    logged_actor: Option<u8>,
     /// When advice was last recomputed for an HP-only screen change.
     last_hp_advice: Instant,
     /// Save every Nth captured frame as PNG under out-dir/capture (0 = off).
@@ -375,6 +376,7 @@ impl Session {
             portraits: screen::PortraitBook::default(),
             last_portrait: None,
             actor_source: "none",
+            logged_actor: None,
             stable_actor: None,
             dump_every: args.dump_frames,
             dump_count: 0,
@@ -569,7 +571,30 @@ impl Session {
         } else {
             self.stable_actor = r.acting_hero_rank;
         }
+        let raw_bracket = r.acting_hero_rank;
         let (actor, source) = self.decide_actor(&r);
+        // Timeline of the screen's actor decision (for latency analysis:
+        // when did the screen first know the next hero).
+        if (actor, source) != (self.logged_actor, self.actor_source) {
+            let guid = actor.and_then(|rk| {
+                self.save
+                    .as_ref()?
+                    .snapshot
+                    .heroes
+                    .get(rk as usize - 1)
+                    .map(|h| h.guid)
+            });
+            let line = format!(
+                "{{\"kind\":\"screen_actor\",\"unix_ms\":{},\"rank\":{},\"guid\":{},\"source\":\"{source}\",\"bracket_debounced\":{},\"portraits_learned\":{}}}",
+                unix_ms(),
+                actor.map_or("null".into(), |v| v.to_string()),
+                guid.map_or("null".into(), |v| v.to_string()),
+                raw_bracket.map_or("null".into(), |v| v.to_string()),
+                self.portraits.len()
+            );
+            let _ = writeln!(self.log, "{line}");
+            self.logged_actor = actor;
+        }
         r.acting_hero_rank = actor;
         self.actor_source = source;
         let key = r.key();
