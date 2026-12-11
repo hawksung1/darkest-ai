@@ -4,3 +4,6 @@
 
 # Local experiment output (never commit saves or game data)
 *.profraw
+
+# Local play and advice logs (consented 2026-12-11, D-052): never committed
+/logs/

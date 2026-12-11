@@ -2,6 +2,9 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-11 Rule 1 amended: live spare-slot reads and play logs (D-052)
+- [meaning][user-approved] CLAUDE.md rule 1: live save files of a spare slot may be read read-only (never `profile_0`, not even live); play logs are collected locally only under the gitignored `logs/` and never committed; an agent may play on the user's PC with plain mouse/keyboard via the authorized tools in a spare slot, pausing when the user is active. Approving party: user (2026-12-11, via head). `.gitignore` gained `/logs/`; CI prints the SHA-256 of the Windows tools so a downloaded artifact can be verified against the run log.
+
 ## 2026-12-11 Codex WSL routing (PR #5), review fixes M-1..M-6
 - [meaning] Codex routing targets headless WSL Codex first (`docs/codex-wsl.md`), plugin route optional; table note updated. Requested by the head; pending user approval. Independent opus/high review: `docs/reviews/2026-12-11-codex-wsl-review.md` (request changes, no blocker); the fixes below answer it.
 - M-1: sandbox claim corrected (workspace-write limits writes only; reads are not confined, including `/mnt/<drive>` and `~/.codex`; reads go to OpenAI). Added: clean unique clone per job, read-forbidding prompt rule, `--disable hooks`, post-run command audit, game folder/saves never in prompts or the exchange folder, hooks fingerprint check, documented residual risk.
