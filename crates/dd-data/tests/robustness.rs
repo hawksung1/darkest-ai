@@ -457,7 +457,7 @@ fn loader_never_writes_to_the_install() {
         b"resistances: .stun 10%\n",
     );
     write(&root, "shared/rules.json", b"{\"cutoffAlwaysHit\": 0.95}");
-    fn snapshot(root: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    fn snapshot(root: &Path) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
         let mut out = Vec::new();
         let mut stack = vec![root.to_path_buf()];
         while let Some(d) = stack.pop() {
@@ -466,7 +466,14 @@ fn loader_never_writes_to_the_install() {
                 if m.is_dir() {
                     stack.push(e.path());
                 }
-                out.push((e.path(), m.len(), m.modified().unwrap()));
+                // NTFS updates a directory's mtime lazily (after the write
+                // that created its entries), so only files carry a stable one.
+                let mtime = if m.is_dir() {
+                    None
+                } else {
+                    Some(m.modified().unwrap())
+                };
+                out.push((e.path(), m.len(), mtime));
             }
         }
         out.sort();
