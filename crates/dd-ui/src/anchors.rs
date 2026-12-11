@@ -79,6 +79,68 @@ impl AnchorSet {
     }
 }
 
+/// Combat layout of DD1 measured on a 1280x720 windowed client (build
+/// 28385), in client pixels: `(anchor, center x, center y, width, height)`.
+/// Sources: `docs/research/save-timing-experiment.md` 6 (skill buttons, pass,
+/// enemy rank 1/2 click points) and the advice-mode play-test
+/// (`docs/research/advice-mode-playtest.md`, skill bar icons, hero sprites,
+/// enemy ranks 3/4). The game draws its UI relative to a 16:9 frame, so the
+/// set is used for 16:9 clients of any size; other aspects need their own
+/// calibration ([`AnchorSet::dd1_for_client`]).
+pub const DD1_1280X720: &[(AnchorId, f32, f32, f32, f32)] = &[
+    (AnchorId::SkillSlot(1), 371.0, 527.0, 44.0, 44.0),
+    (AnchorId::SkillSlot(2), 421.0, 527.0, 44.0, 44.0),
+    (AnchorId::SkillSlot(3), 471.0, 527.0, 44.0, 44.0),
+    (AnchorId::SkillSlot(4), 522.0, 527.0, 44.0, 44.0),
+    (AnchorId::MoveButton, 573.0, 527.0, 44.0, 44.0),
+    (AnchorId::PassButton, 606.0, 527.0, 16.0, 44.0),
+    (AnchorId::HeroRank(1), 515.0, 350.0, 90.0, 200.0),
+    (AnchorId::HeroRank(2), 410.0, 350.0, 90.0, 200.0),
+    (AnchorId::HeroRank(3), 300.0, 350.0, 90.0, 200.0),
+    (AnchorId::HeroRank(4), 190.0, 350.0, 90.0, 200.0),
+    (AnchorId::EnemyRank(1), 770.0, 350.0, 90.0, 200.0),
+    (AnchorId::EnemyRank(2), 880.0, 350.0, 90.0, 200.0),
+    (AnchorId::EnemyRank(3), 990.0, 350.0, 90.0, 200.0),
+    (AnchorId::EnemyRank(4), 1100.0, 350.0, 90.0, 200.0),
+];
+
+impl AnchorSet {
+    /// The measured DD1 combat layout ([`DD1_1280X720`]) as a trusted set
+    /// relative to a 16:9 frame.
+    pub fn dd1_16x9() -> Self {
+        let (fw, fh) = (1280.0f32, 720.0f32);
+        AnchorSet {
+            name: "dd1-16x9-measured-1280x720".into(),
+            trusted: true,
+            aspect: AspectPolicy::Fit(16.0 / 9.0),
+            entries: DD1_1280X720
+                .iter()
+                .map(|&(id, cx, cy, w, h)| {
+                    (
+                        id,
+                        NRect::new((cx - w / 2.0) / fw, (cy - h / 2.0) / fh, w / fw, h / fh),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// The anchor set for a game client of `w` x `h` pixels: the measured
+    /// 16:9 set when the client is 16:9 (within 1 %), otherwise none (no
+    /// highlight is better than a wrong one).
+    pub fn dd1_for_client(w: u32, h: u32) -> Self {
+        if h == 0 {
+            return AnchorSet::none();
+        }
+        let aspect = w as f32 / h as f32;
+        if (aspect / (16.0 / 9.0) - 1.0).abs() <= 0.01 {
+            AnchorSet::dd1_16x9()
+        } else {
+            AnchorSet::none()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +157,50 @@ mod tests {
         }
         assert!(s.get(AnchorId::EnemyRank(4)).is_some());
         assert!(AnchorSet::none().get(AnchorId::HeroRank(1)).is_none());
+    }
+
+    #[test]
+    fn dd1_set_covers_every_clickable_and_scales_with_the_client() {
+        use crate::geom::FrameTransform;
+        let s = AnchorSet::dd1_16x9();
+        assert!(s.trusted);
+        for r in 1..=4u8 {
+            for id in [
+                AnchorId::HeroRank(r),
+                AnchorId::EnemyRank(r),
+                AnchorId::SkillSlot(r),
+            ] {
+                assert!(s.get(id).is_some(), "{id:?}");
+            }
+        }
+        assert!(s.get(AnchorId::MoveButton).is_some());
+        assert!(s.get(AnchorId::PassButton).is_some());
+        for (id, r) in &s.entries {
+            assert!(
+                r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= 1.0 && r.y + r.h <= 1.0,
+                "{id:?}"
+            );
+        }
+        // Skill slot 1 lands on the measured button at 1280x720 and at the
+        // same relative spot at 1920x1080.
+        let r = s.get(AnchorId::SkillSlot(1)).unwrap();
+        let a = FrameTransform::for_client(1280.0, 720.0, s.aspect).rect(r);
+        assert!((a.x + a.w / 2.0 - 371.0).abs() < 0.5 && (a.y + a.h / 2.0 - 527.0).abs() < 0.5);
+        let b = FrameTransform::for_client(1920.0, 1080.0, s.aspect).rect(r);
+        assert!((b.x + b.w / 2.0 - 371.0 * 1.5).abs() < 0.5);
+        // Ranks are ordered on screen: heroes right to left, enemies left
+        // to right from the middle.
+        let cx = |id| {
+            let r = s.get(id).unwrap();
+            r.x + r.w / 2.0
+        };
+        assert!(cx(AnchorId::HeroRank(1)) > cx(AnchorId::HeroRank(4)));
+        assert!(cx(AnchorId::EnemyRank(1)) < cx(AnchorId::EnemyRank(4)));
+        assert!(cx(AnchorId::HeroRank(1)) < 0.5 && cx(AnchorId::EnemyRank(1)) > 0.5);
+        // Only 16:9 clients get the set.
+        assert!(AnchorSet::dd1_for_client(1280, 720).trusted);
+        assert!(AnchorSet::dd1_for_client(3840, 2160).trusted);
+        assert!(!AnchorSet::dd1_for_client(2560, 1080).trusted);
+        assert!(!AnchorSet::dd1_for_client(1280, 0).trusted);
     }
 }

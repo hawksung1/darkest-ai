@@ -667,7 +667,8 @@ pub fn run_for(
 /// 100 ms) before the geometry check: `None` stops, `Some(true)` asks for a
 /// re-render at the current size (the content changed, e.g. new advice),
 /// `Some(false)` keeps the current frame. Used by the live advisor, whose
-/// HUD changes with every save write.
+/// HUD changes with every save write. An empty frame from `render` hides
+/// the overlay without counting as a present error.
 pub fn run_until(
     target: Target,
     opts: &OverlayOptions,
@@ -724,7 +725,14 @@ pub fn run_until(
                     last_key = key;
                     last_rect = None;
                 }
-                if Some(r) != last_rect {
+                if frame.is_empty() {
+                    // Nothing to show (e.g. the advisor has no advice):
+                    // hidden on purpose, not a present failure.
+                    if last_rect.is_some() {
+                        ov.hide();
+                    }
+                    last_rect = None;
+                } else if Some(r) != last_rect {
                     match ov.present(&frame, r) {
                         Ok(()) => {
                             last_rect = Some(r);

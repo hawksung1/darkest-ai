@@ -131,8 +131,9 @@ struct Session {
     opts: AdviceOptions,
     cat: Catalog,
     renderer: Renderer,
-    anchors: AnchorSet,
     layout: LayoutOptions,
+    /// Show the overlay panel (false outside battles).
+    visible: bool,
     log: File,
     out_dir: PathBuf,
     png: bool,
@@ -181,8 +182,11 @@ impl Session {
             },
             cat,
             renderer: Renderer::new(fonts),
-            anchors: AnchorSet::none(),
-            layout: LayoutOptions::default(),
+            layout: LayoutOptions {
+                max_rows: 5,
+                ..LayoutOptions::default()
+            },
+            visible: false,
             log,
             out_dir: args.out_dir.clone(),
             png: args.png,
@@ -206,6 +210,7 @@ impl Session {
         self.next_id += 1;
         rec.unix_ms = unix_ms();
         rec.raid_mtime_ms = w.raid_mtime_ms;
+        self.visible = rec.status.shows_panel();
         self.model = model;
         self.write(&rec);
         true
@@ -243,11 +248,14 @@ impl Session {
                 .out_dir
                 .join("frames")
                 .join(format!("decision-{:04}.png", rec.decision_id));
+            // Highlights and badges come from the measured layout for this
+            // client size (none unless 16:9).
+            let anchors = AnchorSet::dd1_for_client(w, h);
             match render_hud(
                 &mut self.renderer,
                 &self.model,
                 &self.cat,
-                &self.anchors,
+                &anchors,
                 w,
                 h,
                 &self.layout,
@@ -264,13 +272,18 @@ impl Session {
 
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn frame(&mut self, w: u32, h: u32, dpi: u32) -> Vec<u8> {
+        if !self.visible {
+            // An empty frame hides the overlay (run_until).
+            return Vec::new();
+        }
         let mut layout = self.layout.clone();
         layout.min_scale = dd_ui::display::min_scale_for_dpi(dpi);
+        let anchors = AnchorSet::dd1_for_client(w, h);
         render_hud(
             &mut self.renderer,
             &self.model,
             &self.cat,
-            &self.anchors,
+            &anchors,
             w,
             h,
             &layout,

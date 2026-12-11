@@ -68,6 +68,13 @@ pub enum AdviceStatus {
 }
 
 impl AdviceStatus {
+    /// Whether the overlay should show a panel for this status: only in a
+    /// battle (advice, waiting, stunned, unreadable). Outside battles the
+    /// panel would cover the game's own loot/result windows (play-test).
+    pub fn shows_panel(&self) -> bool {
+        !matches!(self, AdviceStatus::NotInBattle)
+    }
+
     /// Short machine-readable name for logs.
     pub fn name(&self) -> &'static str {
         match self {
@@ -684,18 +691,14 @@ pub fn advise<B: Brain + ?Sized>(
         rec.rollouts_valid = valid;
     }
     rec.status = AdviceStatus::Advised;
+    // Two short notes keep the panel low enough not to cover the back
+    // enemy ranks at 720p (play-test finding); the rest is in the log.
     model.notes = vec![
         Message::new("live-actor")
             .arg("class", hero.class_id.as_deref().unwrap_or("?"))
             .arg("rank", party_index + 1),
-        Message::new("note-save-only"),
-        Message::new("live-simplified").arg("omitted", live.omitted.join(", ")),
+        Message::new("live-simplified-short"),
     ];
-    if !live.unsupported.is_empty() {
-        model.notes.push(
-            Message::new("live-sim-unsupported").arg("count", live.unsupported.len().to_string()),
-        );
-    }
     finish(rec, model)
 }
 

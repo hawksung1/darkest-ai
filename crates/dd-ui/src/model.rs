@@ -147,6 +147,11 @@ pub struct Highlight {
     /// 1 = best action.
     pub rank: u8,
     pub prob: Option<f32>,
+    /// Draw the "rank · score" badge here. Each highlighted action gets
+    /// exactly one badge, on the last thing the player clicks for it (the
+    /// target, the move rank, the pass button); its other anchors (the
+    /// skill slot) get only the outline in the rank's color.
+    pub badge: bool,
 }
 
 fn clean_prob(p: f32) -> Option<f32> {
@@ -261,14 +266,23 @@ impl HudModel {
     pub fn highlights(&self, max_ranks: usize) -> Vec<Highlight> {
         let mut out: Vec<Highlight> = Vec::new();
         for (i, a) in self.actions.iter().take(max_ranks).enumerate() {
+            let rank = u8::try_from(i + 1).unwrap_or(u8::MAX);
+            let first_new = out.len();
             for &anchor in &a.highlights {
                 if out.iter().all(|h| h.anchor != anchor) {
                     out.push(Highlight {
                         anchor,
-                        rank: u8::try_from(i + 1).unwrap_or(u8::MAX),
+                        rank,
                         prob: a.prob,
+                        badge: false,
                     });
                 }
+            }
+            // The badge goes on the last free anchor of the action (its
+            // target); if a better action already owns that target, on the
+            // action's remaining free anchor (its skill slot).
+            if let Some(h) = out[first_new..].last_mut() {
+                h.badge = true;
             }
         }
         out
@@ -443,6 +457,18 @@ mod tests {
         let h = HudModel::sample().highlights(1);
         assert_eq!(h.len(), 2);
         assert!(h.iter().all(|h| h.rank == 1));
+        // One badge per action, on its target (the last anchor).
+        assert_eq!(h.iter().filter(|h| h.badge).count(), 1);
+        assert!(h[1].badge && !h[0].badge);
+        let m3 = HudModel::sample();
+        let with_anchors = m3
+            .actions
+            .iter()
+            .take(3)
+            .filter(|a| !a.highlights.is_empty())
+            .count();
+        let h3 = m3.highlights(3);
+        assert_eq!(h3.iter().filter(|h| h.badge).count(), with_anchors);
         assert_eq!(HudModel::sample().highlights(2).len(), 4);
         let mut m = HudModel::sample();
         m.actions[1].highlights[0] = AnchorId::SkillSlot(1);
