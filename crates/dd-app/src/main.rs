@@ -90,6 +90,13 @@ fn canon_text(p: &Path) -> String {
     dd_save::steam::canonical_text(p)
 }
 
+/// The nearest ancestor of `p` that holds a `.git` entry.
+fn git_root(p: &Path) -> Option<PathBuf> {
+    p.ancestors()
+        .find(|a| a.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
 /// Refuses an output folder inside the Steam save tree, any `profile_N`
 /// folder, the save folder being read or the game install (review
 /// 2026-12-12 M-5: rule 1, nothing is written there).
@@ -113,6 +120,19 @@ fn check_out_dir(out: &Path, save_dir: Option<&Path>, game_dir: &Path) -> Result
         return Err(format!("--out-dir {} must not contain '..'", out.display()));
     }
     let o = canon_text(out);
+    // Inside a git working tree, output only under a `logs` folder (git-
+    // ignored), so frames and logs cannot end up in a commit.
+    if let Some(root) = git_root(Path::new(&o))
+        && !Path::new(&o)
+            .strip_prefix(&root)
+            .ok()
+            .is_some_and(|rel| rel.components().any(|c| c.as_os_str() == "logs"))
+    {
+        return Err(format!(
+            "--out-dir {} is inside a git working tree but not under a logs folder",
+            out.display()
+        ));
+    }
     let mentions_save_tree = dd_save::folder::path_mentions_profile_zero(out)
         || o.to_ascii_lowercase().contains("262060");
     if mentions_save_tree || dd_save::steam::path_inside_any(&o, &forbidden) {
@@ -198,6 +218,10 @@ fn unix_ms() -> u128 {
         .unwrap_or(0)
 }
 
+/// Most frames `--dump-frames` saves in one run (about 1-2 MB each at
+/// 720p, so at most ~0.5 GB).
+const MAX_DUMP_FRAMES: u32 = 300;
+
 /// Everything the advise loop owns.
 struct Session {
     content: Content,
@@ -238,6 +262,7 @@ struct Session {
     /// Save every Nth captured frame as PNG under out-dir/capture (0 = off).
     dump_every: u32,
     dump_count: u32,
+    dumped: u32,
     /// Advice precomputed per (save, screen key), see `precompute`.
     cache: std::collections::HashMap<(u64, Option<screen::ScreenKey>), (HudModel, AdviceRecord)>,
 }
@@ -309,6 +334,7 @@ impl Session {
             stable_actor: None,
             dump_every: args.dump_frames,
             dump_count: 0,
+            dumped: 0,
         })
     }
 
@@ -430,7 +456,10 @@ impl Session {
     /// Saves the captured frame when frame dumps are on (BGRA in, PNG out).
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn maybe_dump(&mut self, bgra: &[u8], w: u32, h: u32, read: &ScreenRead) {
-        if self.dump_every == 0 {
+        if self.dump_every == 0 || self.dumped >= MAX_DUMP_FRAMES {
+            return;
+        }
+        if w > 3840 || h > 2160 {
             return;
         }
         self.dump_count += 1;
@@ -451,7 +480,12 @@ impl Session {
                 read.acting_hero_rank.unwrap_or(0),
                 read.selected_slot.unwrap_or(0)
             );
-            let _ = pm.save_png(dir.join(name));
+            if pm.save_png(dir.join(name)).is_ok() {
+                self.dumped += 1;
+                if self.dumped == MAX_DUMP_FRAMES {
+                    eprintln!("frame dump limit ({MAX_DUMP_FRAMES}) reached; no more frames saved");
+                }
+            }
         }
     }
 
@@ -857,12 +891,16 @@ fn overlay(
         let t0 = Instant::now();
         // The game window's own content; the screen area only when nothing
         // else covers it (review M-2).
+        // Frame dumps only from the game window's own content (never the
+        // screen-area fallback, which may contain other windows).
+        let mut own_window = true;
         let px = match capture.capture(gw, g.client.width(), g.client.height()) {
             Some(Ok(px)) => px,
             // Still busy with an earlier frame (the game's window did not
             // answer in time): skip this poll, never block the HUD.
             None => return Some(dirty),
             Some(Err(_)) if win32::window_is_unobstructed(gw, g.client) => {
+                own_window = false;
                 match win32::capture_screen_rect(g.client) {
                     Ok(px) => px,
                     Err(_) => return Some(dirty),
@@ -880,12 +918,22 @@ fn overlay(
         };
         let read = screen::read(&frame);
         let read_ms = t1.elapsed().as_secs_f32() * 1000.0;
-        tick_session.borrow_mut().maybe_dump(
-            &px,
-            g.client.width() as u32,
-            g.client.height() as u32,
-            &read,
-        );
+        // Dumps: own-window frames of the battle screen only, re-checking
+        // that the window still exists and belongs to DD1.
+        if own_window
+            && read.context == screen::Context::Combat
+            && gw.geometry().is_some()
+            && gw
+                .process_image()
+                .is_some_and(|img| dd_save::steam::is_dd1_image(&img, &game_dir))
+        {
+            tick_session.borrow_mut().maybe_dump(
+                &px,
+                g.client.width() as u32,
+                g.client.height() as u32,
+                &read,
+            );
+        }
         dirty |= tick_session.borrow_mut().on_screen(
             read,
             t0,
@@ -1019,4 +1067,27 @@ fn main() -> ExitCode {
     }
     let dir = args.save_dir.clone().unwrap_or_default();
     run_watch(&args, &dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_dir_in_a_working_tree_must_be_under_logs_and_never_use_dotdot() {
+        let root = std::env::temp_dir().join(format!("dd-app-outdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("repo/.git")).unwrap();
+        let game = PathBuf::new();
+        assert!(check_out_dir(&root.join("repo/src/out"), None, &game).is_err());
+        assert!(check_out_dir(&root.join("repo/logs/advice"), None, &game).is_ok());
+        assert!(check_out_dir(&root.join("repo/crates/x/logs/a"), None, &game).is_ok());
+        assert!(check_out_dir(&root.join("elsewhere/out"), None, &game).is_ok());
+        assert!(check_out_dir(&root.join("repo/logs/../src"), None, &game).is_err());
+        // A save slot (by path) is refused.
+        let slot = root.join("userdata/1/262060/remote/profile_1");
+        std::fs::create_dir_all(&slot).unwrap();
+        assert!(check_out_dir(&slot.join("logs"), Some(&slot), &game).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
