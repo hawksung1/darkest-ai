@@ -278,9 +278,9 @@ mod tests {
             let m = dd_sim::mask(&c, &s);
             let d = decide(&brain, &c, &s);
             assert!((d.probs.iter().sum::<f32>() - 1.0).abs() < 1e-4);
-            for a in 0..NUM_ACTIONS {
+            for (a, &p) in d.probs.iter().enumerate() {
                 if m & (1 << a) == 0 {
-                    assert_eq!(d.probs[a], 0.0);
+                    assert_eq!(p, 0.0);
                 }
             }
         }

@@ -162,9 +162,9 @@ mod tests {
         for s in crate::testutil::play_states(&c, &sc, 3) {
             let m = mask(&c, &s);
             let d = decide(&Liar, &c, &s);
-            for a in 0..NUM_ACTIONS {
+            for (a, &p) in d.probs.iter().enumerate() {
                 if m & (1 << a) == 0 {
-                    assert_eq!(d.probs[a], 0.0);
+                    assert_eq!(p, 0.0);
                 }
             }
             let best = d.best(m).expect("non-empty mask");
