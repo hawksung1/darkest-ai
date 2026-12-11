@@ -188,11 +188,14 @@ impl BarRun {
 }
 
 /// Every HP bar on the bar row: a run of red and bar-gray pixels about one
-/// bar long that starts red (a living unit has red at the left end).
+/// bar long that starts red (a living unit has red at the left end). Up to
+/// three other pixels inside the run are tolerated (the game blends one
+/// pixel between the red and the gray part; real frames showed 1-px gaps).
 fn find_bars(f: &Frame, s: &Scale) -> Vec<BarRun> {
     let y = s.y(BAR_ROW);
     let want = BAR_W * s.sx;
     let (lo, hi) = ((want * 0.85).floor() as u32, (want * 1.15).ceil() as u32);
+    let max_gap = (3.0 * s.sx).ceil() as u32;
     let mut out = Vec::new();
     let mut x = 0u32;
     while x < f.width {
@@ -203,19 +206,30 @@ fn find_bars(f: &Frame, s: &Scale) -> Vec<BarRun> {
         }
         let x0 = x;
         let mut red = 0u32;
+        let mut last_bar = x;
+        let mut gap = 0u32;
         while x < f.width {
             let Some(p) = f.rgb(x, y) else { break };
             if is_red(p) {
                 red += 1;
-            } else if !is_bar_empty(p) {
-                break;
+                last_bar = x;
+                gap = 0;
+            } else if is_bar_empty(p) {
+                last_bar = x;
+                gap = 0;
+            } else {
+                gap += 1;
+                if gap > max_gap {
+                    break;
+                }
             }
             x += 1;
         }
-        let len = x - x0;
+        let len = last_bar + 1 - x0;
         if (lo..=hi).contains(&len) {
             out.push(BarRun { x0, len, red });
         }
+        x = last_bar + 1;
     }
     out
 }
@@ -357,8 +371,12 @@ pub(crate) mod tests {
             for y in [465.0, 466.0, 467.0] {
                 for i in 0..66 {
                     let fill = fill.max(1.0 / 66.0);
+                    let edge = (fill * 66.0).floor() as i32;
                     let c = if (i as f32) < fill * 66.0 {
                         (200, 20, 20)
+                    } else if i == edge && i < 65 {
+                        // The blended pixel the game draws at the edge.
+                        (90, 20, 20)
                     } else {
                         (23, 23, 23)
                     };
