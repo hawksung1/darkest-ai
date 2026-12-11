@@ -146,7 +146,7 @@ fn the_paste_back_summary_holds_no_game_ids_names_or_paths() {
 #[test]
 fn only_the_last_folder_name_of_the_install_is_printed() {
     assert_eq!(
-        folder_name(Path::new("F:\\steam\\steamapps\\common\\DarkestDungeon")),
+        folder_name(Path::new("X:\\Steam\\steamapps\\common\\DarkestDungeon")),
         "DarkestDungeon"
     );
     assert_eq!(

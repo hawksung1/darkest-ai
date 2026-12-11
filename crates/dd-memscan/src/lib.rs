@@ -349,20 +349,20 @@ mod tests {
 
     #[test]
     fn only_dd1_inside_the_detected_install_is_accepted() {
-        let game = r"F:\steam\steamapps\common\DarkestDungeon";
+        let game = r"X:\Steam\steamapps\common\DarkestDungeon";
         assert!(is_dd1_image(
-            r"F:\steam\steamapps\common\DarkestDungeon\_windows\win64\Darkest.exe",
+            r"X:\Steam\steamapps\common\DarkestDungeon\_windows\win64\Darkest.exe",
             game
         ));
         assert!(is_dd1_image(
-            r"\\?\f:\STEAM\steamapps\common\darkestdungeon\_windows\win64\DARKEST.EXE",
-            r"F:/steam/steamapps/common/DarkestDungeon/"
+            r"\\?\x:\STEAM\steamapps\common\darkestdungeon\_windows\win64\DARKEST.EXE",
+            r"X:/Steam/steamapps/common/DarkestDungeon/"
         ));
         for other in [
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             r"C:\Temp\Darkest.exe",
-            r"F:\steam\steamapps\common\DarkestDungeon\Darkest.exe",
-            r"F:\steam\steamapps\common\DarkestDungeon2\_windows\win64\Darkest.exe",
+            r"X:\Steam\steamapps\common\DarkestDungeon\Darkest.exe",
+            r"X:\Steam\steamapps\common\DarkestDungeon2\_windows\win64\Darkest.exe",
             "",
         ] {
             assert!(!is_dd1_image(other, game), "{other}");
@@ -372,23 +372,23 @@ mod tests {
     #[test]
     fn outputs_inside_save_or_game_folders_are_refused() {
         let forbidden = vec![
-            r"F:\steam\userdata\4242\262060\remote".to_owned(),
-            r"F:\steam\steamapps\common\DarkestDungeon".to_owned(),
+            r"X:\Steam\userdata\4242\262060\remote".to_owned(),
+            r"X:\Steam\steamapps\common\DarkestDungeon".to_owned(),
         ];
         assert!(inside_any(
-            r"F:\steam\userdata\4242\262060\remote\profile_1",
+            r"X:\Steam\userdata\4242\262060\remote\profile_1",
             &forbidden
         ));
         assert!(inside_any(
-            r"f:/STEAM/steamapps/common/DarkestDungeon/logs",
+            r"x:/STEAM/steamapps/common/DarkestDungeon/logs",
             &forbidden
         ));
         assert!(inside_any(
-            r"F:\steam\steamapps\common\DarkestDungeon",
+            r"X:\Steam\steamapps\common\DarkestDungeon",
             &forbidden
         ));
         assert!(!inside_any(
-            r"F:\steam\steamapps\common\DarkestDungeonLogs",
+            r"X:\Steam\steamapps\common\DarkestDungeonLogs",
             &forbidden
         ));
         assert!(!inside_any(r"C:\Users\u\dd-watch\mem", &forbidden));

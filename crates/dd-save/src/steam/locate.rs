@@ -687,10 +687,10 @@ mod tests {
     #[test]
     fn windows_style_paths_in_vdf_survive_parsing() {
         let libs = parse_library_folders(
-            r#""libraryfolders" { "0" { "path" "F:\\steam" "apps" { "262060" "5" } } }"#,
+            r#""libraryfolders" { "0" { "path" "X:\\Steam" "apps" { "262060" "5" } } }"#,
         )
         .unwrap();
-        assert_eq!(libs[0].path.to_string_lossy(), r"F:\steam");
+        assert_eq!(libs[0].path.to_string_lossy(), r"X:\Steam");
         assert_eq!(libs[0].apps, [262_060]);
     }
 }
