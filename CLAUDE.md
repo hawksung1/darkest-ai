@@ -47,7 +47,7 @@ All three must pass before finishing (procedure: `run-checks` skill). Toolchain:
 | Design judgment, comparing state-reading approaches, final review/QA | opus | high |
 | Hardest architecture judgment, reconciling conflicting research results | opus | high or above (xhigh only when truly needed) |
 
-Codex-eligible work (see "Codex routing") goes to Codex before a Claude hire when Codex is ready; the hiring report names the engine used.
+Codex-eligible work (see "Codex routing") goes to WSL Codex before a Claude hire when it is ready; the hiring report names the engine used.
 Per-role defaults (frontmatter): team-lead=sonnet/high, researcher=sonnet/medium, implementer=sonnet/medium, qa-reviewer=opus/high, harness-manager=sonnet/medium, docs-lead=sonnet/medium, scribe=haiku/low. For every hire, write one line in the hiring report saying who got which value and why. Do not use a higher model where the cost-benefit is low.
 Structure: head (user session) -> team-lead -> team members (researcher, implementer, qa-reviewer, etc.). When re-hiring, the team-lead states model/effort explicitly and directly verifies the re-hired members' results.
 Exception for environments where sub-agents cannot be created: the assignee performs directly only work of the same or lower tier than itself in the criteria table (sonnet or below) and reports that fact. QA/review and opus-tier work must not be done directly; send it back to the head and request a hire. An implementer QA-ing its own work is prohibited.
@@ -55,12 +55,12 @@ Meaning changes to the harness (rules 1-8, the criteria table, tool permissions)
 When hiring, state model/effort in the call (call values take precedence over frontmatter. The call's model accepts only aliases such as sonnet/opus/haiku). The agent frontmatter `model` and `effort` (low/medium/high/xhigh/max; available levels vary by model) are confirmed by official documentation (`docs/harness-changelog.md`).
 A sub-agent can hire again only if `tools` contains `Agent` or `tools` is omitted (default depth 3 levels). Only `team-lead` and `docs-lead` have `Agent` in `tools`; the other roles cannot hire. `docs-lead` hires only `scribe` (instruction-based limit).
 
-## Codex routing (optional; details `docs/codex-integration.md`)
-Applies only when the Codex plugin is installed and `/codex:setup` reports ready (status in `docs/HANDOFF.md`; currently not installed/verified, so use Claude). Then route to Codex first, to save Claude tokens:
-- Codex first: bulk implementation of well-specified Rust modules, test writing, mechanical refactors/translations, second-opinion reviews (`/codex:review`, `/codex:adversarial-review`), routine summarization of local files.
-- Keep on Claude: architecture decisions, safety-critical review (ConfirmGate, emergency stop, `enforce_legal`), anything needing the user's PC tools, web research that needs citations, anything involving secrets/PII (never send those to Codex).
-- Before routing: confirm readiness, use `--background` for long jobs, give an explicit self-contained prompt, keep the review gate OFF, have a Claude qa-reviewer review the result before merge, and record in the report which engine did the work.
-- On a usage-limit error: stop routing for the session, note it in `docs/HANDOFF.md`, fall back to Claude.
+## Codex routing (WSL Codex primary; details `docs/codex-wsl.md`, plugin route `docs/codex-integration.md`)
+Codex runs headless in the user's WSL (verified 2026-12-11; cargo is not there, Claude verifies). Route to it first, to save Claude tokens:
+- Codex first: well-specified bulk work: unit tests, rustdoc, mechanical refactors, translations, first-pass reviews (read-only sandbox), routine summarization of local files.
+- Keep on Claude: design, safety-critical code and review (ConfirmGate, emergency stop, `enforce_legal`), anything needing the user's PC tools, web research that needs citations, anything involving secrets/PII (never send those to Codex), and the final review of every Codex result.
+- Rules: self-contained prompt from the template in `docs/codex-wsl.md` (file scope, measurable done-when, no commit/push), `workspace-write` sandbox in a fresh clone on a feature branch, hard timeout, small diffs; Claude runs fmt/clippy/tests, pushes, opens the PR and names the engine in the PR body. Codex never pushes. Headless shell only, never GUI input.
+- Gemini is not installed (the user may install it, see `docs/codex-wsl.md`). On a usage-limit error: stop routing for the session, note it in `docs/HANDOFF.md`, fall back to Claude.
 
 ## Rules (must be followed)
 1. **Read-only principle**: Do not modify or delete game files, saves, or the install folder. Open saves only as copies. The code's StateSource is also read-only.

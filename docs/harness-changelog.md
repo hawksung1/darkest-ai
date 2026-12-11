@@ -8,6 +8,7 @@ Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes a
 - Unconfirmed: branch protection and default branch (needs repo admin; see `docs/git-workflow.md` "Repository settings"). The release workflow has not run yet (first tag will test it).
 
 ## 2026-12-10 Codex plugin routing policy (optional)
+- [meaning] 2026-12-11: Codex routing now targets headless WSL Codex first (`docs/codex-wsl.md`), plugin route optional; table note updated. Requested by the head; pending user approval and opus/high review.
 - [meaning] Added a "Codex routing" section and a table note to CLAUDE.md (hiring criteria): when the OpenAI Codex plugin is installed and ready, eligible work goes to Codex first to save Claude tokens; safety-critical, PC-tool, cited-web-research and secret/PII work stays on Claude. Approving party: pending head/user approval (requested by the head; needs the usual opus/high review).
 - Added `docs/codex-integration.md` (setup, verify, privacy, limits, review gate OFF, fallback); added `codex-dispatcher` guidance to team-lead and docs-lead (instructions only, tools unchanged); added a Codex section to the harness-maintenance skill.
 - Confirmed (plugin README, fetched 2026-12-07): install commands, command list, flags, requirements, review-gate drain warning, Apache-2.0. Unconfirmed: that the plugin works in this project's environment; it is NOT installed or verified. User must install it and run `codex login`.

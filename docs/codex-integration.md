@@ -1,6 +1,6 @@
 # Codex plugin integration (optional cost saver)
 
-Status: not installed, not verified (see `docs/HANDOFF.md`). Source: the plugin README at github.com/openai/codex-plugin-cc (Apache-2.0), read 2026-12-07.
+Status: the Claude plugin is not installed (optional). **The primary route is now headless Codex in the user's WSL: `docs/codex-wsl.md`.** Source: the plugin README at github.com/openai/codex-plugin-cc (Apache-2.0), read 2026-12-07.
 
 ## What it is
 The OpenAI Codex plugin for Claude Code adds slash commands and a subagent that delegate work to the Codex CLI. Routing suitable work there saves Claude token cost. Usage counts against the user's Codex limits.
