@@ -1,0 +1,77 @@
+scene 1280x720 scale 0.8500 panel 943.0,14.0 323.0x374.0
+highlight 342.5,497.5 56.0x58.0
+highlight 715.5,250.0 90.0x200.0
+highlight 393.0,497.5 56.0x58.0
+highlight 819.5,250.0 90.0x200.0
+rect 342.5,497.5 56.0x58.0 r5.1 fill - stroke #deb25cff@2.6
+rect 715.5,250.0 90.0x200.0 r5.1 fill - stroke #deb25cff@2.6
+rect 716.0,233.0 46.0x15.0 r7.5 fill #deb25cff stroke -
+text 721.0,244.0 10.0px SemiBold #181008ff w35.6 "1 · 46%"
+rect 393.0,497.5 56.0x58.0 r5.1 fill - stroke #cdcdd7d2@1.7
+rect 819.5,250.0 90.0x200.0 r5.1 fill - stroke #cdcdd7d2@1.7
+rect 820.0,233.0 47.0x15.0 r7.5 fill #cdcdd7d2 stroke -
+text 825.0,244.0 10.0px SemiBold #181008ff w36.5 "2 · 27%"
+rect 943.0,14.0 323.0x374.0 r6.8 fill #100d0bd6 stroke #b08a4ae6@1.3
+rect 1210.0,30.0 44.0x18.0 r9.0 fill #deb25cff stroke -
+text 1215.0,43.0 10.0px SemiBold #181008ff w33.7 "Advice"
+text 955.0,44.0 14.0px SemiBold #ece5d6ff w79.3 "DD-Advisor"
+text 955.0,64.0 10.0px Regular #a89e8eff w70.9 "Win probability"
+text 955.0,84.0 12.0px Regular #ece5d6ff w28.4 "Fight"
+rect 1033.0,76.0 88.0x7.0 r3.5 fill #ffffff1e stroke -
+rect 1033.0,76.0 73.0x7.0 r3.5 fill #deb25ce6 stroke -
+rect 1183.0,71.0 71.0x16.0 r8.0 fill #ce7624eb stroke -
+text 1188.0,83.0 10.0px SemiBold #181008ff w60.7 "uncalibrated"
+text 1128.0,84.0 13.0px SemiBold #ece5d6ff w29.6 "83%"
+text 1033.0,97.0 9.0px Regular #a89e8eff w51.7 "sample data"
+text 955.0,118.0 12.0px Regular #ece5d6ff w59.5 "Expedition"
+rect 1033.0,110.0 88.0x7.0 r3.5 fill #ffffff1e stroke -
+rect 1033.0,110.0 53.7x7.0 r3.5 fill #deb25ce6 stroke -
+rect 1183.0,105.0 71.0x16.0 r8.0 fill #ce7624eb stroke -
+text 1188.0,117.0 10.0px SemiBold #181008ff w60.7 "uncalibrated"
+text 1128.0,118.0 13.0px SemiBold #ece5d6ff w26.9 "61%"
+text 1033.0,131.0 9.0px Regular #a89e8eff w51.7 "sample data"
+text 955.0,152.0 12.0px Regular #ece5d6ff w57.5 "Campaign"
+rect 1033.0,144.0 88.0x7.0 r3.5 fill #ffffff1e stroke -
+text 1128.0,152.0 13.0px SemiBold #ece5d6ff w20.3 "n/a"
+rect 954.9,163.0 299.2x1.0 r0.0 fill #b08a4a5a stroke -
+text 1213.0,179.0 10.0px Regular #a89e8eff w40.9 "policy %"
+text 955.0,179.0 10.0px Regular #a89e8eff w108.3 "Recommended actions"
+rect 949.8,184.0 309.4x21.0 r3.4 fill #deb25c24 stroke -
+rect 973.6,201.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
+rect 973.6,201.1 129.0x3.0 r0.0 fill #ba342ac8 stroke -
+text 955.0,198.0 12.0px SemiBold #a89e8eff w5.1 "1"
+text 1226.0,198.0 12.0px SemiBold #deb25cff w27.7 "46%"
+text 974.0,198.0 12.0px SemiBold #deb25cff w96.9 "smite → enemy 1"
+rect 973.6,223.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
+rect 973.6,223.1 75.7x3.0 r0.0 fill #ba342ac8 stroke -
+text 955.0,220.0 12.0px SemiBold #a89e8eff w7.5 "2"
+text 1228.0,220.0 12.0px Regular #ece5d6ff w25.9 "27%"
+text 974.0,220.0 12.0px Regular #ece5d6ff w148.9 "stunning_blow → enemy 2"
+rect 973.6,245.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
+rect 973.6,245.1 30.9x3.0 r0.0 fill #ba342ac8 stroke -
+text 955.0,242.0 12.0px SemiBold #a89e8eff w7.6 "3"
+text 1233.0,242.0 12.0px Regular #ece5d6ff w21.5 "11%"
+text 974.0,242.0 12.0px Regular #ece5d6ff w92.7 "bulwark_of_faith"
+rect 973.6,267.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
+rect 973.6,267.1 22.4x3.0 r0.0 fill #ba342ac8 stroke -
+text 955.0,264.0 12.0px SemiBold #a89e8eff w8.0 "4"
+text 1235.0,264.0 12.0px Regular #ece5d6ff w19.2 "8%"
+text 974.0,264.0 12.0px Regular #ece5d6ff w120.2 "divine_grace → ally 3"
+rect 973.6,289.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
+rect 973.6,289.1 14.0x3.0 r0.0 fill #ba342ac8 stroke -
+text 955.0,286.0 12.0px SemiBold #a89e8eff w7.5 "5"
+text 1235.0,286.0 12.0px Regular #ece5d6ff w19.1 "5%"
+text 974.0,286.0 12.0px Regular #ece5d6ff w85.3 "Move to rank 2"
+rect 973.6,312.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
+rect 973.6,312.1 5.6x3.0 r0.0 fill #ba342ac8 stroke -
+text 955.0,308.0 12.0px SemiBold #a89e8eff w7.7 "6"
+text 1235.0,308.0 12.0px Regular #ece5d6ff w19.1 "2%"
+text 974.0,308.0 12.0px Regular #ece5d6ff w53.1 "Pass turn"
+rect 973.6,334.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
+rect 973.6,334.1 2.8x3.0 r0.0 fill #ba342ac8 stroke -
+text 955.0,330.0 12.0px SemiBold #a89e8eff w6.9 "7"
+text 1237.0,330.0 12.0px Regular #ece5d6ff w16.7 "1%"
+text 974.0,330.0 12.0px Regular #ece5d6ff w40.8 "Retreat"
+rect 954.9,343.0 299.2x1.0 r0.0 fill #b08a4a5a stroke -
+text 955.0,358.0 10.0px Regular #a89e8eff w103.1 "value +0.42  ·  3.4 ms"
+text 955.0,373.0 9.0px Regular #a89e8eff w172.5 "Demo highlight positions (not calibrated)"

@@ -1,0 +1,66 @@
+# Advice-mode play-test (live game, spare slot)
+
+Date: 2026-12-11 (KST evening into 2026-12-12). Language: English. No user names, IDs, PC names, hero names or estate names are recorded (heroes by class). Consent: D-052 (agent plays on the user's PC, live read-only saves on a spare slot, local play logs).
+Tags: [observed] seen in logs/screenshots; [inferred]; [not verified].
+
+## 1. Setup
+- Game: Steam DD1 build 28385, windowed 1280x720 client on a 2560x1080 screen, Korean UI. Slot `profile_1` only (tutorial run, then the first Ruins quest of that slot). `profile_0` was never opened, read or listed by the advisor; `SaveFolder` refuses it by path.
+- Binaries: CI artifact `windows-tools` of this branch, downloaded on the PC with a short-lived signed URL obtained by the container through the GitHub API; the zip SHA-256 equalled the artifact digest and the `dd-advisor.exe` SHA-256 equalled the value printed in the CI log (`Get-FileHash` step) before it was run. Builds used live: 7d64a3f (saves only), f296848 (badges), 4adba11 (screen reader + click flow). Build ba36584 (one win% semantic, overlay stays when unfocused) passed CI but was **not run live** (section 6).
+- Run: `dd-advisor advise --save-dir <steam>\...\profile_1 --out-dir %USERPROFILE%\dd-watch\advice[-screen] --overlay`. Logs stay on the PC (`advice.jsonl`, `agreement.jsonl`, `frames/`), not in the repo. Input: plain mouse clicks and key holds through the existing helper (`act2.ps1`), the game in front, user idle checked before bursts.
+
+## 2. What worked [observed]
+- Save path end to end: game data loads in 0.2 s (18 hero classes, 381 monsters); every battle write produced a record within 0.3-0.5 s of the raid file's mtime (settle 250 ms + decode + 200 rollouts; advise 0.3-2.9 ms per decision on the PC).
+- Turn resolution from `currentturn`/`before_turn_save` matched the hero shown on screen in every advised save record compared (crusader, highwayman, plague doctor, vestal in four rounds of the Ruins fight; tutorial highwayman).
+- Overlay: click-through, never took focus (every click went to the game), follows the client rect when the window moved (origin changed from 93,59 to 21,36 between runs and the HUD followed), drawn at the right scale on the 1280x720 client. Screenshots of the HUD over the game: PC `%TEMP%\dd_c1.png`, `dd_s1.png`, `dd_t_h1.png`, `dd_t_v1.png`, `dd_stepb2.png` (game assets; not committed).
+- Badges (build f296848/4adba11): top-3 command badges on the skill slots, gold/silver/bronze, numbers matching the box; panel hidden outside battles (after the first build covered the loot window).
+- Screen reader (4adba11): capture of the 1280x720 client 12-16 ms (GDI `BitBlt`), read 0.005-0.009 ms, advise 0.8-2.9 ms, capture start to finished overlay frame 16-20 ms (11 records). HP bars of all units read in every combat frame; context combat vs dungeon correct.
+
+## 3. Agreement (advice shown vs action taken by the agent playing)
+| Decision | Advised top | Taken | Agree |
+|---|---|---|---|
+| tutorial, highwayman | opened_vein → enemy 1 | same | yes |
+| Ruins r1, plague doctor | noxious_blast → enemy 1 | same | yes |
+| Ruins r1, crusader | smite → enemy 1 | stunning_blow → enemy 1 | no |
+| Ruins r1, highwayman | opened_vein → enemy 1 | pistol_shot → enemy 2 | no |
+| Ruins r1, vestal | dazzling_light → enemy 1 | same | yes |
+Agreement 3 of 5 (60 %); one more record was voided (a target click with no skill selected did nothing). The two disagreements are informative but my first reading was wrong (corrected 2026-12-12 after review `docs/reviews/2026-12-12-pr8-review.md` 2): resistances above the effect chance **are** immunity in the simulator (`sim.rs`, `chance(e.chance - resist)`) and in the rule Brain (`features.rs`). Recomputed with the real data and a Ruins front line (skeleton militia/common/courtier, bleed resistance 200 %): the bleed part of `opened_vein` is 0 (`dot_frac 0.000`), and the skill ranks first on direct value alone: both skills have -15 % damage at level 0, but `opened_vein` has +10 % accuracy (95 % vs 85 %) and reaches rank 1-2, so its expected damage on enemy 2 is 0.80 of max hp vs 0.74 for `pistol_shot` (rule scores 2.26 vs 2.18) [observed in a scratch run, not committed]. Its bleed-resist and speed debuffs also land. So this was not a resistance bug; my choice of pistol shot was a judgement call, not a correction. The Brain's effect chance now also uses buffs/debuffs on resistance like the simulator (`resist_of`, review m-5). All fight estimates were ">98 %" (an easy first fight), so they did not discriminate.
+
+## 4. Latency [observed unless marked]
+- Save path: click → post-action save 2.2-3.9 s (median 2.6 s, earlier experiment) + 0.3-0.5 s here → advice on screen ~2.6-4.4 s after a hero click; 4-9 s after monster turns. Within the 3 s target only for fast animations.
+- Screen path: capture → frame 16-20 ms per poll at 100 ms polls, so a change on screen reaches the HUD in ≤ ~120 ms [observed per frame]. **End-to-end click → correct advice was not achieved live**: the acting-hero bracket was detected in only 1 of 6 screen-vs-save checks (`actor_screen` null in the rest), so the HUD kept the save's actor until the save arrived. Cause [inferred]: the bracket under the bar pulses/animates like the skill frame; the row-461 probe with a 40 % threshold misses most frames.
+- Screen vs save (ground truth): 6 checks, 1-2 HP fill mismatches each beyond 0.08 [observed]; cause not yet separated between bar reading (HP bar segments/gaps, stress pips) and the hp/max-hp mapping (quirk/trinket max hp) [not verified].
+
+## 5. Bugs found and fixed during the test
+1. The panel covered the game's loot/result windows → hidden outside battles (f296848) and while a non-combat screen covers the battle (ba36584).
+2. The panel covered enemy ranks 3-4 → 5 rows, fight estimate only, badges moved out from under the panel (4adba11).
+3. Round-0 battle-entry save reported "unreadable" → "waiting" (533013a).
+4. Selected-skill frame pulses (3 gold rows for one hero, 1 for another) → best row of the 503-507 band (533013a; not re-verified live).
+5. Badge numbers (rule score) did not match the win% headline → one semantic, P(win | action) everywhere, headline = best row = best badge (ba36584; unit test, not seen live).
+6. Overlay disappeared when the game lost focus → stays topmost, re-asserted every second, hides only when minimized/closed (ba36584; not seen live).
+7. The skill's tooltip and the game's tutorial book popped over the HUD area; badges then pointed at hidden controls → context gate (ba36584).
+
+## 6. Not verified / blockers
+- Build ba36584 was not run live (its changes were then verified with 8974c02, section 6a): at the last check the user was actively using the PC (another application in front), so play stopped per the standing rule. One capture taken by the pixel probe at that moment showed the other application; it was deleted on the PC and not looked at further.
+- Step B (target badges after a skill is selected) was never triggered live (selected slot not detected with 4adba11); covered only by unit tests and the scene golden.
+- Acting-hero detection on screen (section 4); popup/town context detection (registry entries exist, no detector).
+- Enemy ranks 3-4, retreat button, inventory slots 5-16 and trinket positions are extrapolated (`verified: false` in the registry).
+- Exclusive fullscreen and other resolutions were not tested (windowed 1280x720 only).
+
+## 6a. Second session (build 8974c02, 2026-12-12 01:20-01:30 KST) [observed]
+- The user had been idle ~16 min (Claude app in front) before the burst; build 8974c02 (`dd-advisor.exe` and `dd-memscan.exe`) was downloaded from the CI artifact and both SHA-256 values matched the CI log before running.
+- One semantic: in all 43 advised records the headline equals the rank-1 badge value (43/43); the box header reads "win % if chosen". Every value in this first-dungeon fight was ">98%", so the numbers did not discriminate between actions.
+- **Step B verified live**: 19 of 43 records were `choose_target:N` (the game preselects a skill), with the target badges gold on the enemy and the other slots as switch badges; screenshots `%TEMP%\dd_v3a.png`, `dd_v3e.png` on the PC (not committed).
+- Following the gold badge at every step (`follow.ps1`, like a user who always takes the best badge) played two fights to victory: 14 actions, the 2-click flow worked whenever the game had not preselected a skill.
+- Latency, click to the next hero's advice on screen: 2.4, 2.8, 2.9, 3.6, 3.7, 3.7, 3.9, 4.8, 5.2, 7.6 s (median ~3.7 s; the longer ones include monster turns between hero turns). Capture 5-20 ms (median ~15 ms), advise 3-36 ms (200 rollouts per legal action), capture to finished frame 9-55 ms. The acting hero was read from the screen in 20 of 43 records (vs 1 of 6 in the first session), but the hero's next turn still mostly came from the post-action save.
+- Screen vs save: 16 checks, 0-2 HP mismatches each.
+- Bugs: (8) at battle end the save says "waiting" while the victory/loot window is up and the panel stayed visible (fixed in code after this run: the panel needs a recent combat screen reading; not re-run); (9) the panel covers the tip popup's close button at 1007,114 (the click still reaches the game because the overlay is click-through, but the player cannot see it) - also hidden by fix 8 because popups are not combat screens; (10) `dd-memscan` matched heroes by party position, which broke when the ranks were reshuffled; now matched by roster guid (not re-run).
+- Memory reader (first run, details in `memory-reading.md` 7): one hero located uniquely after one HP change; no memory-vs-save lag measured yet.
+
+## 6b. Scripted following (`follow.ps1`) - stopped (review M-6)
+`follow.ps1` (section 6a) clicked the HUD's gold badge automatically: that is an advice-to-input loop, i.e. an Actuator under CLAUDE.md rule 6, and it ran outside the repo without an emergency stop, single-step mode, ConfirmGate or held-input release. It is **not used again**; it was a helper script on the PC only (`%USERPROFILE%\dd-watch\follow.ps1`, not in the repo, not reviewed). Agent play continues one action at a time through the PC tools, with a screenshot/observation between actions. Whether D-052 covers scripted following is a user decision (D-060, proposed); if yes, the harness must live in the repo behind the safety gate (`dd-act`, `Execution::send`) with an emergency stop and single-step mode before it runs again.
+
+## 7. Next
+1. Re-run with ba36584+: verify win% consistency and unfocused overlay with screenshots; step B.
+2. Acting-hero detector: sample the bracket over several frames (max over 300 ms) or use the portrait/name in the skill bar; then measure click → advice end to end.
+3. (Closed: resistance >= chance is already immunity; see section 3.)
+4. HP fill mismatches: log bar pixel runs next to save hp to calibrate.

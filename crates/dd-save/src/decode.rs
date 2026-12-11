@@ -73,7 +73,9 @@ impl DecodeError {
         match self {
             DecodeError::NotDson | DecodeError::Truncated(_) | DecodeError::DecoderPanic => true,
             DecodeError::TextJson(e) => e.is_retryable(),
-            DecodeError::Io(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound),
+            DecodeError::Io(e) => {
+                !matches!(e.kind(), std::io::ErrorKind::NotFound) && !fsio::is_link_refusal(e)
+            }
             DecodeError::UnknownField(_) | DecodeError::Tree(_) => false,
         }
     }

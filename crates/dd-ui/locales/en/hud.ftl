@@ -8,6 +8,7 @@ hud-section-actions = Recommended actions
 hud-actions-hint = policy %
 hud-actions-hint-rule = rule score
 hud-actions-hint-rank = rank order only
+hud-actions-hint-win = win % if chosen
 hud-actions-empty = No legal actions
 hud-pct = { $value }%
 hud-pct-above = >{ $value }%
@@ -48,9 +49,19 @@ mode-single-step = Single step
 mode-auto = Auto-play
 mode-stopped = Stopped
 
-note-save-only = Advice from saves only: no screen recognition, highlights off
+note-save-only = Advice from saves only (no screen recognition)
 note-demo = Demo: synthetic fight, rule Brain
 note-demo-anchors = Demo highlight positions (not calibrated)
+live-actor = Turn: { $class } (rank { $rank })
+live-not-in-battle = Not in battle: waiting for a fight
+live-waiting = Monster turn: waiting for the next save
+live-hero-stunned = Acting hero is stunned: no choice this turn
+live-unreadable = Save state not readable for advice (see log)
+live-plan-two = Plan: { $first } → { $second }
+live-plan-one = Plan: { $first }
+live-saturated = Win % saturated: no clear difference; order = Brain, top hp lost { $hp }%
+live-badge-unconfirmed = Best click ({ $clickable }) not shown: position not confirmed
+live-simplified-short = Simplified sim: buffs, cooldowns, DoTs not read
 note-emergency-stop = Emergency stop: all automation halted
 
 gate-needs-confirm = Confirm before running: { $action } ({ $details }), state #{ $version }

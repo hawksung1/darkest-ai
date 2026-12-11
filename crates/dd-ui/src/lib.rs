@@ -8,6 +8,7 @@
 //! source catalog. Nothing in this crate reads the screen or sends input.
 
 pub mod anchors;
+pub mod clickables;
 pub mod control;
 pub mod display;
 pub mod geom;

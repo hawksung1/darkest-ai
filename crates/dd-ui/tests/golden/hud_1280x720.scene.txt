@@ -4,14 +4,10 @@ highlight 678.4,273.6 96.0x216.0
 highlight 380.2,529.2 48.6x47.5
 highlight 787.2,273.6 96.0x216.0
 rect 326.4,529.2 48.6x47.5 r5.1 fill - stroke #deb25cff@2.6
-rect 326.0,513.0 46.0x15.0 r7.5 fill #deb25cff stroke -
-text 331.0,524.0 10.0px SemiBold #181008ff w35.6 "1 · 46%"
 rect 678.4,273.6 96.0x216.0 r5.1 fill - stroke #deb25cff@2.6
 rect 678.0,257.0 46.0x15.0 r7.5 fill #deb25cff stroke -
 text 683.0,268.0 10.0px SemiBold #181008ff w35.6 "1 · 46%"
 rect 380.2,529.2 48.6x47.5 r5.1 fill - stroke #cdcdd7d2@1.7
-rect 380.0,513.0 47.0x15.0 r7.5 fill #cdcdd7d2 stroke -
-text 385.0,524.0 10.0px SemiBold #181008ff w36.5 "2 · 27%"
 rect 787.2,273.6 96.0x216.0 r5.1 fill - stroke #cdcdd7d2@1.7
 rect 787.0,257.0 47.0x15.0 r7.5 fill #cdcdd7d2 stroke -
 text 792.0,268.0 10.0px SemiBold #181008ff w36.5 "2 · 27%"

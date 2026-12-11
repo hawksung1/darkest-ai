@@ -31,6 +31,38 @@ pub use locate::{
 /// Steam app id of Darkest Dungeon 1.
 pub const DD1_APP_ID: u32 = 262_060;
 
+/// The game executable relative to the install folder, as seen on the
+/// user's PC (Steam build 28385, 64-bit; 2026-12-12). Other layouts are
+/// refused (review 2026-12-12 B-2).
+pub const DD1_EXE_REL: &[&str] = &["_windows", "win64", "Darkest.exe"];
+
+/// Normalizes a Windows path for comparison: `\\?\` prefix dropped,
+/// separators unified, ASCII case folded.
+pub fn normalize_path(p: &str) -> String {
+    let p = p.strip_prefix(r"\\?\").unwrap_or(p);
+    p.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+/// Whether `out` lies inside (or is) one of the `forbidden` folders, on
+/// normalized text (callers pass canonical paths where they exist).
+pub fn path_inside_any(out: &str, forbidden: &[String]) -> bool {
+    let o = normalize_path(out);
+    forbidden.iter().any(|f| {
+        let f = normalize_path(f);
+        !f.is_empty() && (o == f || o.starts_with(&format!("{f}\\")))
+    })
+}
+
+/// Whether `image` (a process image path) is DD1's executable inside the
+/// detected install `game_dir`.
+pub fn is_dd1_image(image: &str, game_dir: &str) -> bool {
+    let want =
+        format!("{}\\{}", normalize_path(game_dir), DD1_EXE_REL.join("\\")).to_ascii_lowercase();
+    normalize_path(image) == want
+}
+
 /// The registry source for this platform: the real registry on Windows,
 /// nothing elsewhere.
 pub fn platform_registry() -> Box<dyn RegistrySource> {

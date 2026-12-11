@@ -237,3 +237,34 @@ fn a_profile_that_cannot_be_resolved_is_refused_not_trusted() {
     assert!(dd_save::folder::points_at_profile_zero(&loop_path));
     fs::remove_dir_all(&root).unwrap();
 }
+
+/// Review 2026-12-12 B-1: a save *file* in the spare slot that is a link to
+/// (or a hard link of) a `profile_0` file is refused at the handle level,
+/// although the folder itself passes every path check.
+#[cfg(unix)]
+#[test]
+fn file_links_into_profile_zero_are_refused_on_the_handle() {
+    use dd_save::LoadError;
+    let root = build_tree();
+    let remote = root.join("Steam/userdata/4242/262060/remote");
+    let zero = remote.join("profile_0/persist.game.json");
+    let one = remote.join("profile_1");
+    let folder = SaveFolder::open(&one, &ProfileSelector::new()).unwrap();
+    // The plain file in profile_1 loads.
+    assert!(folder.load(&SaveKind::Game).is_ok());
+    let refused = |r: Result<dd_save::Document, LoadError>| {
+        matches!(r, Err(LoadError::Folder(FolderError::LinkRefused(_))))
+    };
+    // Symbolic link to profile_0's file.
+    fs::remove_file(one.join("persist.game.json")).unwrap();
+    std::os::unix::fs::symlink(&zero, one.join("persist.game.json")).unwrap();
+    assert!(refused(folder.load(&SaveKind::Game)));
+    // Hard link of profile_0's file (no path check can see it).
+    fs::remove_file(one.join("persist.game.json")).unwrap();
+    fs::hard_link(&zero, one.join("persist.game.json")).unwrap();
+    assert!(refused(folder.load(&SaveKind::Game)));
+    // Also refused through the plain decoder entry point, without retries.
+    let e = dd_save::Document::read(&one.join("persist.game.json")).unwrap_err();
+    assert!(!e.is_retryable());
+    fs::remove_dir_all(&root).unwrap();
+}

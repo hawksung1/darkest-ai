@@ -1,0 +1,1168 @@
+//! Advice from the game's own save files ("advice mode", read-only).
+//!
+//! Pipeline: `persist.raid.json` + `persist.roster.json` (read-only, a spare
+//! slot only, never `profile_0`) -> [`BattleSnapshot`] -> whose turn is next
+//! ([`next_actor`]) -> a simulator [`BattleState`] at that hero's decision
+//! ([`battle_state`]) -> [`dd_core::Observation`] (logged) -> the Brain's
+//! ranking through `ranked_actions` (`enforce_legal`, CLAUDE.md rule 2) and
+//! the fight win probability ([`crate::advice::combat_model`]) -> a
+//! [`HudModel`] plus one [`AdviceRecord`] per decision (JSON line).
+//!
+//! What the save does not say is not guessed (rule 3): a hero without hit
+//! points, class, equipment ranks or skill levels, an unknown monster, or an
+//! initiative order that does not resolve to one acting hero gives no advice
+//! ([`AdviceStatus`] says why). What the simulator state leaves out on
+//! purpose is listed in [`LiveState::omitted`] and shown as a HUD note: buffs
+//! and debuffs, monster skill cooldowns, bleed/blight, marks, guards, quirks
+//! and trinkets are **not** copied from the save in this version, so the
+//! numbers are for a simplified fight.
+//!
+//! Turn order (`docs/research/save-timing-experiment.md` 2 and 4): the game
+//! writes the raid once after every actor's action; `currentturn` is the
+//! index, in the initiative list sorted by descending value, of the actor
+//! that has just acted (`before_turn_save = false`), or 0 with nobody acted
+//! yet at a round start (`before_turn_save = true`). So the next actor is
+//! index `currentturn + 1`, or `0` at a round start [inferred from three
+//! samples; unverified with stuns, summons, bonus turns].
+
+use std::path::Path;
+use std::time::Instant;
+
+use dd_brain::{Brain, ranked_actions};
+use dd_core::{Observation, ParamValue, Phase, Unit};
+use dd_save::views::{
+    BattleSnapshot, RaidView, RosterView, SnapshotIssue, SnapshotStatus, UnitKey,
+};
+use dd_save::{Document, ProfileSelector, SaveFolder, SaveKind};
+use dd_sim::state::{MAX_QUEUE, NO_SLOT, SIDE, TORCH_MAX, flag};
+use dd_sim::{BattleState, Content, HeroSpec, Outcome, Scenario, compile};
+use dd_ui::{HudModel, Message};
+
+use crate::advice::{AdviceOptions, combat_model_ordered};
+use crate::clickflow::{self, ClickStep};
+use crate::screen::{self, ScreenRead};
+use dd_ui::clickables::{self, ScreenContext};
+
+/// Who acts next, according to the save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NextActor {
+    /// A hero at this 0-based place in `party.heroes`.
+    Hero { party_index: usize, guid: i32 },
+    /// A monster (no advice; wait for the next write).
+    Monster { guid: i32 },
+    /// The stored turn index is past the end of the list (round end): wait.
+    RoundEnd,
+}
+
+/// Why no advice was produced for a save state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdviceStatus {
+    /// Advice for a hero's turn.
+    Advised,
+    /// Not in a battle (or a stale battle block).
+    NotInBattle,
+    /// A monster acts next, or the round is ending: wait for the next write.
+    Waiting,
+    /// The next hero is stunned: the game skips its decision.
+    HeroStunned,
+    /// The save could not be turned into a decision state; the text says
+    /// what was missing (never filled in by a guess).
+    Unreadable(String),
+}
+
+impl AdviceStatus {
+    /// Whether the overlay should show a panel for this status: only in a
+    /// battle (advice, waiting, stunned, unreadable). Outside battles the
+    /// panel would cover the game's own loot/result windows (play-test).
+    pub fn shows_panel(&self) -> bool {
+        !matches!(self, AdviceStatus::NotInBattle)
+    }
+
+    /// Short machine-readable name for logs.
+    pub fn name(&self) -> &'static str {
+        match self {
+            AdviceStatus::Advised => "advised",
+            AdviceStatus::NotInBattle => "not_in_battle",
+            AdviceStatus::Waiting => "waiting",
+            AdviceStatus::HeroStunned => "hero_stunned",
+            AdviceStatus::Unreadable(_) => "unreadable",
+        }
+    }
+}
+
+/// Reads the battle snapshot of a save folder (read-only). The folder is
+/// opened through [`SaveFolder::open`] with the default selector, so any
+/// path leading into `profile_0` is refused.
+pub fn read_snapshot(dir: &Path) -> Result<BattleSnapshot, String> {
+    let folder = SaveFolder::open(dir, &ProfileSelector::new()).map_err(|e| format!("{e:?}"))?;
+    let raid_doc = folder
+        .load(&SaveKind::Raid)
+        .map_err(|e| format!("raid: {e:?}"))?;
+    let roster_doc = folder
+        .load(&SaveKind::Roster)
+        .map_err(|e| format!("roster: {e:?}"))?;
+    snapshot_from_docs(&raid_doc, &roster_doc)
+}
+
+/// [`BattleSnapshot`] from decoded raid and roster documents.
+pub fn snapshot_from_docs(raid: &Document, roster: &Document) -> Result<BattleSnapshot, String> {
+    let rv = RaidView::new(raid).map_err(|e| format!("raid view: {e:?}"))?;
+    let ro = RosterView::new(roster).map_err(|e| format!("roster view: {e:?}"))?;
+    Ok(BattleSnapshot::new(&rv, Some(&ro)).with_builds(raid.build(), roster.build()))
+}
+
+/// The actor after the stored turn (module docs). `Err` when the order
+/// cannot be resolved (missing values, unknown units).
+pub fn next_actor(snap: &BattleSnapshot) -> Result<NextActor, String> {
+    let order = snap.initiative_by_value();
+    if order.is_empty() {
+        return Err("empty initiative list".into());
+    }
+    if order.iter().any(|s| s.value.is_none()) {
+        return Err("initiative value unreadable".into());
+    }
+    let turn = snap.current_turn.ok_or("currentturn unreadable")?;
+    let before = snap.before_turn_save.ok_or("before_turn_save unreadable")?;
+    if turn < 0 {
+        return Err(format!("negative currentturn {turn}"));
+    }
+    let next = if before { turn } else { turn + 1 } as usize;
+    let Some(slot) = order.get(next) else {
+        return Ok(NextActor::RoundEnd);
+    };
+    match slot.unit {
+        UnitKey::Hero(guid) => {
+            let party_index = snap
+                .heroes
+                .iter()
+                .position(|h| h.guid == guid)
+                .ok_or_else(|| format!("hero guid {guid} not in party"))?;
+            Ok(NextActor::Hero { party_index, guid })
+        }
+        UnitKey::Enemy(guid) => Ok(NextActor::Monster { guid }),
+    }
+}
+
+/// A simulator state built from a snapshot, at the acting hero's decision.
+#[derive(Debug, Clone)]
+pub struct LiveState {
+    pub state: BattleState,
+    /// Save facts deliberately not copied into the state (shown as a note).
+    pub omitted: Vec<&'static str>,
+    /// Simulator fidelity notes from compiling the fight (non-strict).
+    pub unsupported: Vec<String>,
+    pub approximated: Vec<String>,
+}
+
+/// Hit points from the save are floats; the simulator uses integers. A
+/// fractional value is rounded up (a unit at 2.4 HP survives 2 damage).
+fn hp_i16(hp: f32) -> i16 {
+    hp.max(0.0).ceil().min(f32::from(i16::MAX)) as i16
+}
+
+fn is_corpse_class(id: &str) -> bool {
+    id.starts_with("corpse")
+}
+
+/// Builds the decision state for the hero at `party_index` (who must be the
+/// next actor). Every required value must be readable; nothing is defaulted.
+pub fn battle_state(
+    c: &Content,
+    snap: &BattleSnapshot,
+    party_index: usize,
+) -> Result<LiveState, String> {
+    battle_state_with(c, snap, party_index, false)
+}
+
+/// [`battle_state`]; with `allow_screen_actor` the acting hero may differ
+/// from the save's next actor (it was read from the screen, and the save
+/// has not caught up yet).
+pub fn battle_state_with(
+    c: &Content,
+    snap: &BattleSnapshot,
+    party_index: usize,
+    allow_screen_actor: bool,
+) -> Result<LiveState, String> {
+    if snap.heroes.is_empty() || snap.heroes.len() > SIDE {
+        return Err(format!("{} heroes in the party", snap.heroes.len()));
+    }
+    let mut heroes = Vec::new();
+    for h in &snap.heroes {
+        let class = h
+            .class_id
+            .clone()
+            .ok_or_else(|| format!("hero {} class unreadable", h.index))?;
+        let hp =
+            h.hp.ok_or_else(|| format!("hero {} hp unreadable", h.index))?;
+        let stress = h
+            .stress
+            .ok_or_else(|| format!("hero {} stress unreadable", h.index))?;
+        let rank = |v: Option<i32>, what: &str| -> Result<u8, String> {
+            let v = v.ok_or_else(|| format!("hero {} {what} unreadable", h.index))?;
+            u8::try_from(v).map_err(|_| format!("hero {} {what} {v} out of range", h.index))
+        };
+        let weapon_level = rank(h.weapon_rank, "weapon_rank")?;
+        let armour_level = rank(h.armour_rank, "armour_rank")?;
+        if h.combat_skills.is_empty() {
+            return Err(format!("hero {} has no readable combat skills", h.index));
+        }
+        if h.combat_skills.len() > 4 {
+            // The abomination stores its beast-form skills in the same list;
+            // forms are not modelled, so no advice rather than a guess.
+            return Err(format!(
+                "hero {} has {} selected skills (forms not modelled)",
+                h.index,
+                h.combat_skills.len()
+            ));
+        }
+        let mut skills = Vec::new();
+        for (id, lvl) in &h.combat_skills {
+            let lvl = lvl.ok_or_else(|| format!("hero {} skill {id} level unreadable", h.index))?;
+            let lvl = u8::try_from(lvl).map_err(|_| format!("skill {id} level {lvl}"))?;
+            skills.push((id.clone(), lvl));
+        }
+        heroes.push(HeroSpec {
+            class,
+            weapon_level,
+            armour_level,
+            skills,
+            hp: Some(hp_i16(hp)),
+            stress: stress.round().clamp(0.0, f32::from(i16::MAX)) as i16,
+        });
+    }
+    // Enemies still in the fight (positive hp), list order = rank order.
+    let mut enemies = Vec::new();
+    for e in &snap.enemies {
+        let hp =
+            e.hp.ok_or_else(|| format!("enemy {} hp unreadable", e.index))?;
+        if hp <= 0.0 {
+            continue;
+        }
+        let class = e
+            .monster_class
+            .clone()
+            .ok_or_else(|| format!("enemy {} class unreadable", e.index))?;
+        enemies.push((e, class, hp));
+    }
+    if enemies.is_empty() {
+        return Err("no enemy with positive hp".into());
+    }
+    if enemies.len() > SIDE {
+        return Err(format!("{} enemies", enemies.len()));
+    }
+    let torch = snap
+        .torchlight
+        .filter(|t| t.is_finite())
+        .map(|t| t.round().clamp(0.0, f32::from(TORCH_MAX)) as u8);
+    let sc = Scenario {
+        heroes,
+        monsters: enemies.iter().map(|(_, id, _)| id.clone()).collect(),
+        max_rounds: None,
+        allow_retreat: false,
+        torch,
+    };
+    let compiled = compile(c, &sc, false).map_err(|e| format!("simulator: {e}"))?;
+    let mut s = compiled.template;
+    for (h, spec_slot) in snap.heroes.iter().zip(0usize..) {
+        if h.stunned.is_some_and(|v| v > 0) {
+            s.flags[spec_slot] |= flag::STUNNED;
+        }
+    }
+    for (i, (e, class, hp)) in enemies.iter().enumerate() {
+        let slot = SIDE + i;
+        let max = s.max_hp[slot];
+        s.hp[slot] = hp_i16(*hp).min(max.max(1)).max(1);
+        if is_corpse_class(class) {
+            s.flags[slot] |= flag::CORPSE;
+        }
+        if e.stunned.is_some_and(|v| v > 0) {
+            s.flags[slot] |= flag::STUNNED;
+        }
+    }
+    // Round and the rest of this round's queue after the acting hero.
+    let round = snap.round.ok_or("round unreadable")?;
+    s.round = u16::try_from(round.max(1)).map_err(|_| format!("round {round}"))?;
+    let order = snap.initiative_by_value();
+    let turn = snap.current_turn.ok_or("currentturn unreadable")?;
+    let before = snap.before_turn_save.ok_or("before_turn_save unreadable")?;
+    let next = if before { turn } else { turn + 1 } as usize;
+    let actor_guid = snap.heroes[party_index].guid;
+    let actor_key = UnitKey::Hero(actor_guid);
+    // Where the rest of the round starts: after the actor. With the actor
+    // from the save that is `next`; with an actor from the screen (the save
+    // lags by one action) it is the actor's place in the sorted order, or
+    // the save's `next` when the actor is not found there.
+    let after = if order.get(next).map(|o| o.unit) == Some(actor_key) {
+        next + 1
+    } else if !allow_screen_actor {
+        return Err("the given hero is not the next actor".into());
+    } else {
+        order
+            .iter()
+            .position(|o| o.unit == actor_key)
+            .map_or(next, |j| j + 1)
+    };
+    let mut queue = Vec::new();
+    for o in order.iter().skip(after).filter(|o| o.unit != actor_key) {
+        let slot = match o.unit {
+            UnitKey::Hero(g) => snap.heroes.iter().position(|h| h.guid == g),
+            UnitKey::Enemy(g) => enemies
+                .iter()
+                .position(|(e, _, _)| e.battle_guid == Some(g))
+                .map(|i| SIDE + i),
+        };
+        // Units no longer in the fight (dead enemies) simply drop out.
+        if let Some(slot) = slot {
+            queue.push(slot as u8);
+        }
+    }
+    if queue.len() > MAX_QUEUE {
+        return Err("initiative queue too long".into());
+    }
+    s.queue = [NO_SLOT; MAX_QUEUE];
+    s.queue[..queue.len()].copy_from_slice(&queue);
+    s.queue_len = queue.len() as u8;
+    s.queue_pos = 0;
+    s.actor = party_index as u8;
+    s.outcome = Outcome::Ongoing;
+    let mut omitted = vec!["buffs", "monster cooldowns", "bleed/blight", "marks/guards"];
+    if snap.heroes.iter().any(|h| !h.buffs.is_empty())
+        || snap.enemies.iter().any(|e| !e.buffs.is_empty())
+    {
+        omitted.insert(0, "active buffs present");
+    }
+    Ok(LiveState {
+        state: s,
+        omitted,
+        unsupported: compiled.report.unsupported,
+        approximated: compiled.report.approximated,
+    })
+}
+
+/// Overwrites hit points with the screen's HP bar fills (ratio x maximum
+/// hp from the data). Returns notes on units the screen and the state do
+/// not agree on (a bar missing where the save has a unit, or the reverse);
+/// those units keep the save's value.
+pub fn apply_screen_hp(s: &mut BattleState, screen: &ScreenRead) -> Vec<String> {
+    let mut notes = Vec::new();
+    for side in 0..2 {
+        let bars = if side == 0 {
+            &screen.hero_hp
+        } else {
+            &screen.enemy_hp
+        };
+        let line: Vec<usize> = s.line[side][..s.line_len[side] as usize]
+            .iter()
+            .map(|&x| x as usize)
+            .collect();
+        for (r, bar) in bars.iter().enumerate() {
+            // Rank r+1 is the unit at list position r (size-1 units).
+            let slot = line.get(r).copied().filter(|&sl| s.occupied(sl));
+            match (slot, bar) {
+                (Some(sl), Some(ratio)) => {
+                    let max = f32::from(s.max_hp[sl]);
+                    let hp = (ratio * max).round().clamp(0.0, max) as i16;
+                    if side == 0 {
+                        s.hp[sl] = hp;
+                        if hp == 0 {
+                            s.flags[sl] |= flag::DEATHS_DOOR;
+                        }
+                    } else {
+                        // A visible bar is a living unit: at least 1 hp.
+                        s.hp[sl] = hp.max(1);
+                    }
+                }
+                (Some(_), None) => notes.push(format!(
+                    "{} rank {}: no bar on screen, save value kept",
+                    if side == 0 { "hero" } else { "enemy" },
+                    r + 1
+                )),
+                (None, Some(_)) => notes.push(format!(
+                    "{} rank {}: bar on screen, no unit in the save",
+                    if side == 0 { "hero" } else { "enemy" },
+                    r + 1
+                )),
+                (None, None) => {}
+            }
+        }
+    }
+    notes
+}
+
+/// The `dd-core` observation of a decision state (unit ids are internal
+/// class ids; maximum hp comes from the game data through the simulator).
+pub fn observation(c: &Content, s: &BattleState) -> Observation {
+    let mut obs = Observation::empty(Phase::Combat);
+    for side in 0..2 {
+        for &slot in &s.line[side][..s.line_len[side] as usize] {
+            let slot = slot as usize;
+            if !s.occupied(slot) {
+                continue;
+            }
+            let hero = side == 0;
+            let id = if hero {
+                c.heroes[s.class[slot] as usize].id.clone()
+            } else {
+                c.monsters[s.class[slot] as usize].id.clone()
+            };
+            let u = Unit {
+                id,
+                rank: s.rank_of(slot),
+                hp: i32::from(s.hp[slot]),
+                max_hp: i32::from(s.max_hp[slot]),
+                stress: i32::from(s.stress[slot]),
+                is_hero: hero,
+            };
+            if hero {
+                obs.heroes.push(u);
+            } else {
+                obs.enemies.push(u);
+            }
+        }
+    }
+    obs.torch = (s.torch <= TORCH_MAX).then_some(i32::from(s.torch));
+    obs
+}
+
+/// FNV-1a 64 over the decision-relevant facts of a snapshot (round, turn,
+/// units with hp/stress/stun, initiative). Same state -> same hash, so a
+/// rewrite that changed nothing is not a new decision.
+pub fn state_hash(snap: &BattleSnapshot) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for b in bytes {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    let opt_i = |v: Option<i32>| v.unwrap_or(i32::MIN).to_le_bytes();
+    let opt_f = |v: Option<f32>| v.map_or(u32::MAX, f32::to_bits).to_le_bytes();
+    eat(&opt_i(snap.round));
+    eat(&opt_i(snap.current_turn));
+    eat(&[snap.before_turn_save.map_or(2, u8::from)]);
+    for hero in &snap.heroes {
+        eat(&hero.guid.to_le_bytes());
+        eat(&opt_f(hero.hp));
+        eat(&opt_f(hero.stress));
+        eat(&opt_i(hero.stunned));
+        eat(&opt_i(hero.performing_turn));
+    }
+    for e in &snap.enemies {
+        eat(&opt_i(e.battle_guid));
+        eat(e.monster_class.as_deref().unwrap_or("").as_bytes());
+        eat(&opt_f(e.hp));
+        eat(&opt_i(e.stunned));
+        eat(&opt_i(e.performing_turn));
+    }
+    for i in &snap.initiative {
+        let (side, g) = match i.unit {
+            UnitKey::Hero(g) => (0u8, g),
+            UnitKey::Enemy(g) => (1u8, g),
+        };
+        eat(&[side]);
+        eat(&g.to_le_bytes());
+        eat(&opt_f(i.value));
+    }
+    h
+}
+
+/// One ranked action as logged.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoggedAction {
+    pub rank: usize,
+    /// `skill`, `move`, `pass`, `retreat`.
+    pub kind: String,
+    /// Skill id for skills.
+    pub skill: Option<String>,
+    /// Target rank (1-4) or move rank, when the action has one.
+    pub target: Option<i64>,
+    /// `enemy` / `ally` for targeted skills.
+    pub side: Option<String>,
+    /// The Brain's score (rule score for the rule Brain).
+    pub score: f32,
+    /// P(win | this action now) from rollouts, when computed.
+    pub win_p: Option<f32>,
+    /// Mean share of party max hp lost / hero deaths per fight in those
+    /// rollouts (the secondary signal when win rates saturate).
+    pub hp_lost: Option<f32>,
+    pub deaths: Option<f32>,
+}
+
+impl LoggedAction {
+    /// Compact text form, e.g. `skill:smite@enemy1`, `move:2`, `pass`.
+    pub fn short(&self) -> String {
+        match (self.kind.as_str(), &self.skill, self.target) {
+            ("skill", Some(id), Some(t)) if t > 0 => {
+                format!("skill:{id}@{}{t}", self.side.as_deref().unwrap_or(""))
+            }
+            ("skill", Some(id), _) => format!("skill:{id}"),
+            (k, _, Some(t)) => format!("{k}:{t}"),
+            (k, _, None) => k.to_owned(),
+        }
+    }
+}
+
+/// One line of the advice log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdviceRecord {
+    /// Running number within one run of the advisor (starts at 1).
+    pub decision_id: u64,
+    /// Wall clock, ms since the Unix epoch.
+    pub unix_ms: u128,
+    /// Modification time of `persist.raid.json`, ms since the epoch.
+    pub raid_mtime_ms: Option<u128>,
+    pub state_hash: u64,
+    pub status: AdviceStatus,
+    pub round: Option<i32>,
+    pub current_turn: Option<i32>,
+    pub before_turn_save: Option<bool>,
+    /// Acting hero (party index, class id).
+    pub actor: Option<(usize, String)>,
+    pub ranked: Vec<LoggedAction>,
+    /// Fight win probability with its 95 % interval and rollout counts.
+    pub win_p: Option<f32>,
+    pub win_ci95: Option<(f32, f32)>,
+    pub rollouts: u32,
+    pub rollouts_valid: u32,
+    /// Brain ranking time.
+    pub brain_ms: Option<f32>,
+    /// Snapshot -> advice total time.
+    pub advise_ms: f32,
+    pub omitted: Vec<&'static str>,
+    pub unsupported: usize,
+    pub approximated: usize,
+    pub observation: Option<Observation>,
+    /// `save` (save files only) or `screen+save` (acting hero and HP bars
+    /// from the screen, the rest from the last save).
+    pub source: &'static str,
+    /// The screen reading used, if any.
+    pub screen: Option<ScreenRead>,
+    /// Click step of the badges (`choose_command` / `choose_target:N`).
+    pub step: String,
+    /// Badges shown: (clickable, rank, value).
+    pub badges: Vec<(String, u8, Option<f32>)>,
+    /// Screen context and its full clickable registry: (name, scored by the
+    /// advice, position verified).
+    pub context: &'static str,
+    pub registry: Vec<(&'static str, bool, bool)>,
+    /// Screen notes where the screen and the save state disagree.
+    pub screen_notes: Vec<String>,
+    /// The win estimates do not separate the actions (all intervals
+    /// overlap); rows keep the Brain's order.
+    pub saturated: bool,
+    /// Named latencies in ms, filled by the caller (capture, read, advise,
+    /// present).
+    pub latency: Vec<(&'static str, f32)>,
+}
+
+fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn json_opt<T: std::fmt::Display>(v: Option<T>) -> String {
+    v.map_or_else(|| "null".to_owned(), |x| x.to_string())
+}
+
+fn json_f32(v: Option<f32>) -> String {
+    match v {
+        Some(x) if x.is_finite() => format!("{x:.4}"),
+        _ => "null".into(),
+    }
+}
+
+impl AdviceRecord {
+    /// The record as one JSON object (no trailing newline). Hand-written so
+    /// the app needs no serialization dependency; strings are escaped.
+    pub fn to_json(&self) -> String {
+        let ranked: Vec<String> = self
+            .ranked
+            .iter()
+            .map(|a| {
+                format!(
+                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"win_p\":{},\"hp_lost\":{},\"deaths\":{}}}",
+                    a.rank,
+                    json_str(&a.short()),
+                    json_str(&a.kind),
+                    a.skill.as_deref().map_or("null".into(), json_str),
+                    json_opt(a.target),
+                    a.side.as_deref().map_or("null".into(), json_str),
+                    json_f32(Some(a.score)),
+                    json_f32(a.win_p),
+                    json_f32(a.hp_lost),
+                    json_f32(a.deaths),
+                )
+            })
+            .collect();
+        let actor = match &self.actor {
+            Some((i, class)) => format!("{{\"party_index\":{i},\"class\":{}}}", json_str(class)),
+            None => "null".into(),
+        };
+        let reason = match &self.status {
+            AdviceStatus::Unreadable(r) => json_str(r),
+            _ => "null".into(),
+        };
+        let ci = match self.win_ci95 {
+            Some((lo, hi)) => format!("[{},{}]", json_f32(Some(lo)), json_f32(Some(hi))),
+            None => "null".into(),
+        };
+        let omitted: Vec<String> = self.omitted.iter().map(|o| json_str(o)).collect();
+        let units = |v: &[Unit]| -> String {
+            let items: Vec<String> = v
+                .iter()
+                .map(|u| {
+                    format!(
+                        "{{\"id\":{},\"rank\":{},\"hp\":{},\"max_hp\":{},\"stress\":{}}}",
+                        json_str(&u.id),
+                        u.rank,
+                        u.hp,
+                        u.max_hp,
+                        u.stress
+                    )
+                })
+                .collect();
+            format!("[{}]", items.join(","))
+        };
+        let obs = match &self.observation {
+            Some(o) => format!(
+                "{{\"heroes\":{},\"enemies\":{},\"torch\":{}}}",
+                units(&o.heroes),
+                units(&o.enemies),
+                json_opt(o.torch)
+            ),
+            None => "null".into(),
+        };
+        let screen = match &self.screen {
+            Some(r) => {
+                let bars = |v: &[Option<f32>; 4]| {
+                    let items: Vec<String> = v.iter().map(|x| json_f32(*x)).collect();
+                    format!("[{}]", items.join(","))
+                };
+                format!(
+                    "{{\"context\":{},\"hero_hp\":{},\"enemy_hp\":{},\"acting_hero_rank\":{},\"selected_slot\":{}}}",
+                    json_str(r.context.name()),
+                    bars(&r.hero_hp),
+                    bars(&r.enemy_hp),
+                    json_opt(r.acting_hero_rank),
+                    json_opt(r.selected_slot)
+                )
+            }
+            None => "null".into(),
+        };
+        let badges: Vec<String> = self
+            .badges
+            .iter()
+            .map(|(a, r, v)| {
+                format!(
+                    "{{\"clickable\":{},\"rank\":{r},\"value\":{}}}",
+                    json_str(a),
+                    json_f32(*v)
+                )
+            })
+            .collect();
+        let registry: Vec<String> = self
+            .registry
+            .iter()
+            .map(|(n, scored, verified)| {
+                format!(
+                    "{{\"name\":{},\"scored\":{scored},\"verified\":{verified}}}",
+                    json_str(n)
+                )
+            })
+            .collect();
+        let snotes: Vec<String> = self.screen_notes.iter().map(|n| json_str(n)).collect();
+        let lat: Vec<String> = self
+            .latency
+            .iter()
+            .map(|(k, v)| format!("{}:{}", json_str(k), json_f32(Some(*v))))
+            .collect();
+        let extra = format!(
+            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"saturated\":{},\"latency_ms\":{{{}}}",
+            json_str(self.source),
+            screen,
+            json_str(&self.step),
+            badges.join(","),
+            json_str(self.context),
+            registry.join(","),
+            snotes.join(","),
+            self.saturated,
+            lat.join(",")
+        );
+        let base = format!(
+            "{{\"decision_id\":{},\"unix_ms\":{},\"raid_mtime_ms\":{},\"state_hash\":\"{:016x}\",\"status\":{},\"reason\":{},\"round\":{},\"current_turn\":{},\"before_turn_save\":{},\"actor\":{},\"ranked\":[{}],\"win_p\":{},\"win_ci95\":{},\"rollouts\":{},\"rollouts_valid\":{},\"brain_ms\":{},\"advise_ms\":{},\"omitted\":[{}],\"sim_unsupported\":{},\"sim_approximated\":{},\"observation\":{}}}",
+            self.decision_id,
+            self.unix_ms,
+            json_opt(self.raid_mtime_ms),
+            self.state_hash,
+            json_str(self.status.name()),
+            reason,
+            json_opt(self.round),
+            json_opt(self.current_turn),
+            json_opt(self.before_turn_save),
+            actor,
+            ranked.join(","),
+            json_f32(self.win_p),
+            ci,
+            self.rollouts,
+            self.rollouts_valid,
+            json_f32(self.brain_ms),
+            json_f32(Some(self.advise_ms)),
+            omitted.join(","),
+            self.unsupported,
+            self.approximated,
+            obs,
+        );
+        format!("{}{}}}", &base[..base.len() - 1], extra)
+    }
+}
+
+/// Advice for one snapshot: the HUD model (with a status line when there is
+/// no advice) and the log record (decision id and times filled by the
+/// caller).
+pub fn advise<B: Brain + ?Sized>(
+    brain: &B,
+    c: &Content,
+    snap: &BattleSnapshot,
+    opts: AdviceOptions,
+) -> (HudModel, AdviceRecord) {
+    advise_live(brain, c, snap, None, opts)
+}
+
+fn anchor_name(a: dd_ui::AnchorId) -> String {
+    clickables::all()
+        .iter()
+        .find(|k| k.id == a)
+        .map_or_else(|| format!("{a:?}"), |k| k.name.to_owned())
+}
+
+/// Advice from the last save plus, when given, the current screen reading:
+/// the acting hero and HP bars come from the screen (fast, ~0.1-0.3 s
+/// after the game shows them), everything else from the save. Badges
+/// follow the click step seen on screen ([`crate::clickflow`]).
+pub fn advise_live<B: Brain + ?Sized>(
+    brain: &B,
+    c: &Content,
+    snap: &BattleSnapshot,
+    screen: Option<&ScreenRead>,
+    opts: AdviceOptions,
+) -> (HudModel, AdviceRecord) {
+    let t0 = Instant::now();
+    let screen = screen.filter(|r| r.context == screen::Context::Combat);
+    let mut rec = AdviceRecord {
+        decision_id: 0,
+        unix_ms: 0,
+        raid_mtime_ms: None,
+        state_hash: state_hash(snap),
+        status: AdviceStatus::NotInBattle,
+        round: snap.round,
+        current_turn: snap.current_turn,
+        before_turn_save: snap.before_turn_save,
+        actor: None,
+        ranked: Vec::new(),
+        win_p: None,
+        win_ci95: None,
+        rollouts: 0,
+        rollouts_valid: 0,
+        brain_ms: None,
+        advise_ms: 0.0,
+        omitted: Vec::new(),
+        unsupported: 0,
+        approximated: 0,
+        observation: None,
+        source: if screen.is_some() {
+            "screen+save"
+        } else {
+            "save"
+        },
+        screen: screen.copied(),
+        step: "none".into(),
+        badges: Vec::new(),
+        context: if screen.is_some() {
+            "combat"
+        } else {
+            "unknown"
+        },
+        registry: Vec::new(),
+        screen_notes: Vec::new(),
+        saturated: false,
+        latency: Vec::new(),
+    };
+    let status_model = |key: &'static str| {
+        let mut m = HudModel::empty();
+        m.notes = vec![Message::new(key), Message::new("note-save-only")];
+        m
+    };
+    let finish = |mut rec: AdviceRecord, m: HudModel| {
+        rec.advise_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        (m, rec)
+    };
+    if snap.status != SnapshotStatus::Live {
+        rec.status = AdviceStatus::NotInBattle;
+        return finish(rec, status_model("live-not-in-battle"));
+    }
+    if snap.issues.iter().any(|i| {
+        matches!(
+            i,
+            SnapshotIssue::RosterMissing | SnapshotIssue::PartyUnreadable
+        )
+    }) {
+        rec.status = AdviceStatus::Unreadable("party or roster unreadable".into());
+        return finish(rec, status_model("live-unreadable"));
+    }
+    // Battle-entry write: enemies listed, initiative not final yet
+    // (save-timing experiment 2.4); the round-start write follows ~4 s
+    // later. Waiting, not unreadable (play-test).
+    if snap.round == Some(0) && screen.and_then(|r| r.acting_hero_rank).is_none() {
+        rec.status = AdviceStatus::Waiting;
+        return finish(rec, status_model("live-waiting"));
+    }
+    // The acting hero: from the screen when it shows one (the save lags by
+    // an action), else from the save's turn order.
+    let screen_actor = screen
+        .and_then(|r| r.acting_hero_rank)
+        .map(|r| usize::from(r) - 1)
+        .filter(|&i| i < snap.heroes.len());
+    let party_index = match (screen_actor, next_actor(snap)) {
+        (Some(i), _) => i,
+        (None, Err(e)) => {
+            rec.status = AdviceStatus::Unreadable(e);
+            return finish(rec, status_model("live-unreadable"));
+        }
+        (None, Ok(NextActor::Monster { .. } | NextActor::RoundEnd)) => {
+            rec.status = AdviceStatus::Waiting;
+            return finish(rec, status_model("live-waiting"));
+        }
+        (None, Ok(NextActor::Hero { party_index, .. })) => party_index,
+    };
+    let hero = &snap.heroes[party_index];
+    rec.actor = Some((party_index, hero.class_id.clone().unwrap_or_default()));
+    if hero.stunned.is_some_and(|v| v > 0) {
+        rec.status = AdviceStatus::HeroStunned;
+        return finish(rec, status_model("live-hero-stunned"));
+    }
+    let mut live = match battle_state_with(c, snap, party_index, screen_actor.is_some()) {
+        Ok(l) => l,
+        Err(e) => {
+            rec.status = AdviceStatus::Unreadable(e);
+            return finish(rec, status_model("live-unreadable"));
+        }
+    };
+    if let Some(r) = screen {
+        rec.screen_notes = apply_screen_hp(&mut live.state, r);
+    }
+    rec.observation = Some(observation(c, &live.state));
+    rec.omitted = live.omitted.clone();
+    rec.unsupported = live.unsupported.len();
+    rec.approximated = live.approximated.len();
+    let (mut model, details) = combat_model_ordered(brain, c, &live.state, opts);
+    let order = &details.order;
+    // The same ranking the model shows (deterministic), in the model's row
+    // order, for the log.
+    let ranked = ranked_actions(brain, c, &live.state);
+    rec.ranked = order
+        .iter()
+        .filter_map(|&j| ranked.get(j))
+        .enumerate()
+        .map(|(i, r)| {
+            let p = &r.action.params;
+            let s = |k: &str| match p.get(k) {
+                Some(ParamValue::Str(v)) => Some(v.clone()),
+                _ => None,
+            };
+            let n = |k: &str| match p.get(k) {
+                Some(ParamValue::Int(v)) => Some(*v),
+                _ => None,
+            };
+            let side = model
+                .actions
+                .get(i)
+                .and_then(|row| match row.label.key.as_ref() {
+                    "action-skill-enemy" => Some("enemy".to_owned()),
+                    "action-skill-ally" => Some("ally".to_owned()),
+                    _ => None,
+                });
+            LoggedAction {
+                rank: i + 1,
+                kind: r.action.kind.clone(),
+                skill: s("id"),
+                target: n("target").or_else(|| n("rank")),
+                side,
+                score: r.score,
+                win_p: (model.score_kind == dd_ui::ScoreKind::WinIfChosen)
+                    .then(|| model.actions.get(i).and_then(|a| a.prob))
+                    .flatten(),
+                hp_lost: details.stats.get(i).and_then(|st| st.hp_lost_share()),
+                deaths: details.stats.get(i).and_then(|st| st.deaths_per_fight()),
+            }
+        })
+        .collect();
+    rec.brain_ms = model.latency_ms;
+    let fight = &model.win[0];
+    rec.win_p = fight.p;
+    rec.win_ci95 = fight.ci95;
+    if let Some(dd_ui::model::EstimateSource::SimRollout { n, valid, .. }) = fight.source {
+        rec.rollouts = n;
+        rec.rollouts_valid = valid;
+    }
+    rec.status = AdviceStatus::Advised;
+    // Click flow: badges for the step seen on screen (no screen: the first
+    // click), at most three, the best always among them.
+    let step = match screen.and_then(|r| r.selected_slot) {
+        Some(k @ 1..=4) => ClickStep::ChooseTarget { slot: k },
+        _ => ClickStep::ChooseCommand,
+    };
+    rec.step = match step {
+        ClickStep::ChooseCommand => "choose_command".into(),
+        ClickStep::ChooseTarget { slot } => format!("choose_target:{slot}"),
+    };
+    let badges = clickflow::badges(&model.actions, step, 3);
+    rec.badges = badges
+        .iter()
+        .filter(|h| h.badge)
+        .map(|h| (anchor_name(h.anchor), h.rank, h.prob))
+        .collect();
+    let scored: Vec<dd_ui::AnchorId> = model
+        .actions
+        .iter()
+        .flat_map(|a| a.highlights.iter().copied())
+        .collect();
+    rec.context = "combat";
+    rec.registry = clickables::registry(ScreenContext::Combat)
+        .iter()
+        .map(|k| (k.name, scored.contains(&k.id), k.verified))
+        .collect();
+    model.badges = Some(badges);
+    let plan = clickflow::plan(&model.actions);
+    // Two short notes keep the panel low enough not to cover the back
+    // enemy ranks at 720p (play-test finding); the rest is in the log.
+    model.notes = vec![
+        Message::new("live-actor")
+            .arg("class", hero.class_id.as_deref().unwrap_or("?"))
+            .arg("rank", party_index + 1),
+    ];
+    rec.saturated = details.saturated;
+    if details.saturated {
+        // Honest display (review M-4): the win numbers do not separate the
+        // actions; the order is the Brain's, and the hp lost is shown.
+        let hp = details
+            .stats
+            .first()
+            .and_then(|st| st.hp_lost_share())
+            .map_or_else(|| "n/a".to_owned(), |v| format!("{:.0}", v * 100.0));
+        model
+            .notes
+            .insert(0, Message::new("live-saturated").arg("hp", hp));
+    }
+    if live.omitted.contains(&"active buffs present") {
+        model.notes.push(Message::new("live-simplified-short"));
+    }
+    if let Some(b) = rec.badges.first()
+        && clickables::all()
+            .iter()
+            .any(|k| k.name == b.0 && !k.verified)
+    {
+        model
+            .notes
+            .push(Message::new("live-badge-unconfirmed").arg("clickable", b.0.clone()));
+    }
+    // Live mode shows the fight estimate only: expedition and campaign
+    // are always "n/a" today and the rows pushed the panel over the back
+    // enemy ranks (play-test).
+    model.win.truncate(1);
+    if let Some(p) = plan {
+        model.notes.insert(0, p);
+    }
+    finish(rec, model)
+}
+
+/// Polls a save folder (read-only, metadata only between writes) and hands
+/// out a snapshot once a new write cluster has settled: the game writes
+/// roster, raid and game within ~30 ms (save-timing experiment 2.1), so the
+/// files are read only after their modification times have been unchanged
+/// for `settle`. Decoding failures (a file caught mid-replace) are retried
+/// at the next poll.
+#[derive(Debug)]
+pub struct SaveWatch {
+    folder: SaveFolder,
+    settle: std::time::Duration,
+    seen: Option<(Option<std::time::SystemTime>, Option<std::time::SystemTime>)>,
+    pending_since: Option<Instant>,
+    delivered: bool,
+}
+
+/// A snapshot from [`SaveWatch::poll`] with the raid file's modification
+/// time.
+#[derive(Debug, Clone)]
+pub struct WatchedSnapshot {
+    pub snapshot: BattleSnapshot,
+    pub raid_mtime_ms: Option<u128>,
+}
+
+fn ms_since_epoch(t: std::time::SystemTime) -> Option<u128> {
+    t.duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis())
+}
+
+impl SaveWatch {
+    /// Opens `dir` (refused for `profile_0`, see [`SaveFolder::open`]).
+    pub fn new(dir: &Path, settle: std::time::Duration) -> Result<SaveWatch, String> {
+        let folder =
+            SaveFolder::open(dir, &ProfileSelector::new()).map_err(|e| format!("{e:?}"))?;
+        folder.verify().map_err(|e| format!("{e:?}"))?;
+        Ok(SaveWatch {
+            folder,
+            settle,
+            seen: None,
+            pending_since: None,
+            delivered: false,
+        })
+    }
+
+    fn mtimes(
+        &self,
+    ) -> Result<(Option<std::time::SystemTime>, Option<std::time::SystemTime>), String> {
+        let list = self.folder.list().map_err(|e| format!("{e:?}"))?;
+        let get = |k: SaveKind| list.iter().find(|f| f.kind == k).and_then(|f| f.modified);
+        Ok((get(SaveKind::Raid), get(SaveKind::Roster)))
+    }
+
+    /// One poll. `Some(Ok)` = a settled new state (the first poll delivers
+    /// the current state); `None` = nothing new yet.
+    pub fn poll(&mut self) -> Option<Result<WatchedSnapshot, String>> {
+        let now = match self.mtimes() {
+            Ok(m) => m,
+            Err(e) => return Some(Err(e)),
+        };
+        if self.seen != Some(now) {
+            self.seen = Some(now);
+            self.pending_since = Some(Instant::now());
+            self.delivered = false;
+            return None;
+        }
+        if self.delivered {
+            return None;
+        }
+        let since = self.pending_since?;
+        if since.elapsed() < self.settle {
+            return None;
+        }
+        match read_snapshot(self.folder.path()) {
+            Ok(snapshot) => {
+                self.delivered = true;
+                Some(Ok(WatchedSnapshot {
+                    snapshot,
+                    raid_mtime_ms: now.0.and_then(ms_since_epoch),
+                }))
+            }
+            // Caught mid-write: try again next poll (not delivered).
+            Err(e) => {
+                self.pending_since = Some(Instant::now());
+                Some(Err(e))
+            }
+        }
+    }
+}
+
+/// How a screen reading compares with the save written after it (the save
+/// is the ground truth, ~2.6 s later).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenCheck {
+    /// Acting hero rank read on screen / next hero rank by the save.
+    pub actor_screen: Option<u8>,
+    pub actor_save: Option<u8>,
+    /// (unit, screen fill, save fill) for every unit compared.
+    pub hp: Vec<(String, f32, f32)>,
+    /// Units whose fill differs by more than [`HP_TOLERANCE`].
+    pub hp_mismatches: usize,
+}
+
+/// Bar fill tolerance: one bar pixel is 1.5 % of the width; the game
+/// rounds hp for display.
+pub const HP_TOLERANCE: f32 = 0.08;
+
+fn hero_max_hp(c: &Content, h: &dd_save::views::SnapshotHero) -> Option<f32> {
+    let class = c.hero(h.class_id.as_deref()?)?;
+    let lvl = usize::try_from(h.armour_rank?).ok()?;
+    let a = c.heroes[class as usize]
+        .armours
+        .get(lvl)
+        .copied()
+        .flatten()?;
+    Some(f32::from(a.hp))
+}
+
+/// Compares a screen reading with a save snapshot.
+pub fn screen_vs_save(c: &Content, snap: &BattleSnapshot, r: &ScreenRead) -> ScreenCheck {
+    let mut out = ScreenCheck {
+        actor_screen: r.acting_hero_rank,
+        actor_save: match next_actor(snap) {
+            Ok(NextActor::Hero { party_index, .. }) => u8::try_from(party_index + 1).ok(),
+            _ => None,
+        },
+        hp: Vec::new(),
+        hp_mismatches: 0,
+    };
+    for (i, h) in snap.heroes.iter().enumerate().take(4) {
+        if let (Some(fill), Some(hp), Some(max)) = (r.hero_hp[i], h.hp, hero_max_hp(c, h)) {
+            let save = (hp / max).clamp(0.0, 1.0);
+            out.hp.push((format!("hero_{}", i + 1), fill, save));
+        }
+    }
+    for (i, e) in snap.enemies_with_positive_hp().enumerate().take(4) {
+        let max = e
+            .monster_class
+            .as_deref()
+            .and_then(|m| c.monster(m))
+            .and_then(|m| c.monsters[m as usize].hp);
+        if let (Some(fill), Some(hp), Some(max)) = (r.enemy_hp[i], e.hp, max) {
+            let save = (hp / f32::from(max)).clamp(0.0, 1.0);
+            out.hp.push((format!("enemy_{}", i + 1), fill, save));
+        }
+    }
+    out.hp_mismatches = out
+        .hp
+        .iter()
+        .filter(|(_, a, b)| (a - b).abs() > HP_TOLERANCE)
+        .count();
+    out
+}
+
+impl ScreenCheck {
+    /// One JSON line (`kind: screen_vs_save`).
+    pub fn to_json(&self, unix_ms: u128, screen_age_ms: Option<u128>) -> String {
+        let hp: Vec<String> = self
+            .hp
+            .iter()
+            .map(|(u, a, b)| {
+                format!(
+                    "{{\"unit\":{},\"screen\":{},\"save\":{}}}",
+                    json_str(u),
+                    json_f32(Some(*a)),
+                    json_f32(Some(*b))
+                )
+            })
+            .collect();
+        format!(
+            "{{\"kind\":\"screen_vs_save\",\"unix_ms\":{unix_ms},\"screen_age_ms\":{},\"actor_screen\":{},\"actor_save\":{},\"hp\":[{}],\"hp_mismatches\":{}}}",
+            json_opt(screen_age_ms),
+            json_opt(self.actor_screen),
+            json_opt(self.actor_save),
+            hp.join(","),
+            self.hp_mismatches
+        )
+    }
+}

@@ -1,9 +1,703 @@
-//! The shipped `dd-advisor` executable: config, overlay HUD, hotkeys, capture,
-//! input and thread wiring. Placeholder until Phase 1/2 work starts.
+//! The shipped `dd-advisor` executable.
+//!
+//! `dd-advisor advise`: read-only advice mode. Watches a spare save slot
+//! (never `profile_0`), and after every new battle write shows the rule
+//! Brain's ranked actions and the fight win probability: as a click-through
+//! overlay over the game window (Windows, `--overlay`), as one PNG per
+//! decision, and as one JSON line per decision in `advice.jsonl`.
+//! `--once DIR` advises a copy of a save folder once (offline testing).
+//! Nothing is ever written to the save or game folders.
 
-fn main() {
+use std::cell::RefCell;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use dd_app::advice::AdviceOptions;
+use dd_app::live::{self, AdviceRecord, SaveWatch};
+use dd_app::screen::{self, ScreenRead};
+use dd_brain::RuleBrain;
+use dd_sim::{Content, SimRules};
+use dd_ui::{AnchorSet, Catalog, FontSet, HudModel, LayoutOptions, Renderer, render_hud};
+
+const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [options]
+
+  --save-dir DIR     spare save slot to watch (read-only; profile_0 is refused)
+  --once DIR         advise the save files in DIR once and exit (e.g. a copy)
+  --game-dir DIR     game install (read-only; default $DD_GAME_DIR or Steam detection)
+  --out-dir DIR      advice.jsonl and frames/ go here (default logs\\advice next to
+                     the exe; never inside the save or game folders)
+  --seconds N        how long to watch (default 900)
+  --rollouts N       simulator rollouts for the fight win probability (default 200)
+  --size WxH         PNG frame size (default 1280x720)
+  --no-png           do not write PNG frames
+  --settle-ms N      wait until the save files are unchanged this long (default 250)
+  --overlay          Windows: show the HUD over the game window (click-through)
+  --hide-in-background  hide the overlay while another window is in front
+                     (default: stays over the game; hidden only when the
+                     game is minimized or closed)
+  --locale TAG       catalog locale (default en)
+  --no-screen        with --overlay: do not read the game screen (saves only)";
+
+#[derive(Debug)]
+struct Args {
+    save_dir: Option<PathBuf>,
+    once: Option<PathBuf>,
+    game_dir: PathBuf,
+    out_dir: PathBuf,
+    seconds: u64,
+    rollouts: u32,
+    size: (u32, u32),
+    png: bool,
+    settle_ms: u64,
+    overlay: bool,
+    hide_in_background: bool,
+    locale: String,
+    /// Read the game screen (overlay mode) as the fast live source.
+    screen: bool,
+}
+
+/// The game install from `$DD_GAME_DIR`, else Steam detection (registry +
+/// `libraryfolders.vdf`); empty when neither finds it (then `Session::new`
+/// reports it).
+fn default_game_dir() -> PathBuf {
+    std::env::var_os("DD_GAME_DIR")
+        .map(PathBuf::from)
+        .or_else(|| detection().game_dir)
+        .unwrap_or_default()
+}
+
+fn detection() -> dd_save::steam::Detection {
+    dd_save::steam::detect_system(&dd_save::steam::SteamConfig::default())
+}
+
+/// The default output folder: `logs/advice` next to the executable.
+fn default_out_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("logs").join("advice")))
+        .unwrap_or_else(|| PathBuf::from("logs").join("advice"))
+}
+
+fn canon_text(p: &Path) -> String {
+    // The deepest existing ancestor, canonicalized, plus the rest.
+    let mut cur = p.to_path_buf();
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&cur) {
+            let mut c = c;
+            for r in rest.iter().rev() {
+                c.push(r);
+            }
+            return c.to_string_lossy().into_owned();
+        }
+        match (cur.file_name().map(|f| f.to_owned()), cur.parent()) {
+            (Some(f), Some(parent)) => {
+                rest.push(f);
+                cur = parent.to_path_buf();
+            }
+            _ => return p.to_string_lossy().into_owned(),
+        }
+    }
+}
+
+/// Refuses an output folder inside the Steam save tree, any `profile_N`
+/// folder, the save folder being read or the game install (review
+/// 2026-12-12 M-5: rule 1, nothing is written there).
+fn check_out_dir(out: &Path, save_dir: Option<&Path>, game_dir: &Path) -> Result<(), String> {
+    let det = detection();
+    let mut forbidden: Vec<String> = det
+        .accounts
+        .iter()
+        .filter_map(|a| a.remote_dir.as_deref().map(canon_text))
+        .collect();
+    if let Some(s) = save_dir {
+        forbidden.push(canon_text(s));
+        if let Some(remote) = s.parent() {
+            forbidden.push(canon_text(remote));
+        }
+    }
+    if !game_dir.as_os_str().is_empty() {
+        forbidden.push(canon_text(game_dir));
+    }
+    let o = canon_text(out);
+    let mentions_save_tree = dd_save::folder::path_mentions_profile_zero(out)
+        || o.to_ascii_lowercase().contains("262060");
+    if mentions_save_tree || dd_save::steam::path_inside_any(&o, &forbidden) {
+        return Err(format!(
+            "--out-dir {} is inside the save or game folders; choose another folder",
+            out.display()
+        ));
+    }
+    Ok(())
+}
+
+fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut a = Args {
+        save_dir: None,
+        once: None,
+        game_dir: default_game_dir(),
+        out_dir: default_out_dir(),
+        seconds: 900,
+        rollouts: 200,
+        size: (1280, 720),
+        png: true,
+        settle_ms: 250,
+        overlay: false,
+        hide_in_background: false,
+        locale: "en".into(),
+        screen: true,
+    };
+    while let Some(arg) = it.next() {
+        let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
+        match arg.as_str() {
+            "--save-dir" => a.save_dir = Some(PathBuf::from(val("--save-dir")?)),
+            "--once" => a.once = Some(PathBuf::from(val("--once")?)),
+            "--game-dir" => a.game_dir = PathBuf::from(val("--game-dir")?),
+            "--out-dir" => a.out_dir = PathBuf::from(val("--out-dir")?),
+            "--seconds" => a.seconds = val("--seconds")?.parse().map_err(|_| "bad --seconds")?,
+            "--rollouts" => {
+                a.rollouts = val("--rollouts")?.parse().map_err(|_| "bad --rollouts")?
+            }
+            "--size" => {
+                let v = val("--size")?;
+                let (w, h) = v.split_once(['x', 'X']).ok_or("--size wants WxH")?;
+                let w: u32 = w.parse().map_err(|_| "bad width")?;
+                let h: u32 = h.parse().map_err(|_| "bad height")?;
+                if !(64..=16384).contains(&w) || !(64..=16384).contains(&h) {
+                    return Err("--size out of range (64..16384)".into());
+                }
+                a.size = (w, h);
+            }
+            "--no-png" => a.png = false,
+            "--settle-ms" => {
+                a.settle_ms = val("--settle-ms")?.parse().map_err(|_| "bad --settle-ms")?
+            }
+            "--overlay" => a.overlay = true,
+            "--show-in-background" => a.hide_in_background = false,
+            "--hide-in-background" => a.hide_in_background = true,
+            "--locale" => a.locale = val("--locale")?,
+            "--no-screen" => a.screen = false,
+            "-h" | "--help" => return Err(String::new()),
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    if a.save_dir.is_some() == a.once.is_some() {
+        return Err("give exactly one of --save-dir and --once".into());
+    }
+    Ok(a)
+}
+
+fn unix_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// Everything the advise loop owns.
+struct Session {
+    content: Content,
+    brain: RuleBrain,
+    opts: AdviceOptions,
+    cat: Catalog,
+    renderer: Renderer,
+    layout: LayoutOptions,
+    /// Show the overlay panel (false outside battles).
+    visible: bool,
+    log: File,
+    out_dir: PathBuf,
+    png: bool,
+    size: (u32, u32),
+    next_id: u64,
+    last_hash: Option<u64>,
+    model: HudModel,
+    /// Last save snapshot (structure and ground truth).
+    save: Option<live::WatchedSnapshot>,
+    /// Last screen reading, its coarse key and when it was taken.
+    screen: Option<(ScreenRead, Instant)>,
+    screen_key: Option<screen::ScreenKey>,
+    /// A record waiting for the render time of its frame (overlay path).
+    pending: Option<(AdviceRecord, Instant)>,
+    /// Write the record at the next rendered frame instead of at once.
+    defer_log: bool,
+}
+
+impl Session {
+    fn new(args: &Args) -> Result<Session, String> {
+        let t0 = Instant::now();
+        let data = dd_data::load_dir(&args.game_dir)
+            .map_err(|e| format!("game data at {}: {e}", args.game_dir.display()))?;
+        let content = Content::from_game_data(&data, SimRules::fallback());
+        eprintln!(
+            "game data loaded in {:.1} s ({} heroes, {} monsters)",
+            t0.elapsed().as_secs_f32(),
+            content.heroes.len(),
+            content.monsters.len()
+        );
+        std::fs::create_dir_all(args.out_dir.join("frames"))
+            .map_err(|e| format!("creating {}: {e}", args.out_dir.display()))?;
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(args.out_dir.join("advice.jsonl"))
+            .map_err(|e| format!("opening advice.jsonl: {e}"))?;
+        let cat = Catalog::for_locale(&args.locale);
+        #[allow(unused_mut)]
+        let mut fonts = FontSet::embedded();
+        #[cfg(any(windows, feature = "win32-typecheck"))]
+        if cat.locale() != "en"
+            && let Some(bytes) = dd_ui::win32::system_hangul_font()
+        {
+            let _ = fonts.add_fallback(bytes);
+        }
+        let mut model = HudModel::empty();
+        model.notes = vec!["live-not-in-battle".into()];
+        Ok(Session {
+            content,
+            brain: RuleBrain::default(),
+            opts: AdviceOptions {
+                rollouts: args.rollouts,
+                // Badges, rows and the headline are all P(win | action).
+                win_per_action: true,
+                ..AdviceOptions::default()
+            },
+            cat,
+            renderer: Renderer::new(fonts),
+            layout: LayoutOptions {
+                max_rows: 5,
+                ..LayoutOptions::default()
+            },
+            visible: false,
+            log,
+            out_dir: args.out_dir.clone(),
+            png: args.png,
+            size: args.size,
+            next_id: 1,
+            last_hash: None,
+            model,
+            save: None,
+            screen: None,
+            screen_key: None,
+            pending: None,
+            defer_log: false,
+        })
+    }
+
+    /// A new save: logs how the last screen reading compares with it
+    /// (ground truth), then advises from it (with the last screen reading,
+    /// if any). Returns true when the HUD changed.
+    fn on_snapshot(&mut self, w: live::WatchedSnapshot) -> bool {
+        let hash = live::state_hash(&w.snapshot);
+        if self.last_hash == Some(hash) {
+            return false;
+        }
+        self.last_hash = Some(hash);
+        if let Some((r, at)) = &self.screen
+            && w.snapshot.is_live()
+            && r.context == screen::Context::Combat
+        {
+            let check = live::screen_vs_save(&self.content, &w.snapshot, r);
+            let line = check.to_json(unix_ms(), Some(at.elapsed().as_millis()));
+            if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
+                eprintln!("warning: advice log: {e}");
+            }
+        }
+        self.save = Some(w);
+        self.advise(Vec::new(), Instant::now())
+    }
+
+    /// A new screen reading (only kept when its coarse key changed).
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn on_screen(
+        &mut self,
+        r: ScreenRead,
+        started: Instant,
+        timings: Vec<(&'static str, f32)>,
+    ) -> bool {
+        let key = r.key();
+        if self.screen_key == Some(key) {
+            if let Some(s) = &mut self.screen {
+                s.1 = started;
+            }
+            return false;
+        }
+        self.screen_key = Some(key);
+        self.screen = Some((r, started));
+        if r.context != screen::Context::Combat {
+            // A popup, the dungeon or a menu covers the battle: the badges
+            // would point at the wrong things, so the panel goes away until
+            // the battle screen is back (play-test: badges over a tip).
+            let was = self.visible;
+            self.visible = false;
+            return was;
+        }
+        if self.save.is_none() {
+            return false;
+        }
+        self.advise(timings, started)
+    }
+
+    fn advise(&mut self, timings: Vec<(&'static str, f32)>, started: Instant) -> bool {
+        let Some(w) = &self.save else {
+            return false;
+        };
+        let screen = self
+            .screen
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+            .map(|(r, _)| *r);
+        let t = Instant::now();
+        let (model, mut rec) = live::advise_live(
+            &self.brain,
+            &self.content,
+            &w.snapshot,
+            screen.as_ref(),
+            self.opts,
+        );
+        rec.decision_id = self.next_id;
+        self.next_id += 1;
+        rec.unix_ms = unix_ms();
+        rec.raid_mtime_ms = w.raid_mtime_ms;
+        rec.latency = timings;
+        rec.latency
+            .push(("advise", t.elapsed().as_secs_f32() * 1000.0));
+        // With a recent screen reading, the panel shows only while the
+        // battle screen is visible (play-test: a "waiting" save written at
+        // battle end put the panel over the victory loot window).
+        let screen_says_combat = self
+            .screen
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+            .is_none_or(|(r, _)| r.context == screen::Context::Combat);
+        self.visible = rec.status.shows_panel() && screen_says_combat;
+        self.model = model;
+        if self.defer_log {
+            self.pending = Some((rec, started));
+        } else {
+            self.write(&rec);
+        }
+        true
+    }
+
+    fn write(&mut self, rec: &AdviceRecord) {
+        if let Err(e) = writeln!(self.log, "{}", rec.to_json()).and_then(|()| self.log.flush()) {
+            eprintln!("warning: advice log: {e}");
+        }
+        let top = rec
+            .ranked
+            .first()
+            .map(|a| a.short())
+            .unwrap_or_else(|| "-".into());
+        let win = rec
+            .win_p
+            .map(|p| format!("{:.0}%", p * 100.0))
+            .unwrap_or_else(|| "n/a".into());
+        let lag = rec
+            .raid_mtime_ms
+            .map(|m| format!("{} ms", rec.unix_ms.saturating_sub(m)))
+            .unwrap_or_else(|| "n/a".into());
+        println!(
+            "#{} {} round {:?} turn {:?} actor {:?} top {top} win {win} (advise {:.0} ms, save->advice {lag})",
+            rec.decision_id,
+            rec.status.name(),
+            rec.round,
+            rec.current_turn,
+            rec.actor.as_ref().map(|a| a.1.as_str()),
+            rec.advise_ms
+        );
+        if self.png {
+            let (w, h) = self.size;
+            let path = self
+                .out_dir
+                .join("frames")
+                .join(format!("decision-{:04}.png", rec.decision_id));
+            // Highlights and badges come from the measured layout for this
+            // client size (none unless 16:9).
+            let anchors = AnchorSet::dd1_for_client(w, h);
+            match render_hud(
+                &mut self.renderer,
+                &self.model,
+                &self.cat,
+                &anchors,
+                w,
+                h,
+                &self.layout,
+            ) {
+                Some(pm) => {
+                    if let Err(e) = pm.save_png(&path) {
+                        eprintln!("warning: {}: {e}", path.display());
+                    }
+                }
+                None => eprintln!("warning: empty frame"),
+            }
+        }
+    }
+
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn frame(&mut self, w: u32, h: u32, dpi: u32) -> Vec<u8> {
+        let out = self.frame_inner(w, h, dpi);
+        if let Some((mut rec, started)) = self.pending.take() {
+            // From the start of the capture (or of the save read) to the
+            // finished overlay frame; the present follows in the same poll.
+            rec.latency
+                .push(("capture_to_frame", started.elapsed().as_secs_f32() * 1000.0));
+            self.write(&rec);
+        }
+        out
+    }
+
+    fn frame_inner(&mut self, w: u32, h: u32, dpi: u32) -> Vec<u8> {
+        if !self.visible {
+            // An empty frame hides the overlay (run_until).
+            return Vec::new();
+        }
+        let mut layout = self.layout.clone();
+        layout.min_scale = dd_ui::display::min_scale_for_dpi(dpi);
+        let anchors = AnchorSet::dd1_for_client(w, h);
+        render_hud(
+            &mut self.renderer,
+            &self.model,
+            &self.cat,
+            &anchors,
+            w,
+            h,
+            &layout,
+        )
+        .map(|pm| dd_ui::to_bgra_premultiplied(&pm))
+        .unwrap_or_default()
+    }
+}
+
+fn run_once(args: &Args, dir: &Path) -> ExitCode {
+    let mut s = match Session::new(args) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match live::read_snapshot(dir) {
+        Ok(snapshot) => {
+            s.on_snapshot(live::WatchedSnapshot {
+                snapshot,
+                raid_mtime_ms: None,
+            });
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_watch(args: &Args, dir: &Path) -> ExitCode {
+    let mut watch = match SaveWatch::new(dir, Duration::from_millis(args.settle_ms)) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let session = match Session::new(args) {
+        Ok(s) => Rc::new(RefCell::new(s)),
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(args.seconds);
+    let mut last_err: Option<String> = None;
+    let tick = {
+        let session = Rc::clone(&session);
+        move || -> Option<bool> {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            match watch.poll() {
+                Some(Ok(w)) => {
+                    last_err = None;
+                    Some(session.borrow_mut().on_snapshot(w))
+                }
+                Some(Err(e)) => {
+                    if last_err.as_deref() != Some(e.as_str()) {
+                        eprintln!("save read (will retry): {e}");
+                        last_err = Some(e);
+                    }
+                    Some(false)
+                }
+                None => Some(false),
+            }
+        }
+    };
     println!(
-        "dd-advisor {}: not implemented yet",
-        env!("CARGO_PKG_VERSION")
+        "watching {} for {} s (read-only); log {}",
+        dir.display(),
+        args.seconds,
+        args.out_dir.join("advice.jsonl").display()
     );
+    if args.overlay {
+        return overlay(args, session, tick);
+    }
+    let mut tick = tick;
+    while tick().is_some() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(any(windows, feature = "win32-typecheck"))]
+fn overlay(
+    args: &Args,
+    session: Rc<RefCell<Session>>,
+    mut save_tick: impl FnMut() -> Option<bool>,
+) -> ExitCode {
+    use dd_ui::win32::{self, GameWindow, OverlayOptions, Target};
+    let dpi_set = win32::enable_per_monitor_dpi_awareness();
+    // The game window is found through the verified DD1 process (image
+    // path inside the install), never by title alone (review M-2).
+    let game_dir = args.game_dir.to_string_lossy().into_owned();
+    let Some(gw) = GameWindow::find_dd1(&game_dir) else {
+        eprintln!(
+            "error: no single running Darkest Dungeon process with a window under {game_dir}"
+        );
+        return ExitCode::FAILURE;
+    };
+    session.borrow_mut().defer_log = true;
+    let use_screen = args.screen;
+    let tick_session = Rc::clone(&session);
+    // Each poll: the save watcher, then (game in front only) one read-only
+    // capture of the client area through the screen reader.
+    let tick = move || -> Option<bool> {
+        let mut dirty = save_tick()?;
+        if !use_screen {
+            return Some(dirty);
+        }
+        let Some(g) = gw.geometry() else {
+            return Some(dirty);
+        };
+        if g.minimized || !g.state.foreground_is_game || !g.state.visible {
+            return Some(dirty);
+        }
+        let t0 = Instant::now();
+        // The game window's own content; the screen area only when nothing
+        // else covers it (review M-2).
+        let px = match win32::capture_window_client(gw, g.client.width(), g.client.height()) {
+            Ok(px) => px,
+            Err(_) if win32::window_is_unobstructed(gw, g.client) => {
+                match win32::capture_screen_rect(g.client) {
+                    Ok(px) => px,
+                    Err(_) => return Some(dirty),
+                }
+            }
+            Err(_) => return Some(dirty),
+        };
+        let capture_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let t1 = Instant::now();
+        let frame = screen::Frame {
+            width: g.client.width() as u32,
+            height: g.client.height() as u32,
+            order: screen::PixelOrder::Bgra,
+            pixels: &px,
+        };
+        let read = screen::read(&frame);
+        let read_ms = t1.elapsed().as_secs_f32() * 1000.0;
+        dirty |= tick_session.borrow_mut().on_screen(
+            read,
+            t0,
+            vec![("capture", capture_ms), ("read", read_ms)],
+        );
+        Some(dirty)
+    };
+    let opts = OverlayOptions {
+        exclude_from_capture: false,
+        // Stays over the game while another window has focus; hidden only
+        // when the game is minimized, invisible or closed (user feedback).
+        hide_when_game_not_foreground: args.hide_in_background,
+    };
+    let render = |w: u32, h: u32, dpi: u32| session.borrow_mut().frame(w, h, dpi);
+    match win32::run_until(Target::Window(gw), &opts, tick, render) {
+        Ok(report) => {
+            println!("--- OVERLAY SUMMARY ---");
+            println!("dpi_awareness_set: {dpi_set}");
+            println!("per_monitor_dpi_aware: {}", report.per_monitor_dpi_aware);
+            match report.last_geom {
+                Some(g) => println!(
+                    "followed_window: client {}x{} mode {:?} dpi {} foreground {}",
+                    g.client.width(),
+                    g.client.height(),
+                    g.mode,
+                    g.dpi,
+                    g.state.foreground_is_game
+                ),
+                None => println!("followed_window: none"),
+            }
+            println!(
+                "hidden_in_background_polls: {} last_hide: {:?} present_errors: {}",
+                report.background_polls, report.last_hide, report.present_errors
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("overlay error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(any(windows, feature = "win32-typecheck")))]
+fn overlay(
+    _args: &Args,
+    _session: Rc<RefCell<Session>>,
+    mut tick: impl FnMut() -> Option<bool>,
+) -> ExitCode {
+    let _ = screen::read; // the screen reader needs the Windows capture
+    eprintln!("(the overlay is Windows-only; writing PNG frames and the log instead)");
+    while tick().is_some() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    let mut argv = std::env::args().skip(1);
+    match argv.next().as_deref() {
+        Some("advise") => {}
+        Some("--version") => {
+            println!("dd-advisor {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    }
+    let args = match parse(argv) {
+        Ok(a) => a,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("error: {e}");
+            }
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    if args.game_dir.as_os_str().is_empty() {
+        eprintln!("error: Darkest Dungeon was not found; pass --game-dir or set DD_GAME_DIR");
+        return ExitCode::FAILURE;
+    }
+    let read_dir = args.once.clone().or_else(|| args.save_dir.clone());
+    if let Err(e) = check_out_dir(&args.out_dir, read_dir.as_deref(), &args.game_dir) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
+    if let Some(dir) = args.once.clone() {
+        return run_once(&args, &dir);
+    }
+    let dir = args.save_dir.clone().unwrap_or_default();
+    run_watch(&args, &dir)
 }

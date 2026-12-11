@@ -2,3 +2,6 @@
 //! The binaries (`dd-advisor`, `dd-hud-demo`) are thin front ends.
 
 pub mod advice;
+pub mod clickflow;
+pub mod live;
+pub mod screen;

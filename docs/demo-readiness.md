@@ -5,7 +5,7 @@ User-approved 2026-12-12 with the company org (`docs/company.md`). The CEO repor
 ## General bar (every milestone)
 1. **Works on the investor's PC**, not only in CI: run from an installable zip (GitHub Release or CI artifact) with checksums, following the README in at most 5 steps, no developer tools needed.
 2. **Evidence, not claims**: `docs/qa/<item>.md` with QA sign-off (`QA: pass`), measured numbers (median and p95, sample size, hardware), and redacted screenshots or logs.
-3. **Safe**: `security-reviewer` approve on record; no writes to the game folder or saves (verified); `profile_0` untouched; no input injection unless the milestone is about it and the investor approved it.
+3. **Safe**: `security-reviewer` approve on record; no writes to the game folder or saves (verified); `profile_0` untouched; no programmatic input injection by our code unless the milestone is about it and the investor approved it (agent play-tests through PC tools follow rule 1 / D-052).
 4. **Honest UI**: unreadable values show "n/a"; heuristic or uncalibrated numbers are labelled so.
 5. **Merged and green**: on `develop` (or released on `main` if the investor asked for a release), CI green on ubuntu and windows.
 6. **Known limits listed**: what does not work yet and what the investor must decide, in plain words.

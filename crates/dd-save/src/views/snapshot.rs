@@ -148,6 +148,13 @@ pub struct SnapshotHero {
     pub initiative_is_bonus: Option<bool>,
     /// Whether the roster had an entry for this guid.
     pub in_roster: bool,
+    /// `weapon_rank` from the roster (equipment upgrade level).
+    pub weapon_rank: Option<i32>,
+    /// `armour_rank` from the roster (equipment upgrade level).
+    pub armour_rank: Option<i32>,
+    /// `skills.selected_combat_skills`: equipped skill ids with their stored
+    /// upgrade level, in stored order (empty without a roster entry).
+    pub combat_skills: Vec<(String, Option<i32>)>,
 }
 
 /// One monster of `battle.enemies`.
@@ -277,6 +284,16 @@ impl BattleSnapshot {
                         initiative: init.and_then(|e| e.initiative),
                         initiative_is_bonus: init.and_then(|e| e.is_bonus),
                         in_roster: hero.is_some(),
+                        weapon_rank: hero.and_then(|h| h.weapon_rank()),
+                        armour_rank: hero.and_then(|h| h.armour_rank()),
+                        combat_skills: hero
+                            .map(|h| {
+                                h.combat_skills()
+                                    .into_iter()
+                                    .map(|(id, lvl)| (id.to_owned(), lvl))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                     });
                 }
             }

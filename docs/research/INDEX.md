@@ -15,6 +15,8 @@ One row per file in `docs/research/`. Status: `planned`, `in progress`, `done`. 
 | [language-verification.md](language-verification.md) | 2026-12-10 | Language/ecosystem verification for ADR 0001: crate checks, published benchmarks, alternatives, reuse inventory | done |
 | [darkest-format.md](darkest-format.md) | 2026-12-10 | `.darkest`/JSON format assumptions behind `dd-data`, with sources and open checks | done (unverified against real files) |
 | [save-timing-experiment.md](save-timing-experiment.md) | 2026-12-11 | Save timing during battle (E3/E4 partial), UI positions and input reliability (E5/E6 first data); data in `data/save-timing-events.csv` | done (partial: forced quit not run) |
+| [advice-mode-playtest.md](advice-mode-playtest.md) | 2026-12-12 | Live play-test of advice mode on a spare slot: agreement, latency, overlay, bugs | partial (latest build not run live) |
+| [memory-reading.md](memory-reading.md) | 2026-12-12 | Read-only memory reader: rules, offset-free locator, fallback order, install/AV notes, measurements | tool built, not yet run live |
 | [modular-ai-architecture.md](modular-ai-architecture.md) | 2026-12-12 | One policy vs phase modules for the Brain: published evidence (NetHack, Dota, StarCraft, Slay the Spire, Pokémon, DD1 prior art), trade-offs, recommended `dd-brain` module layout and build order (D-053) | done |
 
 Related design doc (not research): [`../design/dd-sim.md`](../design/dd-sim.md) (2026-12-10) - `dd-sim` v0 design and fidelity ledger; it uses `training-speedup.md`, `prior-art-and-data-sources.md` and `darkest-format.md`.
