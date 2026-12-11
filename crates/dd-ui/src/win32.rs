@@ -992,9 +992,10 @@ pub fn run_until(
                 if frame.is_empty() {
                     // Nothing to show (e.g. the advisor has no advice):
                     // hidden on purpose, not a present failure.
-                    if last_rect.is_some() {
-                        ov.hide();
-                    }
+                    // (A re-render resets last_rect just above, so the
+                    // hide must not depend on it: play-test 2026-12-12,
+                    // the panel stayed over the victory window.)
+                    ov.hide();
                     last_rect = None;
                 } else if Some(r) != last_rect {
                     match ov.present(&frame, r) {
