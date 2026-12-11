@@ -906,9 +906,7 @@ pub fn advise_live<B: Brain + ?Sized>(
                 target: n("target").or_else(|| n("rank")),
                 side,
                 score: r.score,
-                win_p: (model.score_kind == dd_ui::ScoreKind::WinIfChosen)
-                    .then(|| model.actions.get(i).and_then(|a| a.prob))
-                    .flatten(),
+                win_p: details.stats.get(i).and_then(|st| st.win_rate()),
                 hp_lost: details.stats.get(i).and_then(|st| st.hp_lost_share()),
                 deaths: details.stats.get(i).and_then(|st| st.deaths_per_fight()),
             }

@@ -99,6 +99,10 @@ pub enum ScoreKind {
     /// this action is taken now (simulator rollouts, the Brain playing on);
     /// the fight headline is the best of them (design 5.4).
     WinIfChosen,
+    /// Each score is the expected share of the party's maximum hp lost by
+    /// the end of the fight if this action is taken now (lower is better);
+    /// used when every win estimate saturates.
+    HpLostIfChosen,
 }
 
 /// What the status-line number is (design 11.1: "value" means a value
@@ -232,9 +236,10 @@ impl HudAction {
             .map(|r| HudAction {
                 label: action_label(&r.action),
                 prob: match kind {
-                    ScoreKind::Probability | ScoreKind::RuleScore | ScoreKind::WinIfChosen => {
-                        clean_prob(r.score)
-                    }
+                    ScoreKind::Probability
+                    | ScoreKind::RuleScore
+                    | ScoreKind::WinIfChosen
+                    | ScoreKind::HpLostIfChosen => clean_prob(r.score),
                     ScoreKind::RankOnly => None,
                 },
                 reason: reason_message(&r.reason),

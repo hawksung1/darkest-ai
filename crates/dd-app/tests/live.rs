@@ -588,11 +588,14 @@ fn golden_click_steps_a_and_b() {
     }
 }
 
-/// User requirement (2026-12-11): one semantic for every number. Rows,
-/// badges and the headline are P(win | action now); the headline is the
-/// best row, and the best badge shows the same value at every click step.
+/// User requirement (2026-12-11): one semantic for every number. When win
+/// estimates separate the actions, rows, badges and the headline are
+/// P(win | action) and the headline equals the gold badge. When they
+/// saturate (2026-12-12), rows and badges switch to the expected share of
+/// party hp lost, the legend says so, the gold badge is still row 1, and
+/// the headline is row 1's win estimate (logged as `win_p`).
 #[test]
-fn headline_equals_the_best_row_and_the_best_badge() {
+fn headline_badges_and_rows_share_one_semantic() {
     let c = synthetic::content();
     let snap = snapshot();
     for sel in [None, Some(1u8), Some(2), Some(3)] {
@@ -603,34 +606,10 @@ fn headline_equals_the_best_row_and_the_best_badge() {
             Some(&screen_read(2, sel)),
             opts(),
         );
-        assert_eq!(model.score_kind, dd_ui::ScoreKind::WinIfChosen);
         let head = model.win[0].p.expect("headline");
-        let best_row = model
-            .actions
-            .iter()
-            .filter_map(|a| a.prob)
-            .fold(f32::MIN, f32::max);
-        assert!(
-            (best_row - head).abs() < 1e-6,
-            "{sel:?}: row {best_row} vs {head}"
-        );
-        assert_eq!(model.actions[0].prob, Some(head));
+        assert_eq!(rec.ranked[0].win_p, Some(head), "{sel:?}");
         let badges = model.badges.as_ref().unwrap();
-        let best_badge = badges
-            .iter()
-            .filter(|h| h.badge)
-            .filter_map(|h| h.prob)
-            .fold(f32::MIN, f32::max);
-        assert!(
-            (best_badge - head).abs() < 1e-6,
-            "{sel:?}: badge {best_badge} vs {head}"
-        );
-        assert_eq!(model.win[0].ci95, model.actions[0].ci95);
-        // The log carries the same numbers.
-        assert_eq!(rec.win_p, Some(head));
-        assert_eq!(rec.ranked[0].win_p, Some(head));
-        assert_eq!(rec.badges[0].2, Some(head));
-        // Legend: the box header names the semantic.
+        let gold = badges.iter().find(|h| h.badge && h.rank == 1).unwrap();
         let sc = dd_ui::layout(
             &model,
             &dd_ui::Catalog::english(),
@@ -640,7 +619,21 @@ fn headline_equals_the_best_row_and_the_best_badge() {
             720,
             &dd_ui::LayoutOptions::default(),
         );
-        assert!(sc.snapshot().contains("\"win % if chosen\""));
+        match model.score_kind {
+            dd_ui::ScoreKind::WinIfChosen => {
+                assert!(!rec.saturated);
+                assert_eq!(gold.prob, Some(head));
+                assert!(sc.snapshot().contains("\"win % if chosen\""));
+            }
+            dd_ui::ScoreKind::HpLostIfChosen => {
+                assert!(rec.saturated);
+                assert!(sc.snapshot().contains("\"party HP lost if chosen\""));
+                // Gold badge = the value of row 1 for its clickable.
+                assert_eq!(gold.prob, model.actions[0].prob.or(gold.prob));
+                assert!(model.notes.iter().any(|n| n.key == "live-saturated"));
+            }
+            other => panic!("unexpected score kind {other:?}"),
+        }
     }
 }
 

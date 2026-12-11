@@ -107,6 +107,9 @@ pub struct RolloutStats {
     /// live advice slot `i` is the `i`-th hero of the save's party list.
     pub hp_lost_by_hero: [u64; dd_sim::state::SIDE],
     pub deaths_by_hero: [u32; dd_sim::state::SIDE],
+    /// Sum over rollouts of (party hp lost in that rollout)^2, for the
+    /// interval of the mean.
+    pub hp_lost_sq: u64,
 }
 
 /// Steps after which a rollout counts as stalled (safety net; the
@@ -117,6 +120,33 @@ impl RolloutStats {
     /// Mean share of the party's maximum hp lost per rollout (0..=1).
     pub fn hp_lost_share(&self) -> Option<f32> {
         (self.hero_hp_max > 0).then(|| self.hero_hp_lost as f32 / self.hero_hp_max as f32)
+    }
+
+    /// Mean share of party hp lost with an approximate 95 % interval
+    /// (normal approximation over the rollouts).
+    pub fn hp_lost_interval(&self) -> Option<(f32, f32, f32)> {
+        let n = f64::from(self.valid());
+        if n < 2.0 || self.hero_hp_max == 0 {
+            return None;
+        }
+        let party = self.hero_hp_max as f64 / n;
+        let mean = self.hero_hp_lost as f64 / n;
+        let var = (self.hp_lost_sq as f64 / n - mean * mean).max(0.0);
+        let half = 1.96 * (var / n).sqrt();
+        Some((
+            (mean / party) as f32,
+            ((mean - half) / party).max(0.0) as f32,
+            ((mean + half) / party).min(1.0) as f32,
+        ))
+    }
+
+    /// This action clearly loses less hp than `other` (95 % intervals of
+    /// the mean do not overlap).
+    pub fn clearly_less_hp_lost_than(&self, other: &RolloutStats) -> bool {
+        match (self.hp_lost_interval(), other.hp_lost_interval()) {
+            (Some((_, _, hi)), Some((_, lo, _))) => hi < lo,
+            _ => false,
+        }
     }
 
     /// Mean hero deaths per valid rollout.
@@ -286,6 +316,7 @@ fn rollouts_from<B: Brain + ?Sized>(
                 Outcome::Victory | Outcome::Defeat | Outcome::Retreat
             )
         {
+            let mut lost_here = 0u64;
             for h in 0..dd_sim::state::SIDE {
                 if s.occupied(h) && s.has(h, dd_sim::state::flag::HERO) {
                     let start = s.hp[h].max(0) as u64;
@@ -295,6 +326,7 @@ fn rollouts_from<B: Brain + ?Sized>(
                         0
                     };
                     st_out.hero_hp_lost += start.saturating_sub(end);
+                    lost_here += start.saturating_sub(end);
                     st_out.hp_lost_by_hero[h] += start.saturating_sub(end);
                     st_out.hero_hp_max += s.max_hp[h].max(0) as u64;
                     if !st.occupied(h) {
@@ -303,6 +335,7 @@ fn rollouts_from<B: Brain + ?Sized>(
                     }
                 }
             }
+            st_out.hp_lost_sq += lost_here * lost_here;
         }
         match (failed, st.outcome) {
             (true, _) => st_out.failed += 1,
@@ -488,6 +521,43 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
         && per_row
             .iter()
             .all(|a| per_row.iter().all(|b| !a.clearly_better_than(b)));
+    // Win % does not separate the actions (easy fights: every row ">98%"):
+    // the rows and badges switch to the expected share of party hp lost if
+    // chosen, which does (user requirement 2026-12-12). Same rule as for
+    // win %: a row moves above the Brain's top row only when its interval
+    // lies entirely below the top row's; otherwise the Brain's order stays.
+    if saturated {
+        let top = per_row.first().copied();
+        let mut idx: Vec<usize> = (0..per_row.len()).collect();
+        let better = |i: usize| top.is_some_and(|t| per_row[i].clearly_less_hp_lost_than(&t));
+        let lost = |i: usize| per_row[i].hp_lost_share().unwrap_or(1.0);
+        idx.sort_by(|&a, &b| {
+            better(b)
+                .cmp(&better(a))
+                .then_with(|| {
+                    if better(a) && better(b) {
+                        lost(a).total_cmp(&lost(b))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then(a.cmp(&b))
+        });
+        let rows: Vec<HudAction> = idx
+            .iter()
+            .map(|&i| {
+                let mut r = model.actions[i].clone();
+                let iv = per_row[i].hp_lost_interval();
+                r.prob = iv.map(|v| v.0);
+                r.ci95 = iv.map(|v| (v.1, v.2));
+                r
+            })
+            .collect();
+        model.actions = rows;
+        order = idx.iter().map(|&i| order[i]).collect();
+        per_row = idx.iter().map(|&i| per_row[i]).collect();
+        model.score_kind = ScoreKind::HpLostIfChosen;
+    }
     (
         model,
         RowDetails {

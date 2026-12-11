@@ -51,18 +51,17 @@ fn score(a: &HudAction) -> f32 {
 /// Badges for `step` from the ranked rows (best first). Returns at most
 /// `max_badges` badge highlights plus an outline on the selected slot.
 pub fn badges(actions: &[HudAction], step: ClickStep, max_badges: usize) -> Vec<Highlight> {
-    // (anchor, value, contains the best action, interval of the value)
-    type Cand = (AnchorId, f32, bool, Option<(f32, f32)>);
+    // (anchor, value, row index of its best row, interval of the value).
+    // Rows come already ordered (best first, ties and saturation resolved
+    // deterministically by the advice); a clickable takes the value of its
+    // first (best) row and is ranked by that row's position, so badges
+    // never reorder by rollout noise and work for any score direction
+    // (win % higher is better, hp lost lower is better).
+    type Cand = (AnchorId, f32, usize, Option<(f32, f32)>);
     let mut cands: Vec<Cand> = Vec::new();
-    let mut push = |anchor: AnchorId, v: f32, best: bool, ci: Option<(f32, f32)>| {
-        if let Some(c) = cands.iter_mut().find(|c| c.0 == anchor) {
-            if v > c.1 {
-                c.1 = v;
-                c.3 = ci;
-            }
-            c.2 |= best;
-        } else {
-            cands.push((anchor, v, best, ci));
+    let mut push = |anchor: AnchorId, v: f32, row: usize, ci: Option<(f32, f32)>| {
+        if !cands.iter().any(|c| c.0 == anchor) {
+            cands.push((anchor, v, row, ci));
         }
     };
     let selected = match step {
@@ -74,19 +73,18 @@ pub fn badges(actions: &[HudAction], step: ClickStep, max_badges: usize) -> Vec<
             continue;
         };
         let v = score(a);
-        let best = i == 0;
         let ci = a.ci95;
         match (selected, target_anchor(a)) {
             // Step B: targets of the selected skill.
-            (Some(sel), Some(t)) if sel == cmd => push(t, v, best, ci),
+            (Some(sel), Some(t)) if sel == cmd => push(t, v, i, ci),
             // Step B, untargeted selected skill: clicking it again (or the
             // hero) confirms; keep the slot labeled.
-            (Some(sel), None) if sel == cmd => push(cmd, v, best, ci),
+            (Some(sel), None) if sel == cmd => push(cmd, v, i, ci),
             // Step A, or another command in step B (switch).
-            _ => push(cmd, v, best, ci),
+            _ => push(cmd, v, i, ci),
         }
     }
-    cands.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.total_cmp(&a.1)));
+    cands.sort_by_key(|c| c.2);
     cands.truncate(max_badges);
     let mut out: Vec<Highlight> = cands
         .iter()
