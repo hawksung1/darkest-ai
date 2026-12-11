@@ -346,6 +346,28 @@ pub fn battle_state_with(
 pub fn apply_screen_hp(s: &mut BattleState, screen: &ScreenRead) -> Vec<String> {
     let mut notes = Vec::new();
     for side in 0..2 {
+        // A side whose bar count differs from the state is not copied (a
+        // missed or extra bar would shift every rank after it).
+        let bars_seen = if side == 0 {
+            &screen.hero_hp
+        } else {
+            &screen.enemy_hp
+        }
+        .iter()
+        .filter(|v| v.is_some())
+        .count();
+        let units = s.line[side][..s.line_len[side] as usize]
+            .iter()
+            .filter(|&&x| s.occupied(x as usize))
+            .count()
+            .min(4);
+        if bars_seen != units {
+            notes.push(format!(
+                "{}: {bars_seen} bars on screen, {units} units in the save; save hp kept",
+                if side == 0 { "heroes" } else { "enemies" }
+            ));
+            continue;
+        }
         let bars = if side == 0 {
             &screen.hero_hp
         } else {
@@ -764,7 +786,13 @@ pub fn advise_live<B: Brain + ?Sized>(
     opts: AdviceOptions,
 ) -> (HudModel, AdviceRecord) {
     let t0 = Instant::now();
-    let screen = screen.filter(|r| r.context == screen::Context::Combat);
+    // The screen reading is used only when it sees every hero the save has
+    // (play-test 2026-12-12: a missed bar shifted the ranks and the HUD
+    // advised the wrong hero); otherwise the save alone decides.
+    let screen = screen.filter(|r| {
+        r.context == screen::Context::Combat
+            && r.hero_hp.iter().filter(|v| v.is_some()).count() == snap.heroes.len().min(4)
+    });
     let mut rec = AdviceRecord {
         decision_id: 0,
         unix_ms: 0,

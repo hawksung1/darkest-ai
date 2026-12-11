@@ -40,7 +40,9 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
                      (default: stays over the game; hidden only when the
                      game is minimized or closed)
   --locale TAG       catalog locale (default en)
-  --no-screen        with --overlay: do not read the game screen (saves only)";
+  --no-screen        with --overlay: do not read the game screen (saves only)
+  --dump-frames N    save every Nth captured game frame as PNG under OUT/capture
+                     (calibration; contains game graphics, local only)";
 
 #[derive(Debug)]
 struct Args {
@@ -58,6 +60,8 @@ struct Args {
     locale: String,
     /// Read the game screen (overlay mode) as the fast live source.
     screen: bool,
+    /// Save every Nth captured frame (calibration; local logs only).
+    dump_frames: u32,
 }
 
 /// The game install from `$DD_GAME_DIR`, else Steam detection (registry +
@@ -135,6 +139,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         hide_in_background: false,
         locale: "en".into(),
         screen: true,
+        dump_frames: 0,
     };
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -166,6 +171,11 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--hide-in-background" => a.hide_in_background = true,
             "--locale" => a.locale = val("--locale")?,
             "--no-screen" => a.screen = false,
+            "--dump-frames" => {
+                a.dump_frames = val("--dump-frames")?
+                    .parse()
+                    .map_err(|_| "bad --dump-frames")?
+            }
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -174,6 +184,11 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         return Err("give exactly one of --save-dir and --once".into());
     }
     Ok(a)
+}
+
+fn tiny_skia_from(rgba: Vec<u8>, w: u32, h: u32) -> Option<dd_ui::Pixmap> {
+    let size = dd_ui::tiny_skia_size(w, h)?;
+    dd_ui::Pixmap::from_vec(rgba, size)
 }
 
 fn unix_ms() -> u128 {
@@ -209,6 +224,11 @@ struct Session {
     pending: Option<(AdviceRecord, Instant)>,
     /// Write the record at the next rendered frame instead of at once.
     defer_log: bool,
+    /// When advice was last recomputed for an HP-only screen change.
+    last_hp_advice: Instant,
+    /// Save every Nth captured frame as PNG under out-dir/capture (0 = off).
+    dump_every: u32,
+    dump_count: u32,
     /// Advice precomputed per (save, screen key), see `precompute`.
     cache: std::collections::HashMap<(u64, Option<screen::ScreenKey>), (HudModel, AdviceRecord)>,
 }
@@ -272,6 +292,9 @@ impl Session {
             pending: None,
             defer_log: false,
             cache: std::collections::HashMap::new(),
+            last_hp_advice: Instant::now(),
+            dump_every: args.dump_frames,
+            dump_count: 0,
         })
     }
 
@@ -331,6 +354,34 @@ impl Session {
     }
 
     /// A new screen reading (only kept when its coarse key changed).
+    /// Saves the captured frame when frame dumps are on (BGRA in, PNG out).
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn maybe_dump(&mut self, bgra: &[u8], w: u32, h: u32, read: &ScreenRead) {
+        if self.dump_every == 0 {
+            return;
+        }
+        self.dump_count += 1;
+        if !self.dump_count.is_multiple_of(self.dump_every) {
+            return;
+        }
+        let mut rgba = bgra.to_vec();
+        for p in rgba.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+            p[3] = 255;
+        }
+        let dir = self.out_dir.join("capture");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Some(pm) = tiny_skia_from(rgba, w, h) {
+            let name = format!(
+                "{}-a{}-s{}.png",
+                unix_ms(),
+                read.acting_hero_rank.unwrap_or(0),
+                read.selected_slot.unwrap_or(0)
+            );
+            let _ = pm.save_png(dir.join(name));
+        }
+    }
+
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn on_screen(
         &mut self,
@@ -345,6 +396,21 @@ impl Session {
             }
             return false;
         }
+        // Only HP bars moved (animations, hit flashes): re-advise at most
+        // once a second; a new actor, selected skill or context is
+        // advised at once (log volume and CPU, play-test).
+        let structural =
+            |k: &screen::ScreenKey| (k.0, k.3, k.4, k.1.map(|v| v != 255), k.2.map(|v| v != 255));
+        if let Some(old) = self.screen_key
+            && structural(&old) == structural(&key)
+            && self.last_hp_advice.elapsed() < Duration::from_secs(1)
+        {
+            if let Some(s) = &mut self.screen {
+                s.1 = started;
+            }
+            return false;
+        }
+        self.last_hp_advice = Instant::now();
         self.screen_key = Some(key);
         self.screen = Some((r, started));
         if r.context != screen::Context::Combat {
@@ -716,6 +782,12 @@ fn overlay(
         };
         let read = screen::read(&frame);
         let read_ms = t1.elapsed().as_secs_f32() * 1000.0;
+        tick_session.borrow_mut().maybe_dump(
+            &px,
+            g.client.width() as u32,
+            g.client.height() as u32,
+            &read,
+        );
         dirty |= tick_session.borrow_mut().on_screen(
             read,
             t0,

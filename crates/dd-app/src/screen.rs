@@ -188,7 +188,7 @@ impl BarRun {
 }
 
 /// Every HP bar on the bar row: a run of red and bar-gray pixels about one
-/// bar long that starts red (a living unit has red at the left end). Up to
+/// bar long. Up to
 /// three other pixels inside the run are tolerated (the game blends one
 /// pixel between the red and the gray part; real frames showed 1-px gaps).
 fn find_bars(f: &Frame, s: &Scale) -> Vec<BarRun> {
@@ -200,7 +200,9 @@ fn find_bars(f: &Frame, s: &Scale) -> Vec<BarRun> {
     let mut x = 0u32;
     while x < f.width {
         let Some(px) = f.rgb(x, y) else { break };
-        if !is_red(px) {
+        // A bar starts red (a living unit) or bar-gray (a corpse or a unit
+        // at 0 hp: play-test, the corpse's bar has no red).
+        if !is_red(px) && !is_bar_empty(px) {
             x += 1;
             continue;
         }
@@ -370,7 +372,6 @@ pub(crate) mod tests {
         pub(crate) fn bar(&mut self, x0: f32, fill: f32) {
             for y in [465.0, 466.0, 467.0] {
                 for i in 0..66 {
-                    let fill = fill.max(1.0 / 66.0);
                     let edge = (fill * 66.0).floor() as i32;
                     let c = if (i as f32) < fill * 66.0 {
                         (200, 20, 20)
@@ -468,6 +469,22 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// Play-test 2026-12-12: a corpse's bar is all gray; it still counts,
+    /// so the enemies behind it keep their ranks.
+    #[test]
+    fn a_gray_corpse_bar_keeps_the_enemy_ranks() {
+        let mut p = Painter::new(1280, 720);
+        for r in 1..=4 {
+            p.hero(r, 1.0);
+        }
+        p.enemy(1, 0.0);
+        p.enemy(2, 1.0);
+        let r = read(&p.frame());
+        assert_eq!(r.context, Context::Combat);
+        assert!(r.enemy_hp[0].is_some_and(|v| v < 0.05), "{:?}", r.enemy_hp);
+        assert!(r.enemy_hp[1].is_some_and(|v| v > 0.95), "{:?}", r.enemy_hp);
     }
 
     #[test]
