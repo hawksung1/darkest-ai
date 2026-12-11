@@ -49,6 +49,13 @@ fn step_reset_mask_and_encode_do_not_allocate() {
         .iter()
         .map(|s| compile(&c, s, true).unwrap())
         .collect();
+    // Mechanics fixture too (torch, horror, diseases, life links, weighted
+    // summons, extra targets, conditional bonuses).
+    let mc = synthetic::mechanics_content();
+    let mscs: Vec<_> = synthetic::mechanics_scenarios()
+        .iter()
+        .map(|s| compile(&mc, s, true).unwrap())
+        .collect();
     let enc = BasicEncoder;
     let mut obs = vec![0.0f32; enc.dim()];
     let reward = DefaultReward::default();
@@ -73,9 +80,26 @@ fn step_reset_mask_and_encode_do_not_allocate() {
             steps += 1;
         }
     }
+    for episode in 0..200u32 {
+        let sc = &mscs[episode as usize % mscs.len()];
+        let mut s = sc.spawn(
+            &mc,
+            Seed {
+                run: 11,
+                env: 0,
+                episode,
+            },
+        );
+        while !s.outcome.is_over() {
+            let a = random_legal(mask(&mc, &s), &mut policy).unwrap();
+            step(&mc, &mut s, a, &reward).unwrap();
+            enc.encode(&mc, &s, &mut obs);
+            steps += 1;
+        }
+    }
     ON.with(|on| on.set(false));
 
-    assert!(steps > 1000, "{steps} steps");
+    assert!(steps > 2000, "{steps} steps");
     assert_eq!(
         ALLOCS.load(Ordering::Relaxed),
         0,

@@ -139,7 +139,19 @@ fn incomplete_crit_stress_records_count_as_missing() {
 
 #[test]
 fn effects_without_chance_amount_or_duration_are_unsupported() {
-    let c = content_with(|g| {
+    let text = r#"effect: .name "Syn Stun" .target "target" .stun 1 .on_hit true"#;
+    // Default rules: an absent `.chance` is the documented 100% (reported).
+    let c = content_with(|g| set_effect(g, text));
+    let stun = c.effects.iter().find(|e| e.name == "Syn Stun").unwrap();
+    assert!(stun.unsupported.is_empty(), "{:?}", stun.unsupported);
+    assert!(stun.approximated.iter().any(|a| a.contains("no .chance")));
+    assert!((stun.chance - 1.0).abs() < 1e-6);
+    // With the switch off, every case below is a strict rejection.
+    let mut rules = SimRules::fallback();
+    rules.absent_effect_chance = None;
+    let mut g = synthetic::game_data();
+    {
+        let g = &mut g;
         set_effect(
             g,
             r#"effect: .name "Syn Stun" .target "target" .stun 1 .on_hit true
@@ -148,7 +160,8 @@ effect: .name "Syn Mark" .target "target" .chance 100% .tag 1 .duration -1 .on_h
 effect: .name "Syn Guard" .target "target" .chance 100% .guard 1
 effect: .name "Syn Debuff" .target "target" .chance 100% .buff_ids syn_def_down .duration 2 .buff_duration_type "quest_end""#,
         );
-    });
+    }
+    let c = Content::from_game_data(&g, rules);
     let has = |name: &str, what: &str| {
         let why = effect_reasons(&c, name);
         assert!(why.iter().any(|w| w.contains(what)), "{name}: {why:?}");

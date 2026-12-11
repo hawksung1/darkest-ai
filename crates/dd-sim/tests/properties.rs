@@ -57,12 +57,20 @@ fn check(c: &Content, s: &BattleState) {
         _ => assert_eq!(m, 0),
     }
     assert!(s.round <= s.max_rounds + 1);
+    // No fixture fight fills a unit with 12 battle-long buffs, so no buff
+    // is ever dropped (review m-D of the 2026-12-11 re-review; the drop
+    // path itself is tested in `review_fixes.rs`).
+    assert_eq!(s.buffs_dropped, 0, "a buff was dropped");
 }
 
 #[test]
 fn invariants_hold_over_random_play() {
     let mut outcomes = [0usize; 5];
-    for (c, scs) in [common::setup(), common::setup_no_retreat()] {
+    for (c, scs) in [
+        common::setup(),
+        common::setup_no_retreat(),
+        common::setup_mechanics(),
+    ] {
         for (i, sc) in scs.iter().enumerate() {
             for seed in 0..150 {
                 let trace = common::random_episode(&c, sc, seed * 7 + i as u64);

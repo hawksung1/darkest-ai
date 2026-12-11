@@ -2,7 +2,9 @@
 //! copy of one) and lists what strict mode rejects and why. Nothing is
 //! written; the install is only read.
 //!
-//! `cargo run -p dd-sim --example real_compile -- <INSTALL_DIR> [mash file]`
+//! `cargo run -p dd-sim --example real_compile -- <INSTALL_DIR> [mash file] [-v]`
+//!
+//! `-v` also lists the approximated items of every compiled fight.
 //!
 //! The mash file defaults to `dungeons/crypts/crypts.1.mash.darkest` (Ruins,
 //! level 1; its `named:` rows hold the tutorial fights). Each `hall:`,
@@ -63,8 +65,12 @@ fn main() {
         eprintln!("usage: real_compile <INSTALL_DIR> [mash file relative to it]");
         std::process::exit(2);
     };
-    let mash_rel = args
-        .next()
+    let rest: Vec<String> = args.collect();
+    let verbose = rest.iter().any(|a| a == "-v");
+    let mash_rel = rest
+        .iter()
+        .find(|a| *a != "-v")
+        .cloned()
         .unwrap_or_else(|| "dungeons/crypts/crypts.1.mash.darkest".to_owned());
     let data = match dd_data::load_dir(&root) {
         Ok(d) => d,
@@ -115,6 +121,7 @@ fn main() {
             monsters: ids.clone(),
             max_rounds: Some(30),
             allow_retreat: true,
+            torch: None,
         };
         match compile(&content, &sc, true) {
             Ok(c) => {
@@ -123,6 +130,11 @@ fn main() {
                     "OK      {name} {ids:?} (approximated: {})",
                     c.report.approximated.len()
                 );
+                if verbose {
+                    for a in &c.report.approximated {
+                        println!("          ~ {a}");
+                    }
+                }
             }
             Err(ScenarioError::Unsupported(why)) => {
                 println!("REJECT  {name} {ids:?}");

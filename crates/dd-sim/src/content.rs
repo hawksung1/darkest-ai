@@ -19,11 +19,13 @@ use crate::rules::SimRules;
 /// Most effects one skill can carry.
 pub const MAX_SKILL_EFFECTS: usize = 6;
 /// Most operations one effect can carry.
-pub const MAX_EFFECT_OPS: usize = 4;
+pub const MAX_EFFECT_OPS: usize = 8;
 /// Most skills one monster can carry.
 pub const MAX_MONSTER_SKILLS: usize = 8;
 /// "No index" marker.
 pub const NONE16: u16 = u16::MAX;
+/// Most entries of a weighted summon table.
+pub const MAX_SUMMON_TABLE: usize = 8;
 
 /// Which side a skill targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +57,30 @@ pub enum StatKind {
     DmgHigh,
     /// Stress received, multiplier delta.
     StressMult,
+    /// Crit chance of attacks against this unit (fraction, effect key
+    /// `buff_type crit_received_chance`).
+    CritReceived,
+    /// Healing received, multiplier delta (`hp_heal_received_percent`).
+    HealReceived,
+    /// Stun resistance (fraction).
+    ResStun,
+    /// Blight resistance (`resistance/poison`).
+    ResBlight,
+    /// Bleed resistance.
+    ResBleed,
+    /// Debuff resistance.
+    ResDebuff,
+    /// Move resistance.
+    ResMove,
+    /// Deathblow resistance.
+    ResDeathblow,
+    /// Disease resistance.
+    ResDisease,
+    /// Virtue chance of a resolve check, added (`resolve_check_percent`;
+    /// additive reading [unverified]).
+    VirtueChance,
+    /// Max HP multiplier delta (diseases only; applied once on infection).
+    MaxHp,
 }
 
 /// A stat change from a buff, before duration.
@@ -64,6 +90,22 @@ pub struct BuffDelta {
     pub stat: StatKind,
     /// Change (fraction for rates, points for speed).
     pub amount: f32,
+    /// Active only while the unit's stress is above this value
+    /// (`rule_type stress_above`); `None` = always.
+    pub stress_above: Option<i16>,
+}
+
+/// A compiled disease (quirk with `is_disease`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiseaseDef {
+    /// Quirk id.
+    pub id: String,
+    /// Weight in a random draw (`random_chance`).
+    pub weight: f32,
+    /// Lasting stat changes (whole battle).
+    pub deltas: Vec<BuffDelta>,
+    /// Reasons this disease cannot be simulated.
+    pub unsupported: Vec<String>,
 }
 
 /// Resistances of a unit, as fractions.
@@ -79,6 +121,8 @@ pub struct Resist {
     pub debuff: f32,
     /// Move.
     pub mov: f32,
+    /// Disease (heroes; 0 for monsters, which never catch one).
+    pub disease: f32,
 }
 
 /// One operation of an effect.
@@ -114,6 +158,42 @@ pub enum Op {
     Summon(u16),
     /// Remove bleed and blight.
     Cure,
+    /// Stress per turn for some rounds (`dotStress`, "horror").
+    Horror { amount: i16, rounds: u8 },
+    /// Change the torch level by this many points (`torch_increase` /
+    /// `torch_decrease`; global effects).
+    Torch(i16),
+    /// Kill the unit (`kill`).
+    Kill,
+    /// Remove the mark (`untag`).
+    Untag,
+    /// Remove the guards the unit gives (`clearguarding`).
+    ClearGuarding,
+    /// Remove the guard the unit receives (`clearguarded`).
+    ClearGuarded,
+    /// Summon one monster drawn from a weighted table
+    /// (`Content::summon_tables` index; `summon_chances`).
+    SummonTable(u16),
+    /// Give a hero a disease (`Content::diseases` index), or a random one
+    /// weighted by `random_chance` for [`NONE16`] (`.disease any`).
+    Disease(u16),
+}
+
+/// Condition of a conditional attack bonus, checked against the attacked
+/// unit when the attack resolves (`keyStatus`, `monsterType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cond {
+    /// `keyStatus "tagged"`: target is marked.
+    Marked,
+    /// `keyStatus "poisoned"`: target has blight.
+    Blighted,
+    /// `keyStatus "bleeding"`: target bleeds.
+    Bleeding,
+    /// `keyStatus "stunned"`: target is stunned.
+    Stunned,
+    /// `monsterType`: target is a monster of this type
+    /// (`Content::enemy_types` index).
+    MonsterType(u8),
 }
 
 /// Which resistance an effect is rolled against.
@@ -152,8 +232,26 @@ pub struct EffectDef {
     pub n_ops: u8,
     /// Resistance rolled against.
     pub resist: ResistKind,
+    /// A global effect (`.target "global"`: torch changes), applied once
+    /// per skill use like a performer effect.
+    pub global: bool,
+    /// `.queue true`: applied after the skill's other effects (S18). A
+    /// skill's effect list is stored in data order with the queued effects
+    /// moved to the end (stable).
+    pub queue: bool,
+    /// A conditional attack bonus (`keyStatus`/`monsterType` on a performer
+    /// `combat_stat_buff`): its `Op::Buff` deltas add to the stats of the
+    /// attack itself when the attacked unit meets the condition; it is never
+    /// applied as a lasting buff (design 5, [unverified] timing).
+    pub bonus: Option<Cond>,
+    /// `.apply_once true` on a target effect: fine on a single-target
+    /// skill, a strict reason on a skill that can hit several units
+    /// (review m-C; checked where the skill is built).
+    pub target_apply_once: bool,
     /// Reasons this effect cannot be simulated.
     pub unsupported: Vec<String>,
+    /// Documented fallbacks used by this effect (reported, never silent).
+    pub approximated: Vec<String>,
 }
 
 /// A compiled skill (hero combat skill at one level, monster skill, riposte).
@@ -205,6 +303,11 @@ pub struct SkillDef {
     pub self_target_valid: bool,
     /// Can trigger riposte.
     pub can_be_riposted: bool,
+    /// Extra random targets (`extra_targets_count`) added with chance
+    /// `extra_targets_chance` on a single-target use.
+    pub extra_targets: u8,
+    /// Chance of the extra targets.
+    pub extra_targets_chance: f32,
     /// Reasons this skill cannot be simulated.
     pub unsupported: Vec<String>,
     /// Absent values read as a neutral number (reported, never silent).
@@ -334,10 +437,57 @@ pub struct MonsterDef {
     pub corpse: u16,
     /// Riposte skill index.
     pub riposte: u16,
+    /// Enemy types (`enemy_type`) as a bit mask over `Content::enemy_types`.
+    pub types: u32,
+    /// Family (base class: the `monsters/<family>/` folder) as an index into
+    /// `Content::families`, or [`NONE16`].
+    pub family: u16,
+    /// `life_link .base_class` as an index into `Content::families`, or
+    /// [`NONE16`]: this unit is removed when the last unit of that family
+    /// in the fight dies.
+    pub life_link: u16,
+    /// Attacks on this unit never miss (`battle_modifier .can_be_missed
+    /// False`; corpses).
+    pub never_missed: bool,
+    /// A hero crit on this unit gives crit stress relief
+    /// (`.can_relieve_stress_from_crit`, default true).
+    pub crit_relief: bool,
+    /// Killing this unit gives killing-blow relief
+    /// (`.can_relieve_stress_from_killing_blow`, default true).
+    pub kill_relief: bool,
+    /// Can be picked as a random extra target (`.can_be_random_target`).
+    pub random_target: bool,
+    /// Ally skills of its own side may target it (`.is_valid_friendly_target`).
+    pub friendly_target: bool,
+    /// Can be guarded (`.can_be_guarded`).
+    pub guardable: bool,
+    /// Summons may take this unit's rank (`.can_be_summon_rank`); only
+    /// reported (a strict reason in fights with summons).
+    pub summon_rank: bool,
+    /// `wave_spawning .prefers_front`; only reported for summoned units.
+    pub prefers_front: bool,
+    /// Rounds this unit stays after it appears (`life_time
+    /// .alive_round_limit`), 0 = no limit.
+    pub life_rounds: u8,
+    /// A kill by a crit leaves the corpse (`death_class .is_valid_on_crit`;
+    /// absent = true [unverified, reported]).
+    pub corpse_on_crit: bool,
+    /// A kill by bleed or blight leaves the corpse (`.is_valid_on_bleed_dot`
+    /// / `.is_valid_on_blight_dot`; absent = false [unverified, reported]).
+    pub corpse_on_dot: bool,
+    /// Stat changes every other living monster of its side gets while this
+    /// unit lives (`battle_modifier .living_other_enemy_buffs`, reading
+    /// [unverified]).
+    pub aura: Vec<BuffDelta>,
     /// Reasons this monster cannot be simulated.
     pub unsupported: Vec<String>,
     /// Simplifications applied to this monster.
     pub approximated: Vec<String>,
+    /// Reasons that also hold when the unit is only a corpse (records,
+    /// battle modifiers; not skills, turns or brain).
+    pub corpse_unsupported: Vec<String>,
+    /// Simplifications that also hold when the unit is only a corpse.
+    pub corpse_approximated: Vec<String>,
 }
 
 /// Notes from compiling content.
@@ -375,6 +525,17 @@ pub struct Content {
     /// Keys of `report.missing_rules` the user accepts as "rule off" in
     /// strict scenarios (explicit allow-list; empty by default).
     pub allowed_missing_rules: Vec<String>,
+    /// Monster enemy-type names (`enemy_type .id`), indexed by bit.
+    pub enemy_types: Vec<String>,
+    /// Monster family names (folder names), indexed by `MonsterDef::family`.
+    pub families: Vec<String>,
+    /// Weighted summon tables (`summon_monsters` + `summon_chances`).
+    pub summon_tables: Vec<Vec<(u16, f32)>>,
+    /// Diseases (quirks with `is_disease`), id order.
+    pub diseases: Vec<DiseaseDef>,
+    /// Some monster has an aura (`MonsterDef::aura`); skips the aura scan
+    /// in the stat functions otherwise.
+    pub has_auras: bool,
 }
 
 fn mask(r: RankSet) -> u8 {
@@ -392,6 +553,10 @@ struct Builder<'a> {
     effect_index: BTreeMap<String, u16>,
     skills: Vec<SkillDef>,
     monster_ids: BTreeMap<String, u16>,
+    enemy_types: Vec<String>,
+    families: Vec<String>,
+    summon_tables: Vec<Vec<(u16, f32)>>,
+    diseases: Vec<DiseaseDef>,
 }
 
 impl Content {
@@ -413,6 +578,14 @@ impl Content {
             .enumerate()
             .map(|(i, k)| (k.clone(), i as u16))
             .collect();
+        // Families first, so life links can name any family of the data.
+        let mut families: Vec<String> = data
+            .monsters
+            .values()
+            .filter_map(|m| m.family.clone())
+            .collect();
+        families.sort();
+        families.dedup();
         let mut b = Builder {
             data,
             rules,
@@ -420,9 +593,15 @@ impl Content {
             effect_index: BTreeMap::new(),
             skills: Vec::new(),
             monster_ids,
+            enemy_types: Vec::new(),
+            families,
+            summon_tables: Vec::new(),
+            diseases: Vec::new(),
         };
+        b.diseases = b.compile_diseases();
         let heroes: Vec<HeroDef> = data.heroes.values().map(|h| b.hero(h)).collect();
         let monsters: Vec<MonsterDef> = data.monsters.values().map(|m| b.monster(m)).collect();
+        let has_auras = monsters.iter().any(|m| !m.aura.is_empty());
         let hero_index = heroes
             .iter()
             .enumerate()
@@ -438,6 +617,11 @@ impl Content {
             monster_index: b.monster_ids,
             report,
             allowed_missing_rules: Vec::new(),
+            enemy_types: b.enemy_types,
+            families: b.families,
+            summon_tables: b.summon_tables,
+            diseases: b.diseases,
+            has_auras,
         }
     }
 
@@ -463,19 +647,32 @@ impl Content {
         out
     }
 
-    /// Simplifications of a skill (absent values read as neutral numbers).
+    /// Simplifications of a skill (absent values read as neutral numbers,
+    /// documented fallbacks of its effects).
     pub fn skill_approximated(&self, skill: u16) -> Vec<String> {
-        self.skills[skill as usize].approximated.clone()
+        let s = &self.skills[skill as usize];
+        let mut out = s.approximated.clone();
+        for &e in &s.effects[..s.n_effects as usize] {
+            for r in &self.effects[e as usize].approximated {
+                out.push(format!("effect {}: {r}", self.effects[e as usize].name));
+            }
+        }
+        out
     }
 
-    /// Monsters an effect list can bring into a fight (`Op::Summon`).
+    /// Monsters an effect list can bring into a fight (`Op::Summon`,
+    /// every entry of an `Op::SummonTable`).
     pub fn summons_of(&self, effects: &[u16]) -> Vec<u16> {
         let mut out = Vec::new();
         for &e in effects {
             let ed = &self.effects[e as usize];
             for op in &ed.ops[..ed.n_ops as usize] {
-                if let Op::Summon(m) = *op {
-                    out.push(m);
+                match *op {
+                    Op::Summon(m) => out.push(m),
+                    Op::SummonTable(t) => {
+                        out.extend(self.summon_tables[t as usize].iter().map(|x| x.0));
+                    }
+                    _ => {}
                 }
             }
         }
@@ -493,7 +690,32 @@ fn needs_duration(op: &Op) -> bool {
             | Op::Guard { .. }
             | Op::Riposte { .. }
             | Op::Buff { .. }
+            | Op::Horror { .. }
     )
+}
+
+/// Maps an effect stat key (`combat_stat_buff` keys) to a stat; `true` for
+/// keys written as a percentage, `false` for integer points (speed).
+fn effect_stat_key(k: &str) -> Option<(StatKind, bool)> {
+    Some(match k {
+        "attack_rating_add" => (StatKind::Acc, true),
+        "defense_rating_add" => (StatKind::Dodge, true),
+        "protection_rating_add" => (StatKind::Prot, true),
+        "crit_chance_add" => (StatKind::Crit, true),
+        "speed_rating_add" => (StatKind::Spd, false),
+        "damage_low_multiply" => (StatKind::DmgLow, true),
+        "damage_high_multiply" => (StatKind::DmgHigh, true),
+        _ => return None,
+    })
+}
+
+/// Maps an effect `buff_type` to a stat (`buff_amount` is a percentage).
+fn effect_buff_type(k: &str) -> Option<StatKind> {
+    Some(match k {
+        "crit_received_chance" => StatKind::CritReceived,
+        "hp_heal_received_percent" => StatKind::HealReceived,
+        _ => return None,
+    })
 }
 
 impl Builder<'_> {
@@ -503,6 +725,9 @@ impl Builder<'_> {
             match self.data.buffs.get(id) {
                 None => why.push(format!("unknown buff {id}")),
                 Some(b) => match buff_delta(b) {
+                    Some(d) if d.stat == StatKind::MaxHp => {
+                        why.push(format!("buff {id}: max HP change outside a disease"));
+                    }
                     Some(d) => out.push(d),
                     None => why.push(format!(
                         "buff {id}: stat {:?}/{:?} not modelled",
@@ -514,31 +739,121 @@ impl Builder<'_> {
         out
     }
 
+    /// Diseases from the quirk table. Buffs that only act outside combat
+    /// (camp healing, food) are dropped [design: no meaning inside one
+    /// fight]; any other unmodelled buff makes the disease unsupported.
+    fn compile_diseases(&self) -> Vec<DiseaseDef> {
+        let mut out = Vec::new();
+        for q in self.data.quirks.values() {
+            if q.is_disease != Some(true) {
+                continue;
+            }
+            let mut why = Vec::new();
+            let weight = q.extra.get("random_chance").and_then(|v| v.as_f64());
+            if weight.is_none() {
+                why.push("no random_chance".into());
+            }
+            let mut deltas = Vec::new();
+            for id in &q.buffs {
+                let Some(b) = self.data.buffs.get(id) else {
+                    why.push(format!("unknown buff {id}"));
+                    continue;
+                };
+                let out_of_combat = b.rule_type.as_deref() == Some("in_camp")
+                    || b.stat_type.as_deref() == Some("food_consumption_percent");
+                match buff_delta(b) {
+                    Some(d) => deltas.push(d),
+                    None if out_of_combat => {}
+                    None => why.push(format!(
+                        "buff {id}: stat {:?}/{:?} rule {:?} not modelled",
+                        b.stat_type, b.stat_sub_type, b.rule_type
+                    )),
+                }
+            }
+            // `BattleState::diseases` is a 64-bit set.
+            if out.len() >= 64 {
+                why.push("more than 64 diseases".into());
+            }
+            out.push(DiseaseDef {
+                id: q.id.clone(),
+                weight: weight.unwrap_or(0.0).max(0.0) as f32,
+                deltas,
+                unsupported: why,
+            });
+        }
+        out
+    }
+
     fn effect(&mut self, name: &str) -> Option<u16> {
         if let Some(&i) = self.effect_index.get(name) {
             return Some(i);
         }
         let e = self.data.effects.get(name)?;
         let mut why = Vec::new();
-        let on_performer = match &e.target {
-            Some(EffectTarget::Target) | None => false,
-            Some(EffectTarget::Performer) => true,
+        let mut approx = Vec::new();
+        let (on_performer, global) = match &e.target {
+            Some(EffectTarget::Target) | None => (false, false),
+            Some(EffectTarget::Performer) => (true, false),
+            Some(EffectTarget::Global) => (false, true),
             Some(other) => {
                 why.push(format!("target {other:?}"));
-                false
+                (false, false)
             }
         };
+        let p = &e.params;
+        // Conditional attack bonus: a `combat_stat_buff` on the performer
+        // gated by the attacked unit's status or type (data: Smite "Unholy
+        // Killer", Pistol Shot "HW Pistol Dmg Marked", monster "Damage Marked
+        // Target"; the wiki lists them as damage bonuses against Unholy or
+        // Marked targets, S14, S15).
+        let mut cond = None;
+        if let Some(w) = p.words("keyStatus") {
+            cond = match w.first().map(String::as_str) {
+                Some("tagged") => Some(Cond::Marked),
+                Some("poisoned") => Some(Cond::Blighted),
+                Some("bleeding") => Some(Cond::Bleeding),
+                Some("stunned") => Some(Cond::Stunned),
+                other => {
+                    why.push(format!("keyStatus {other:?}"));
+                    None
+                }
+            };
+        }
+        if let Some(w) = p.words("monsterType") {
+            match w.first() {
+                Some(t) if cond.is_none() => {
+                    let i = match self.enemy_types.iter().position(|x| x == t) {
+                        Some(i) => i,
+                        None => {
+                            self.enemy_types.push(t.clone());
+                            self.enemy_types.len() - 1
+                        }
+                    };
+                    if i < 32 {
+                        cond = Some(Cond::MonsterType(i as u8));
+                    } else {
+                        why.push("more than 32 enemy types".into());
+                    }
+                }
+                _ => why.push("monsterType with keyStatus or no value".into()),
+            }
+        }
         // Durations: a missing or out-of-range `.duration` is reported where
-        // an op needs one (never replaced by a default round count).
+        // an op needs one (never replaced silently). `-1` lasts the whole
+        // battle (S16: it stays until the next camp) when the switch allows it.
+        let mut permanent = false;
         let rounds = match e.duration {
             Some(d) if (0..=254).contains(&d) => d as u8,
+            Some(-1) if self.rules.negative_duration_is_battle => {
+                permanent = true;
+                crate::state::PERMANENT
+            }
             Some(d) => {
                 why.push(format!("duration {d}"));
                 0
             }
             None => 0,
         };
-        let p = &e.params;
         // Amounts: a valueless or non-integer amount is reported, not 0.
         let int = |k: &str, why: &mut Vec<String>| match p.int(k) {
             Some(v) => v.clamp(-30_000, 30_000) as i16,
@@ -549,10 +864,8 @@ impl Builder<'_> {
         };
         let mut ops: Vec<Op> = Vec::new();
         const BENIGN: &[&str] = &[
+            // Read below (`EffectDef::queue`).
             "queue",
-            "apply_once",
-            "can_apply_on_death",
-            "keyStatus",
             "combat_stat_buff",
             "summon_erase_data_on_roll",
             // On about 1,270 of the real install's effects: a positive /
@@ -560,6 +873,16 @@ impl Builder<'_> {
             // values]; no combat meaning is known, so it is not a reason to
             // reject an effect.
             "curio_result_type",
+            // Loot of summoned units: no combat meaning.
+            "summon_can_spawn_loot",
+            // UI flag (whether the tooltip lists the effect).
+            "has_description",
+            // The sim never adds a crit bonus to effect rolls (ledger), so
+            // "this effect ignores that bonus" is what it already does.
+            "crit_doesnt_apply_to_roll",
+            // Read as the condition above.
+            "keyStatus",
+            "monsterType",
         ];
         let lineup_steps = |v: i16, k: &str, why: &mut Vec<String>| {
             if !(0..=3).contains(&v) {
@@ -567,8 +890,32 @@ impl Builder<'_> {
             }
             v.clamp(0, 3) as u8
         };
+        let mut stat_ops = 0usize;
+        let mut summon_ids: Vec<String> = Vec::new();
         for param in p.0.iter() {
             let k = param.name.as_str();
+            if let Some((stat, pct)) = effect_stat_key(k) {
+                let amount = if pct {
+                    p.percent(k).map(|v| v as f32)
+                } else {
+                    p.int(k).map(|v| v as f32)
+                };
+                match amount {
+                    Some(amount) => {
+                        stat_ops += 1;
+                        ops.push(Op::Buff {
+                            delta: BuffDelta {
+                                stat,
+                                amount,
+                                stress_above: None,
+                            },
+                            rounds,
+                        });
+                    }
+                    None => why.push(format!("effect key {k} without a usable value")),
+                }
+                continue;
+            }
             match k {
                 "stun" => ops.push(Op::Stun),
                 "dotBleed" => ops.push(Op::Bleed {
@@ -576,6 +923,10 @@ impl Builder<'_> {
                     rounds,
                 }),
                 "dotPoison" => ops.push(Op::Blight {
+                    amount: int(k, &mut why),
+                    rounds,
+                }),
+                "dotStress" => ops.push(Op::Horror {
                     amount: int(k, &mut why),
                     rounds,
                 }),
@@ -588,22 +939,89 @@ impl Builder<'_> {
                     ops.push(Op::Pull(lineup_steps(v, k, &mut why)));
                 }
                 "tag" => ops.push(Op::Mark { rounds }),
+                "untag" => ops.push(Op::Untag),
                 "guard" => ops.push(Op::Guard { rounds }),
+                "clearguarding" | "clearguarded" => {
+                    if p.int(k) == Some(1) {
+                        ops.push(if k == "clearguarding" {
+                            Op::ClearGuarding
+                        } else {
+                            Op::ClearGuarded
+                        });
+                    } else {
+                        why.push(format!("{k} {:?}", p.get(k)));
+                    }
+                }
                 "riposte" => ops.push(Op::Riposte { rounds }),
                 "heal" => ops.push(Op::Heal(int(k, &mut why))),
                 "stress" => ops.push(Op::Stress(int(k, &mut why))),
                 "healstress" => ops.push(Op::StressHeal(int(k, &mut why))),
                 "cure" => ops.push(Op::Cure),
-                "summon_monsters" => {
-                    let ids = p.words(k).unwrap_or_default();
-                    if ids.len() != 1 {
-                        why.push(format!("summon of {} monster types", ids.len()));
-                    }
-                    match ids.first().and_then(|m| self.monster_ids.get(m).copied()) {
-                        Some(m) => ops.push(Op::Summon(m)),
-                        None => why.push("summon of an unknown monster".into()),
+                "kill" => ops.push(Op::Kill),
+                "disease" => {
+                    let w = p.words(k).unwrap_or_default();
+                    let which = match w.first().map(String::as_str) {
+                        Some("any") => {
+                            if self.diseases.iter().all(|d| d.weight <= 0.0) {
+                                why.push("disease any: no disease with a weight".into());
+                            }
+                            for d in &self.diseases {
+                                for r in &d.unsupported {
+                                    why.push(format!("disease {}: {r}", d.id));
+                                }
+                            }
+                            Some(NONE16)
+                        }
+                        Some(id) => match self.diseases.iter().position(|d| d.id == id) {
+                            Some(i) => {
+                                for r in &self.diseases[i].unsupported {
+                                    why.push(format!("disease {id}: {r}"));
+                                }
+                                Some(i as u16)
+                            }
+                            None => {
+                                why.push(format!("unknown disease {id}"));
+                                None
+                            }
+                        },
+                        None => {
+                            why.push("disease without a value".into());
+                            None
+                        }
+                    };
+                    if let Some(d) = which {
+                        ops.push(Op::Disease(d));
                     }
                 }
+                "torch_increase" => ops.push(Op::Torch(int(k, &mut why))),
+                "torch_decrease" => ops.push(Op::Torch(-int(k, &mut why))),
+                "buff_type" => {
+                    let w = p.words(k).unwrap_or_default();
+                    match (
+                        w.first().and_then(|t| effect_buff_type(t)),
+                        p.percent("buff_amount"),
+                    ) {
+                        (Some(stat), Some(a)) => {
+                            stat_ops += 1;
+                            ops.push(Op::Buff {
+                                delta: BuffDelta {
+                                    stat,
+                                    amount: a as f32,
+                                    stress_above: None,
+                                },
+                                rounds,
+                            });
+                        }
+                        (None, _) => why.push(format!("buff_type {w:?}")),
+                        (_, None) => why.push("buff_type without a percent buff_amount".into()),
+                    }
+                }
+                "buff_amount" => {
+                    if !p.contains("buff_type") {
+                        why.push("buff_amount without buff_type".into());
+                    }
+                }
+                "summon_monsters" => summon_ids = p.words(k).unwrap_or_default(),
                 // v0 spawns exactly one unit at the back, always: anything
                 // else is unsupported (review B-1).
                 "summon_count" => {
@@ -611,9 +1029,35 @@ impl Builder<'_> {
                         why.push(format!("summon_count {:?}", p.get(k)));
                     }
                 }
-                "summon_ranks" | "summon_limits" | "summon_chances" => {
+                "summon_chances" => {}
+                "summon_ranks" | "summon_limits" => {
                     why.push(format!("effect key {k}"));
                 }
+                // `apply_once`: a performer or global effect is applied once
+                // per skill use anyway (section 3 rule 5), and so is a
+                // target effect of a single-target skill. On a skill that can
+                // hit several units (area, extra targets) the sim would apply
+                // it per target, so the skill checks `target_apply_once`
+                // (review m-C).
+                "apply_once" => {
+                    if p.flag(k).is_none() {
+                        why.push(format!("apply_once {:?}", p.get(k)));
+                    }
+                }
+                // `can_apply_on_death true` (299 effects: bleeds, blights,
+                // pushes, pulls, shuffles) reads as "still applied when the
+                // hit kills, i.e. to the corpse left behind" [guess from the
+                // key name and the effect kinds]. The sim applies no on-hit
+                // effect to a unit the hit killed (review M-A), so it is
+                // reported per effect. `false` is what the sim does.
+                "can_apply_on_death" => match p.flag(k) {
+                    Some(false) => {}
+                    Some(true) => approx.push(
+                        "can_apply_on_death: in the game it likely still applies when the hit kills (to the corpse); the sim drops it on a killing blow [unverified]"
+                            .into(),
+                    ),
+                    None => why.push(format!("can_apply_on_death {:?}", p.get(k))),
+                },
                 "buff_duration_type" => {
                     let w = p.words(k).unwrap_or_default();
                     if !(w.len() == 1 && w[0].eq_ignore_ascii_case("round")) {
@@ -624,18 +1068,107 @@ impl Builder<'_> {
                 other => why.push(format!("effect key {other}")),
             }
         }
-        if ops.iter().any(|o| matches!(o, Op::Summon(_))) && !p.contains("summon_count") {
-            why.push("summon without .summon_count".into());
+        if !summon_ids.is_empty() || p.contains("summon_monsters") {
+            self.summon_op(p, &summon_ids, &mut ops, &mut why);
+        }
+        // Buff-library `duration` / `duration_type` (review m-A): the sim
+        // reads only stat, amount and rule from the library; the effect's
+        // `.duration` sets how long the buff lasts. A library buff that
+        // says `combat_end` is read as battle-long when the effect gives no
+        // `.duration` (below); any other library duration is reported.
+        let mut lib_battle_long = !e.buff_ids.is_empty();
+        let mut lib_notes: Vec<String> = Vec::new();
+        for id in &e.buff_ids {
+            let Some(b) = self.data.buffs.get(id) else {
+                lib_battle_long = false;
+                continue;
+            };
+            if b.duration_type.as_deref() != Some("combat_end") {
+                lib_battle_long = false;
+            }
+            if b.duration.is_some() || b.duration_type.is_some() {
+                lib_notes.push(format!(
+                    "buff {id}: library duration {:?} {:?}",
+                    b.duration, b.duration_type
+                ));
+            }
+            // Only used with `in_mode` rules, which are unsupported anyway.
+            if b.remove_if_not_active == Some(true) {
+                lib_notes.push(format!("buff {id}: library remove_if_not_active"));
+            }
         }
         if !e.buff_ids.is_empty() {
             let deltas = self.buff_deltas(&e.buff_ids, &mut why);
+            stat_ops += deltas.len();
             ops.extend(deltas.into_iter().map(|delta| Op::Buff { delta, rounds }));
         }
-        if e.duration.is_none() && ops.iter().any(needs_duration) {
-            why.push("no .duration".into());
+        if let Some(c) = cond {
+            // Only the shape seen in the data is modelled: performer
+            // stat changes and nothing else, chance 100%.
+            if !on_performer || stat_ops == 0 || stat_ops != ops.len() {
+                why.push("conditional effect that is not a performer stat bonus".into());
+            }
+            if e.chance.is_some_and(|c| c.fraction() < 1.0) {
+                why.push("conditional bonus with chance below 100%".into());
+            }
+            let _ = c;
         }
+        if global && !ops.iter().all(|o| matches!(o, Op::Torch(_))) {
+            why.push("global effect other than a torch change".into());
+        }
+        // A stat buff without `.duration` lasts the documented default
+        // (wiki S13: three rounds when nothing else is given), if enabled.
+        // Bleed, blight, horror, mark, guard and riposte still need one.
+        if e.duration.is_none() && cond.is_none() && ops.iter().any(needs_duration) {
+            let only_buffs = ops
+                .iter()
+                .filter(|o| needs_duration(o))
+                .all(|o| matches!(o, Op::Buff { .. }));
+            match self.rules.default_buff_duration {
+                _ if only_buffs && lib_battle_long && self.rules.negative_duration_is_battle => {
+                    for o in ops.iter_mut() {
+                        if let Op::Buff { rounds, .. } = o {
+                            *rounds = crate::state::PERMANENT;
+                        }
+                    }
+                    lib_notes.clear();
+                    approx.push(
+                        "no .duration: buff library says combat_end, buff lasts the battle [data; reading unverified]"
+                            .into(),
+                    );
+                }
+                Some(d) if only_buffs => {
+                    for o in ops.iter_mut() {
+                        if let Op::Buff { rounds, .. } = o {
+                            *rounds = d;
+                        }
+                    }
+                    approx.push(format!("no .duration: buff lasts {d} rounds [wiki]"));
+                }
+                _ => why.push("no .duration".into()),
+            }
+        }
+        for n in lib_notes {
+            approx.push(format!(
+                "{n} not read; the effect's .duration (or the default) applies [unverified]"
+            ));
+        }
+        if permanent
+            && ops
+                .iter()
+                .any(|o| needs_duration(o) && !matches!(o, Op::Buff { .. }))
+        {
+            why.push("duration -1 on a non-buff operation".into());
+        }
+        let mut chance = frac(e.chance).max(0.0);
         if e.chance.is_none() {
-            why.push("no .chance".into());
+            match self.rules.absent_effect_chance {
+                Some(p) => {
+                    chance = p;
+                    approx.push(format!("no .chance: {:.0}% [data convention]", p * 100.0));
+                }
+                None => why.push("no .chance".into()),
+            }
         }
         if ops.len() > MAX_EFFECT_OPS {
             why.push(format!("{} operations (max {MAX_EFFECT_OPS})", ops.len()));
@@ -658,18 +1191,103 @@ impl Builder<'_> {
         let def = EffectDef {
             name: name.to_owned(),
             on_performer,
-            chance: frac(e.chance).max(0.0),
+            chance,
             on_hit: e.on_hit.unwrap_or(true),
             on_miss: e.on_miss.unwrap_or(false),
+            queue: p.flag("queue") == Some(true),
             ops: arr,
             n_ops: ops.len() as u8,
             resist,
+            global,
+            bonus: cond,
+            target_apply_once: !on_performer && !global && p.flag("apply_once") == Some(true),
             unsupported: why,
+            approximated: approx,
         };
         let i = self.effects.len() as u16;
         self.effects.push(def);
         self.effect_index.insert(name.to_owned(), i);
         Some(i)
+    }
+
+    /// Compiles `summon_monsters` (+ `summon_chances`): one type without
+    /// chances is `Op::Summon`; otherwise a weighted table, one entry per
+    /// listed monster, weights from `summon_chances` in the same order.
+    fn summon_op(
+        &mut self,
+        p: &dd_data::Params,
+        ids: &[String],
+        ops: &mut Vec<Op>,
+        why: &mut Vec<String>,
+    ) {
+        if !p.contains("summon_count") {
+            why.push("summon without .summon_count".into());
+        }
+        let mut table = Vec::new();
+        for id in ids {
+            match self.monster_ids.get(id) {
+                Some(&m) => table.push((m, 1.0f32)),
+                None => why.push(format!("summon of unknown monster {id}")),
+            }
+        }
+        if ids.is_empty() {
+            why.push("summon of no monster".into());
+            return;
+        }
+        match p.get("summon_chances") {
+            None if table.len() == 1 => {
+                ops.push(Op::Summon(table[0].0));
+                return;
+            }
+            None => {
+                why.push(format!(
+                    "summon of {} monster types without chances",
+                    ids.len()
+                ));
+                return;
+            }
+            Some(vals) => {
+                let w: Vec<f32> = vals
+                    .iter()
+                    .filter_map(|v| match v {
+                        dd_data::darkest::Value::Int(i) => Some(*i as f32),
+                        dd_data::darkest::Value::Float(f) => Some(*f as f32),
+                        _ => None,
+                    })
+                    .collect();
+                if w.len() != vals.len()
+                    || w.len() != table.len()
+                    || w.iter().any(|x| !x.is_finite() || *x < 0.0)
+                {
+                    why.push(format!("summon_chances {vals:?} do not match the monsters"));
+                    return;
+                }
+                if w.iter().sum::<f32>() <= 0.0 {
+                    why.push("summon_chances sum to 0".into());
+                    return;
+                }
+                // One monster: only `1.0` is read (the data's only single
+                // value); another number might be a chance to summon at all.
+                if w.len() == 1 && (w[0] - 1.0).abs() > 1e-6 {
+                    why.push(format!("summon_chances {} for a single monster", w[0]));
+                    return;
+                }
+                for (t, x) in table.iter_mut().zip(w) {
+                    t.1 = x;
+                }
+            }
+        }
+        if table.len() == 1 {
+            ops.push(Op::Summon(table[0].0));
+        } else if table.len() > MAX_SUMMON_TABLE {
+            why.push(format!(
+                "summon table of {} monsters (max {MAX_SUMMON_TABLE})",
+                table.len()
+            ));
+        } else {
+            ops.push(Op::SummonTable(self.summon_tables.len() as u16));
+            self.summon_tables.push(table);
+        }
     }
 
     fn effects(
@@ -691,7 +1309,35 @@ impl Builder<'_> {
                 }
             }
         }
-        (arr, n as u8)
+        // Data order, `.queue true` effects moved to the end (stable): the
+        // order skill resolution applies them in (design 5, B-1 of the
+        // 2026-12-11 review: guard skills clear old guards first).
+        let mut ordered = [NONE16; MAX_SKILL_EFFECTS];
+        let mut k = 0;
+        for pass_queue in [false, true] {
+            for &i in &arr[..n] {
+                if self.effects[i as usize].queue == pass_queue {
+                    ordered[k] = i;
+                    k += 1;
+                }
+            }
+        }
+        (ordered, n as u8)
+    }
+
+    /// A skill that can hit several units with an `apply_once` target
+    /// effect: the game applies it once [reading of the key], the sim per
+    /// target, so it is a strict reason (review m-C).
+    fn apply_once_reasons(&self, effects: &[u16], why: &mut Vec<String>) {
+        for &e in effects {
+            let ed = &self.effects[e as usize];
+            if ed.target_apply_once {
+                why.push(format!(
+                    "effect {}: apply_once target effect on a multi-target skill (the sim applies it per target)",
+                    ed.name
+                ));
+            }
+        }
     }
 
     fn push_skill(&mut self, s: SkillDef) -> u16 {
@@ -724,6 +1370,9 @@ impl Builder<'_> {
         };
         let heal = heal.map(|r| (r.min as i16, r.max as i16));
         let (effects, n_effects) = self.effects(effects, why);
+        if target.tilde_prefix {
+            self.apply_once_reasons(&effects[..n_effects as usize], why);
+        }
         if launch.is_none() {
             why.push("no launch ranks".into());
         }
@@ -751,6 +1400,8 @@ impl Builder<'_> {
             ignore_prot: false,
             self_target_valid: true,
             can_be_riposted: true,
+            extra_targets: 0,
+            extra_targets_chance: 0.0,
             unsupported: Vec::new(),
             approximated: Vec::new(),
         }
@@ -883,8 +1534,25 @@ impl Builder<'_> {
         if s.is_continue_turn == Some(true) {
             why.push("continue-turn skill".into());
         }
+        let count = s.extra.int("extra_targets_count");
+        let chance = s.extra.float("extra_targets_chance");
         for f in s.extra.0.iter() {
-            why.push(format!("skill field {}", f.name));
+            match f.name.as_str() {
+                "extra_targets_count" | "extra_targets_chance" => {}
+                other => why.push(format!("skill field {other}")),
+            }
+        }
+        match (count, chance) {
+            (None, None) => {}
+            (Some(n), Some(p)) if (1..=3).contains(&n) && (0.0..=1.0).contains(&p) => {
+                if d.area || d.side == Side::SelfOnly {
+                    why.push("extra targets on an area or self skill".into());
+                }
+                self.apply_once_reasons(&d.effects[..d.n_effects as usize], &mut why);
+                d.extra_targets = n as u8;
+                d.extra_targets_chance = p as f32;
+            }
+            other => why.push(format!("extra targets {other:?}")),
         }
         d.unsupported = why;
         self.push_skill(d)
@@ -959,6 +1627,7 @@ impl Builder<'_> {
                 ("bleed", r.bleed),
                 ("debuff", r.debuff),
                 ("move", r.move_),
+                ("disease", r.disease),
             ] {
                 if v.is_none() {
                     why.push(format!("resistance {k} missing"));
@@ -971,6 +1640,7 @@ impl Builder<'_> {
             bleed: frac(r.bleed),
             debuff: frac(r.debuff),
             mov: frac(r.move_),
+            disease: frac(r.disease),
         });
         let deathblow = h
             .resistances
@@ -993,6 +1663,19 @@ impl Builder<'_> {
         why.extend(dd_why.into_iter().map(|w| format!("death's door: {w}")));
         if !h.modes.is_empty() {
             why.push("hero modes".into());
+        }
+        for r in &h.other_records {
+            why.push(format!("record {} not modelled", r.name));
+        }
+        // Crit-triggered hero buffs (`crit: .effects`): not applied, listed
+        // in every fight with the hero (ledger X).
+        if let Some(cr) = &h.crit
+            && !cr.effects.is_empty()
+        {
+            approx.push(format!(
+                "crit effects {:?} not applied (hero crit buffs not modelled)",
+                cr.effects
+            ));
         }
         HeroDef {
             id: h.id.clone(),
@@ -1040,6 +1723,7 @@ impl Builder<'_> {
             bleed: frac(s.bleed_resist),
             debuff: frac(s.debuff_resist),
             mov: frac(s.move_resist),
+            disease: 0.0,
         });
         let mut skills = [NONE16; MAX_MONSTER_SKILLS];
         let mut n = 0;
@@ -1134,13 +1818,202 @@ impl Builder<'_> {
             }
             None => NONE16,
         };
-        if m.life_link_base_class.is_some() {
-            why.push("life link".into());
+        // Life link: modelled in the sim (linked units are removed when the
+        // last unit of the base family dies); the scenario report says when
+        // a link can trigger in a fight.
+        let family = m
+            .family
+            .as_ref()
+            .and_then(|f| self.families.iter().position(|x| x == f))
+            .map_or(NONE16, |i| i as u16);
+        let life_link = match &m.life_link_base_class {
+            None => NONE16,
+            Some(b) => match self.families.iter().position(|x| x == b) {
+                Some(i) => i as u16,
+                None => {
+                    why.push(format!("life link to unknown family {b}"));
+                    NONE16
+                }
+            },
+        };
+        let mut types = 0u32;
+        for t in &m.enemy_types {
+            let i = match self.enemy_types.iter().position(|x| x == t) {
+                Some(i) => i,
+                None => {
+                    self.enemy_types.push(t.clone());
+                    self.enemy_types.len() - 1
+                }
+            };
+            if i < 32 {
+                types |= 1 << i;
+            } else {
+                why.push("more than 32 enemy types".into());
+            }
         }
-        if let Some(bm) = &m.battle_modifier
-            && (bm.can_be_damaged_directly == Some(false) || bm.can_be_missed == Some(false))
+        // Records, battle modifiers and death-class fields (review B-2/M-1):
+        // each is modelled, benign (no meaning inside one simulated fight,
+        // reason given), approximated (reported per fight) or a strict
+        // reason; nothing is dropped unreported. They also hold when the
+        // unit is only a corpse.
+        let mut rec_why = Vec::new();
+        let mut rec_approx = Vec::new();
+        let mut life_rounds = 0u8;
+        for r in &m.other_records {
+            let p = &r.params;
+            match r.name.as_str() {
+                // Presentation only.
+                "battle_backdrop" | "audio_modifier" => {}
+                // Loot rows without `.code` and dungeon-generation tweaks:
+                // nothing inside a fight.
+                "loot" | "mash_modifier" => {}
+                // `prefskill -1` (or no value) is no preference. Any other
+                // value has no known meaning [unverified]; the brain's
+                // desires still pick skills, so it is reported.
+                "personality" => match p.get("prefskill") {
+                    Some([]) | None => {}
+                    Some(_) if p.int("prefskill") == Some(-1) => {}
+                    Some(v) => rec_approx.push(format!(
+                        "personality .prefskill {v:?}: meaning unknown, not modelled [unverified]"
+                    )),
+                },
+                // Trinket targeting flags: the sim has no trinkets.
+                "additional_effect"
+                    if p.0.iter().all(|f| {
+                        matches!(
+                            f.name.as_str(),
+                            "is_valid_trinket_target" | "is_valid_trinket_attacker"
+                        )
+                    }) => {}
+                "life_time" => {
+                    for f in p.0.iter() {
+                        match f.name.as_str() {
+                            "alive_round_limit" => match p.int("alive_round_limit") {
+                                Some(n) if (1..=254).contains(&n) => life_rounds = n as u8,
+                                _ => rec_why.push(format!(
+                                    "life_time .alive_round_limit {:?}",
+                                    p.get("alive_round_limit")
+                                )),
+                            },
+                            // Loot check on expiry: nothing inside a fight.
+                            "does_check_for_loot" => {}
+                            other => rec_why.push(format!("life_time .{other}")),
+                        }
+                    }
+                }
+                other => rec_why.push(format!("record {other} not modelled")),
+            }
+        }
+        if life_rounds > 0 {
+            rec_approx.push(format!(
+                "removed {life_rounds} round starts after it appears [unverified timing]"
+            ));
+        }
+        let bm = m.battle_modifier.clone().unwrap_or_default();
+        if bm.can_be_damaged_directly == Some(false) {
+            rec_why.push("battle modifier (damage immunity)".into());
+        }
+        let flag = |k: &str| bm.extra.flag(k);
+        let mut aura = Vec::new();
+        for f in bm.extra.0.iter() {
+            match f.name.as_str() {
+                // Modelled below.
+                "can_relieve_stress_from_crit"
+                | "can_relieve_stress_from_killing_blow"
+                | "is_valid_friendly_target"
+                | "can_be_summon_rank" => {
+                    if flag(&f.name).is_none() {
+                        rec_why.push(format!("battle modifier .{} not a flag", f.name));
+                    }
+                }
+                // The sim has no affliction act-outs and no stall penalty
+                // (ledger X), so these change nothing in it.
+                "disabled_act_out_combat_start_turn_types" | "does_count_towards_stall_penalty" => {
+                }
+                // Hints for brain desires the sim does not read.
+                "does_count_as_monster_size_for_monster_brain"
+                | "does_count_as_guardable_for_monster_brain" => rec_approx.push(format!(
+                    "battle modifier .{}: brain hint not modelled",
+                    f.name
+                )),
+                "living_other_enemy_buffs" => {
+                    let ids = bm.extra.words(&f.name).unwrap_or_default();
+                    let mut w = Vec::new();
+                    aura = self.buff_deltas(&ids, &mut w);
+                    rec_why.extend(w.into_iter().map(|x| format!("aura: {x}")));
+                    rec_approx.push(
+                        "living_other_enemy_buffs: buffs every other living monster of its side while it lives [unverified reading]"
+                            .into(),
+                    );
+                }
+                other => rec_why.push(format!("battle modifier .{other} not modelled")),
+            }
+        }
+        let corpse_crit = m
+            .death_class
+            .as_ref()
+            .and_then(|d| d.extra.flag("is_valid_on_crit"));
+        let corpse_dot = m.death_class.as_ref().map(|d| {
+            (
+                d.extra.flag("is_valid_on_bleed_dot"),
+                d.extra.flag("is_valid_on_blight_dot"),
+            )
+        });
+        if let Some(d) = &m.death_class {
+            for f in d.extra.0.iter() {
+                match f.name.as_str() {
+                    // Modelled.
+                    "is_valid_on_crit" | "is_valid_on_bleed_dot" | "is_valid_on_blight_dot" => {
+                        if d.extra.flag(&f.name).is_none() {
+                            rec_why.push(format!("death_class .{} not a flag", f.name));
+                        }
+                    }
+                    // No burn DoT exists in the sim (any burn key is a
+                    // strict reason); labels and presentation.
+                    "is_valid_on_burn_dot" | "type" | "on_change_sfx" | "reset_scale_anim" => {}
+                    other => why.push(format!("death_class .{other} not modelled")),
+                }
+            }
+        }
+        let (dot_bleed, dot_blight) = corpse_dot.unwrap_or((None, None));
+        if dot_bleed.is_some() != dot_blight.is_some() || dot_bleed != dot_blight {
+            why.push("death_class: bleed and blight corpse flags differ".into());
+        }
+        if m.death_class.is_some() {
+            if corpse_crit.is_none() {
+                approx.push(
+                    "death_class without .is_valid_on_crit: a crit kill leaves the corpse [unverified]"
+                        .into(),
+                );
+            }
+            if dot_bleed.is_none() {
+                approx.push(
+                    "death_class without .is_valid_on_*_dot: a bleed/blight kill leaves no corpse [unverified: data pattern, S21]"
+                        .into(),
+                );
+            }
+        }
+        // A crit record changes only crit-triggered effects; the sim applies
+        // none to monsters (`is_valid_effects_target false` is what it does).
+        if let Some(cr) = &m.crit
+            && (!cr.effects.is_empty() || !cr.extra.0.is_empty())
         {
-            why.push("battle modifier (damage/miss immunity)".into());
+            rec_why.push("crit record with effects".into());
+        }
+        if !m.display_extra.0.is_empty() {
+            rec_approx.push("display fields besides .size ignored".into());
+        }
+        if let Some(st) = stats
+            && !st.extra.0.is_empty()
+        {
+            why.push(format!(
+                "stats fields {:?}",
+                st.extra
+                    .0
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>()
+            ));
         }
         let size = m.size.unwrap_or(1);
         if !(1..=2).contains(&size) {
@@ -1154,9 +2027,8 @@ impl Builder<'_> {
             Some(t) if (1..=4).contains(&t) => {}
             other => why.push(format!("turns per round {other:?}")),
         }
-        if !m.other_records.is_empty() {
-            approx.push(format!("{} unmodelled records", m.other_records.len()));
-        }
+        why.extend(rec_why.iter().cloned());
+        approx.extend(rec_approx.iter().cloned());
         MonsterDef {
             id: m.id.clone(),
             size: size.clamp(1, 2),
@@ -1172,8 +2044,25 @@ impl Builder<'_> {
             turns_per_round: turns.unwrap_or(1).clamp(1, 4) as u8,
             corpse,
             riposte,
+            types,
+            family,
+            life_link,
+            never_missed: bm.can_be_missed == Some(false),
+            crit_relief: flag("can_relieve_stress_from_crit") != Some(false),
+            kill_relief: flag("can_relieve_stress_from_killing_blow") != Some(false),
+            random_target: bm.can_be_random_target != Some(false),
+            friendly_target: flag("is_valid_friendly_target") != Some(false),
+            guardable: bm.can_be_guarded != Some(false),
+            summon_rank: flag("can_be_summon_rank") == Some(true),
+            prefers_front: m.wave_prefers_front == Some(true),
+            life_rounds,
+            corpse_on_crit: corpse_crit != Some(false),
+            corpse_on_dot: dot_bleed == Some(true),
+            aura,
             unsupported: why,
             approximated: approx,
+            corpse_unsupported: rec_why,
+            corpse_approximated: rec_approx,
         }
     }
 }
@@ -1182,6 +2071,14 @@ impl Builder<'_> {
 /// The stat type names come from third-party notes [unverified].
 pub fn buff_delta(b: &dd_data::buffs::Buff) -> Option<BuffDelta> {
     let amount = b.amount? as f32;
+    // `always`, or `stress_above` with a threshold in `rule_data.float`.
+    let stress_above = match b.rule_type.as_deref() {
+        None | Some("always") => None,
+        Some("stress_above") if b.is_false_rule != Some(true) => {
+            Some(b.rule_data.as_ref()?.float? as i16)
+        }
+        Some(_) => return None,
+    };
     let stat = match (b.stat_type.as_deref()?, b.stat_sub_type.as_deref()?) {
         ("combat_stat_add", "attack_rating") => StatKind::Acc,
         ("combat_stat_add", "defense_rating") => StatKind::Dodge,
@@ -1191,10 +2088,21 @@ pub fn buff_delta(b: &dd_data::buffs::Buff) -> Option<BuffDelta> {
         ("combat_stat_multiply", "damage_low") => StatKind::DmgLow,
         ("combat_stat_multiply", "damage_high") => StatKind::DmgHigh,
         ("stress_dmg_received_percent", _) => StatKind::StressMult,
+        ("hp_heal_received_percent", _) => StatKind::HealReceived,
+        ("resistance", "stun") => StatKind::ResStun,
+        ("resistance", "poison") => StatKind::ResBlight,
+        ("resistance", "bleed") => StatKind::ResBleed,
+        ("resistance", "debuff") => StatKind::ResDebuff,
+        ("resistance", "move") => StatKind::ResMove,
+        ("resistance", "death_blow") => StatKind::ResDeathblow,
+        ("resistance", "disease") => StatKind::ResDisease,
+        ("resolve_check_percent", _) => StatKind::VirtueChance,
+        ("combat_stat_multiply", "max_hp") => StatKind::MaxHp,
         _ => return None,
     };
-    if b.rule_type.as_deref().is_some_and(|r| r != "always") {
-        return None;
-    }
-    Some(BuffDelta { stat, amount })
+    Some(BuffDelta {
+        stat,
+        amount,
+        stress_above,
+    })
 }

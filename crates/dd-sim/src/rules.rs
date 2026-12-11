@@ -46,6 +46,55 @@ pub enum DurationTick {
     TurnEnd,
 }
 
+/// One light band of `rules.json` `darkness.range_table` [data]: the torch
+/// levels it covers and its combat columns as fractions (the file writes
+/// percent points: `player_crit_increase` 1/2/3 in the three darkest bands
+/// matches the +1/+2/+3% of S19; the other columns' units are
+/// [unverified]).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LightBand {
+    /// Lower bound (excluded when `SimRules::light_lowest_excluded`).
+    pub lower: f32,
+    /// Upper bound.
+    pub upper: f32,
+    /// Accuracy added to monster attacks (`monster_attack_increase`).
+    pub monster_acc: f32,
+    /// Damage multiplier delta of monster attacks (`monster_damage_increase`).
+    pub monster_dmg: f32,
+    /// Crit chance added to monster attacks (`monster_crit_increase`).
+    pub monster_crit: f32,
+    /// Crit chance added to hero attacks (`player_crit_increase`).
+    pub hero_crit: f32,
+    /// Dodge added to heroes (`player_def_increase`).
+    pub hero_dodge: f32,
+    /// Stress-received multiplier delta of heroes (`stress_damage_increase`;
+    /// applied to every stress gain [unverified]).
+    pub hero_stress: f32,
+}
+
+/// Most light bands read.
+pub const MAX_LIGHT_BANDS: usize = 8;
+
+/// `darkness.range_table` value columns the sim applies.
+pub const LIGHT_COLUMNS: &[&str] = &[
+    "monster_attack_increase",
+    "monster_damage_increase",
+    "monster_crit_increase",
+    "player_crit_increase",
+    "player_def_increase",
+    "stress_damage_increase",
+];
+
+/// `darkness.range_table` columns with no meaning inside one fight (loot,
+/// scouting, surprise at the fight's start).
+pub const LIGHT_OUT_OF_COMBAT: &[&str] = &[
+    "loot_increase_gold",
+    "loot_increase_treasure_draws",
+    "player_scouting_increase",
+    "monsters_surprised_increase",
+    "heroes_surprised_increase",
+];
+
 /// `rules.json` scalar keys whose rule is switched off when the key is absent.
 pub const DATA_RULE_KEYS: &[&str] = &[
     "consecutive_miss_reduction_acc_buff",
@@ -128,6 +177,36 @@ pub struct SimRules {
     pub allow_retreat: bool,
     /// When durations count down [unverified switch].
     pub duration_tick: DurationTick,
+    /// Rounds a stat buff/debuff effect lasts when its `.duration` is absent
+    /// [wiki S13: buffs and debuffs default to three rounds when no other
+    /// duration is given]; `None` makes such effects unsupported (v0
+    /// behaviour).
+    pub default_buff_duration: Option<u8>,
+    /// `.duration -1` on a buff lasts the whole battle [wiki S16: the
+    /// Madman's stress debuff, written with `-1`, stays until the party next
+    /// camps]; `false` makes it unsupported.
+    pub negative_duration_is_battle: bool,
+    /// Removal of life-linked units when the last unit of their base family
+    /// dies [community S17 for the Necromancer; other bosses unverified];
+    /// `false` makes fights where a link can trigger unsupported.
+    pub life_link: bool,
+    /// Chance of an effect without `.chance` [data convention: the 12 such
+    /// effects of the base game are guards, curio buffs and a curio heal,
+    /// which always apply; wiki S13 lists hero guards with a duration and
+    /// no chance]; `None` makes them unsupported (v0 behaviour).
+    pub absent_effect_chance: Option<f32>,
+    /// Lowest and highest final virtue chance [wiki S2: 1% to 95%]
+    /// (review m-1).
+    pub virtue_chance_range: (f32, f32),
+    /// Light bands from `darkness.range_table` [data]; empty without data.
+    pub light_bands: [LightBand; MAX_LIGHT_BANDS],
+    /// Used entries of `light_bands`.
+    pub n_light_bands: u8,
+    /// `darkness.lowest_excluded` [data]: a band is `(lower, upper]`.
+    pub light_lowest_excluded: bool,
+    /// `darkness.range_table` value columns the sim does not apply (for
+    /// example `stress_chance_increase`), reported when the torch is known.
+    pub light_unmodelled: [&'static str; 4],
     /// Truncation after this many rounds [design].
     pub max_rounds: u16,
 }
@@ -166,6 +245,15 @@ impl SimRules {
             retreat_chance: 0.75,
             allow_retreat: true,
             duration_tick: DurationTick::TurnStart,
+            default_buff_duration: Some(3),
+            negative_duration_is_battle: true,
+            life_link: true,
+            absent_effect_chance: Some(1.0),
+            virtue_chance_range: (0.01, 0.95),
+            light_bands: [LightBand::default(); MAX_LIGHT_BANDS],
+            n_light_bands: 0,
+            light_lowest_excluded: true,
+            light_unmodelled: [""; 4],
             max_rounds: 50,
         }
     }
@@ -270,7 +358,92 @@ impl SimRules {
             Some(v) => self.monster_crit_mult = v as f32,
             None => fallback.push("monster_crit_multiplier_table"),
         }
+        self.read_light(r);
         self
+    }
+
+    /// Reads `darkness.range_table` (bands with both bounds; at most
+    /// [`MAX_LIGHT_BANDS`]). A band without a bound or with an unknown
+    /// value column leaves the table empty and is noted in
+    /// `light_unmodelled`, so a scenario with a known torch is unsupported.
+    fn read_light(&mut self, r: &Rules) {
+        self.n_light_bands = 0;
+        self.light_unmodelled = [""; 4];
+        let mut unmodelled: Vec<&'static str> = Vec::new();
+        let mut bands = Vec::new();
+        for b in &r.darkness_range_table {
+            let (Some(lo), Some(hi)) = (b.lower, b.upper) else {
+                unmodelled.push("band without bounds");
+                continue;
+            };
+            // A missing combat column is never read as 0 (review m-B,
+            // CLAUDE.md rule 3): it makes the table unusable like a band
+            // without bounds.
+            if LIGHT_COLUMNS.iter().any(|k| !b.values.contains_key(*k)) {
+                if !unmodelled.contains(&"band missing a combat column") {
+                    unmodelled.push("band missing a combat column");
+                }
+                continue;
+            }
+            // Every column read here is present (checked above).
+            let v = |k: &str| b.values.get(k).copied().unwrap_or(f64::NAN) as f32 / 100.0;
+            for k in b.values.keys() {
+                if LIGHT_COLUMNS.contains(&k.as_str()) || LIGHT_OUT_OF_COMBAT.contains(&k.as_str())
+                {
+                    continue;
+                }
+                let name: &'static str = match k.as_str() {
+                    "stress_chance_increase" => "stress_chance_increase not modelled",
+                    _ => "unknown column",
+                };
+                if !unmodelled.contains(&name) {
+                    unmodelled.push(name);
+                }
+            }
+            bands.push(LightBand {
+                lower: lo as f32,
+                upper: hi as f32,
+                monster_acc: v("monster_attack_increase"),
+                monster_dmg: v("monster_damage_increase"),
+                monster_crit: v("monster_crit_increase"),
+                hero_crit: v("player_crit_increase"),
+                hero_dodge: v("player_def_increase"),
+                hero_stress: v("stress_damage_increase"),
+            });
+        }
+        if bands.len() > MAX_LIGHT_BANDS {
+            unmodelled.push("more than 8 bands");
+            bands.clear();
+        }
+        if unmodelled.contains(&"band without bounds")
+            || unmodelled.contains(&"unknown column")
+            || unmodelled.contains(&"band missing a combat column")
+        {
+            bands.clear();
+        }
+        self.light_bands[..bands.len()].copy_from_slice(&bands);
+        self.n_light_bands = bands.len() as u8;
+        self.light_lowest_excluded = r.darkness_lowest_excluded.unwrap_or(true);
+        if r.darkness_lowest_excluded.is_none() && !bands.is_empty() {
+            unmodelled.push("lowest_excluded absent: read as true");
+        }
+        for (i, u) in unmodelled.into_iter().take(4).enumerate() {
+            self.light_unmodelled[i] = u;
+        }
+    }
+
+    /// The light band of a torch level (0-100), if the table has one.
+    pub fn light_band(&self, torch: u8) -> Option<&LightBand> {
+        let t = f32::from(torch);
+        self.light_bands[..self.n_light_bands as usize]
+            .iter()
+            .find(|b| {
+                if self.light_lowest_excluded {
+                    t > b.lower && t <= b.upper
+                } else {
+                    t >= b.lower && t < b.upper
+                }
+            })
     }
 }
 

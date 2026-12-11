@@ -80,6 +80,9 @@ pub struct Rules {
     pub player_crit: Option<CritStress>,
     /// `darkness.range_table`
     pub darkness_range_table: Vec<DarknessBand>,
+    /// `darkness.lowest_excluded`: a band's `lower` bound is outside the
+    /// band (the band is `(lower, upper]`); `None` if absent.
+    pub darkness_lowest_excluded: Option<bool>,
     /// `meals_table`
     pub meals_table: Vec<Meal>,
     /// `effectiveDifficultyAfflictionOnsetModifiers`
@@ -251,6 +254,7 @@ pub fn parse_rules(text: &str, diag: &mut Diagnostics) -> Option<Rules> {
     if let Some(dark) = r.object("darkness") {
         let dpath = r.child_path("darkness");
         let mut dr = JReader::new(dark, dpath.clone(), "rules.darkness", r.diag());
+        rules.darkness_lowest_excluded = dr.bool("lowest_excluded");
         for (i, band) in dr.objects("range_table") {
             let bpath = dr.index_path("range_table", i);
             let mut br = JReader::new(band, bpath.clone(), "rules.darkness.band", dr.diag());
@@ -363,7 +367,7 @@ mod tests {
       "monster_crit_multiplier_table": [{"value": 1.5}],
       "monster_crit": {"stress_chance": 1.0, "stress_damage": 10, "companion_stress_chance": 0.5, "companion_stress_damage": 5},
       "player_crit": {"relief_chance": 1.0, "stress_relief": 3, "companion_relief_chance": 0.25, "companion_stress_relief": 3},
-      "darkness": {"range_table": [
+      "darkness": {"lowest_excluded": true, "range_table": [
         {"range": {"lower": 75, "upper": 100, "lowest_excluded": true}, "value": {"monster_attack_increase": 0.1, "player_crit_increase": 0.05}},
         {"range": {"lower": 0, "upper": 25}, "value": {"monster_attack_increase": "x"}}
       ]},
@@ -393,6 +397,7 @@ mod tests {
         let pc = r.player_crit.as_ref().unwrap();
         assert_eq!(pc.companion_chance, Some(0.25));
         assert_eq!(r.darkness_range_table.len(), 2);
+        assert_eq!(r.darkness_lowest_excluded, Some(true));
         let b = &r.darkness_range_table[0];
         assert_eq!((b.lower, b.upper), (Some(75.0), Some(100.0)));
         assert_eq!(b.values["monster_attack_increase"], 0.1);
