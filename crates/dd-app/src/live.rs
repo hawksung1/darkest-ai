@@ -808,6 +808,13 @@ pub fn advise_live<B: Brain + ?Sized>(
         rec.status = AdviceStatus::Unreadable("party or roster unreadable".into());
         return finish(rec, status_model("live-unreadable"));
     }
+    // Battle-entry write: enemies listed, initiative not final yet
+    // (save-timing experiment 2.4); the round-start write follows ~4 s
+    // later. Waiting, not unreadable (play-test).
+    if snap.round == Some(0) && screen.and_then(|r| r.acting_hero_rank).is_none() {
+        rec.status = AdviceStatus::Waiting;
+        return finish(rec, status_model("live-waiting"));
+    }
     // The acting hero: from the screen when it shows one (the save lags by
     // an action), else from the save's turn order.
     let screen_actor = screen

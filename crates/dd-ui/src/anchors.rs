@@ -228,10 +228,10 @@ mod tests {
         assert!(cx(AnchorId::EnemyRank(1)) < cx(AnchorId::EnemyRank(4)));
         assert!(cx(AnchorId::HeroRank(1)) < 0.5 && cx(AnchorId::EnemyRank(1)) > 0.5);
         // HUD outlines of skill slots stay off the screen reader's probe
-        // rows (505 and 548 at 720p).
+        // rows (503-507 at 720p).
         let slot = s.get(AnchorId::SkillSlot(1)).unwrap();
         let (top, bottom) = (slot.y * 720.0, (slot.y + slot.h) * 720.0);
-        assert!(top + 3.0 < 505.0 && bottom - 3.0 > 548.0, "{top} {bottom}");
+        assert!(top + 3.0 < 503.0 && bottom - 3.0 > 548.0, "{top} {bottom}");
         // Only 16:9 clients get the set.
         assert!(AnchorSet::dd1_for_client(1280, 720).trusted);
         assert!(AnchorSet::dd1_for_client(3840, 2160).trusted);

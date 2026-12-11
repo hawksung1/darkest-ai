@@ -108,8 +108,8 @@ const HERO_BAR_X: [f32; 4] = [486.0, 382.0, 279.0, 175.0];
 const ENEMY_BAR_X: [f32; 4] = [728.0, 832.0, 936.0, 1040.0];
 /// Acting-hero bracket row, from the bar's left edge -9 to +72.
 const BRACKET_ROW: f32 = 461.0;
-/// Selected-skill frame: top edge row, left edges, width.
-const SLOT_ROWS: [f32; 2] = [505.0, 548.0];
+/// Selected-skill frame: rows of the top edge band, left edges, width.
+const SLOT_TOP_BAND: [f32; 5] = [503.0, 504.0, 505.0, 506.0, 507.0];
 const SLOT_X: [f32; 5] = [348.0, 398.5, 449.0, 499.5, 550.0];
 const SLOT_W: f32 = 45.0;
 
@@ -229,17 +229,20 @@ pub fn read(f: &Frame) -> ScreenRead {
     }
     out.acting_hero_rank = (best.1 > 0).then_some(best.1);
     if out.context == Context::Combat {
+        // The frame pulses: some frames show three gold rows at the top
+        // edge, others one (play-test probes: rows 504-506 for one hero,
+        // only 506 for another). The best row of the top band decides.
         let mut sel = (0u32, 0u8);
         for (k, &x0) in SLOT_X.iter().enumerate() {
-            let mut hit = 0;
-            let mut n = 0;
-            for &row in &SLOT_ROWS {
+            let mut best_row = 0u32;
+            let mut width = 0u32;
+            for row in SLOT_TOP_BAND {
                 let (h, m) = count_row(f, &s, row, x0 + 4.0, SLOT_W - 8.0, is_gold);
-                hit += h;
-                n += m;
+                best_row = best_row.max(h);
+                width = width.max(m);
             }
-            if n > 0 && hit * 10 >= n * 6 && hit > sel.0 {
-                sel = (hit, k as u8 + 1);
+            if width > 0 && best_row * 10 >= width * 6 && best_row > sel.0 {
+                sel = (best_row, k as u8 + 1);
             }
         }
         out.selected_slot = (sel.1 > 0).then_some(sel.1);
@@ -307,7 +310,7 @@ pub(crate) mod tests {
         }
         pub(crate) fn selected(&mut self, slot: usize) {
             let x0 = SLOT_X[slot - 1];
-            for y in [504.0, 505.0, 506.0, 548.0, 549.0] {
+            for y in [506.0, 548.0] {
                 for i in 0..45 {
                     self.put(x0 + i as f32, y, (230, 180, 90));
                 }
