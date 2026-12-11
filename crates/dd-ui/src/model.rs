@@ -225,6 +225,14 @@ impl HudAction {
 }
 
 impl HudModel {
+    /// Takes the mode pill from the gate (read every frame, so the HUD
+    /// never shows a mode the gate is not in; review 2026-12-11 M-5). The
+    /// live confirmation request is `view.pending`; drawing it is HUD work
+    /// still open (`docs/design/dd-hud.md` 8).
+    pub fn sync_from_gate(&mut self, view: &crate::control::GateView) {
+        self.mode = view.mode;
+    }
+
     /// An empty model: advice mode, all scopes "n/a", no actions.
     pub fn empty() -> Self {
         HudModel {

@@ -22,8 +22,8 @@ pub mod win32;
 
 pub use anchors::{AnchorId, AnchorSet};
 pub use control::{
-    Actuator, AssistMode, EmergencyStop, Gate, GateDecision, GateError, KindPolicy, Permit,
-    SafetyRoot, StateVersion,
+    Actuator, AssistMode, EmergencyStop, Gate, GateConfig, GateDecision, GateError, GateView,
+    KindPolicy, Permit, SafetyRoot, StateVersion,
 };
 pub use i18n::{Catalog, Message};
 pub use layout::{Corner, LayoutOptions, Scene, layout};

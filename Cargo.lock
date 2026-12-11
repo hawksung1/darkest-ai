@@ -2276,6 +2276,7 @@ name = "dd-ui"
 version = "0.0.1"
 dependencies = [
  "dd-core",
+ "dd-save",
  "fluent-bundle",
  "fontdue",
  "tiny-skia",
