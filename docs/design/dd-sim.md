@@ -173,6 +173,19 @@ Status: **M** modelled from data, **A** approximated (rule or fallback value we 
 | Stealth, shuffles, captures, control, prop units (0 turns, damage immunity), size-3 units, modes, DLC mechanics | X | - | scenario unsupported; real-content strict run in 11.1 | |
 | Battle RNG equality with the game | X | - | own PCG, not the game's generator (by design) | distributions only |
 
+DLC work items (D-057, 2026-12-12: the clear goal is the hardest mode with all story DLCs; all X today):
+
+| Mechanic | Status | Conf. | Source / config | Validation note |
+|---|---|---|---|---|
+| Crimson Court: the Crimson Curse (infection, blood craving/satiation, passive/blood-thirsty states), blood as a consumable, curse-specific combat buffs | X | - | [data] `dlc/580100_crimson_court` | needs hero state across fights |
+| Crimson Court: Courtyard dungeon monsters, bosses (incl. the Fanatic roaming encounter), garden/feeding mechanics | X | - | [data] | strict compile of courtyard tables |
+| Crimson Court: Flagellant (self-damage, bleed-on-self, low-HP bonuses) | X | - | [data] | |
+| Shieldbreaker: hero (shield/block tokens, snake summons/marks in her quest) | X | - | [data] `dlc/702540_shieldbreaker` | |
+| Color of Madness: Farmstead (wave fights, Millennium of Combat, comet shards, Thing from the Stars) | X | - | [data] `dlc/735730_color_of_madness` | |
+| Musketeer (backer hero, `dlc/445700_musketeer`) | X | - | [data] | low priority |
+| Butcher's Circus (`dlc/1117860_arena_mp`) | - | - | PvP arena | not needed (D-057) |
+| Stygian/Bloodmoon mode rules (`modes/new_game_plus`: overridden `rules.json`, mode effects, extra monsters) | X | - | [data] | load the mode overlay in `dd-data` |
+
 ### 11.1 Strict compile on real content (2026-12-11)
 Method: `cargo run --release -p dd-sim --example real_compile -- <copy> dungeons/<d>/<d>.1.mash.darkest` on a read-only copy of the install (outside the repo), for the level-1 mash tables of the four first dungeons (`crypts` = the Ruins, also the tutorial fights; `weald`, `warrens`, `cove`). Every `hall:`, `room:`, `boss:`, `stall:` and `named:` row is one scenario against an assumed starter party: crusader (smite, zealous_accusation, stunning_blow, battle_heal), highwayman (wicked_slice, pistol_shot, point_blank_shot, grape_shot_blast), plague_doctor (noxious_blast, plague_grenade, blinding_gas, battlefield_medicine), vestal (mace_bash, dazzling_light, divine_grace, gods_comfort), all level 0; `torch` unknown. The party is an assumption for the check, not the user's roster. `curio_result_type` is treated as benign (no combat meaning known [guess]).
 

@@ -13,8 +13,8 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Added (advice mode, PR #8)
 - `dd-advisor advise`: read-only advice from a spare save slot (never `profile_0`), `--overlay` HUD over the game window, `--once` for save copies, per-decision `advice.jsonl` and PNG frames (D-052).
-- Screen reader as the fast live source (GDI capture + pixel probes, no memory reading) fused with the save, screen-vs-save validation log (D-054, proposed).
-- HUD: badges on the top-3 clickables per click step (choose skill / choose target), plan line, clickable registry per screen context, measured 1280x720 layout (D-053); every number is P(win | action), headline = best badge.
+- Screen reader as the fast live source (GDI capture + pixel probes, no memory reading) fused with the save, screen-vs-save validation log (D-056, proposed).
+- HUD: badges on the top-3 clickables per click step (choose skill / choose target), plan line, clickable registry per screen context, measured 1280x720 layout (D-055); every number is P(win | action), headline = best badge.
 - CI prints SHA-256 of the Windows tools.
 
 ### Changed

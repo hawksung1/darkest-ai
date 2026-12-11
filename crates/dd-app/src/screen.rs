@@ -1,5 +1,5 @@
 //! Screen reader: the fast live source of advice mode (user requirement
-//! 2026-12-11, D-054 proposed). Reads a captured frame of the game's
+//! 2026-12-11, D-056 proposed). Reads a captured frame of the game's
 //! client area with fixed pixel probes (no ML, no OCR, no memory reading),
 //! a few hundred pixel reads per frame:
 //!

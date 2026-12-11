@@ -38,6 +38,7 @@ Web research results are in `docs/phase0-recon.md` and `docs/research/`. Items t
 - **Completion criteria:** on the developer PC the exe finds the paths and prints roster/town state read from the saves to the console. Zero writes to the game folder are confirmed
 
 ## Phase 2 - Observation (screen) and advice MVP with the HUD
+(2026-12-12: the Brain is modular by phase, D-053 accepted: router + combat/dungeon/prep/town/campaign modules; advice mode MVP in PR #8, D-052/D-055/D-056.)
 - [ ] Capture PoC -> `dd-vision`: `DisplaySetup` detection (display mode, resolution, aspect ratio, DPI, monitor) and per-setup choice of capture/overlay/input method (design 11.3)
 - [ ] Resolution-independent layout: normalized anchors per aspect ratio and UI scale, first-run calibration, multi-scale recognition (design 11.4); automated tests on synthetic setups and rescaled screenshots (design 11.5)
 - [ ] Screen-type classification; combat screen recognition (ally/enemy ranks, HP, stress, turn, usable skills) as far as needed after E3/E4
@@ -86,7 +87,9 @@ Safety comes first (design section 7). The first half of this phase injects no i
 ## Phase 7 - Clear attempt
 - [ ] Roster/equipment planning for the final Darkest Dungeon expeditions
 - [ ] Final dungeon expedition auto-play
-- **Completion criteria:** game cleared from a new campaign on a spare save slot, in the difficulty mode chosen by the user (no intervention other than confirm-key presses)
+- [ ] DLC content in the sim and the Brains: Crimson Court (Courtyard, the Crimson Curse/blood economy, Flagellant, new bosses and Fanatic), Shieldbreaker (her shield/snake mechanics), Color of Madness (Farmstead waves, Millennium of Combat) (D-057; work items in `docs/design/dd-sim.md` 11)
+- **Completion criteria (D-057, decided 2026-12-12):** game cleared from a new campaign on a spare save slot in the **hardest mode, Stygian** (`modes/new_game_plus`: week 86 limit, at most 12 hero deaths, save deleted on failure) with **all story DLCs enabled** (Crimson Court, Shieldbreaker, Color of Madness; Butcher's Circus PvP not needed). If the new-game screen does not allow Stygian with all DLCs, the target is Bloodmoon (week 100, 16 deaths) [mode facts: darkestdungeon.wiki.gg Game Modes; which combination the game allows is unverified]. No intervention other than confirm-key presses.
+- **Beat human-level play (D-057):** over the same mode, DLC set and seeds where possible, the AI must be better than human reference runs on the clear metrics below: clear rate >= the human reference, weeks to clear and hero deaths below the human median, expedition success rate above it. Human references: the user's own runs and published community Stygian/Bloodmoon run statistics (to be collected and cited before the comparison; no numbers are assumed here).
 
 ## Core parallel track S - Simulator and self-play (starts inside Phase 1, as soon as `dd-data` parses heroes, monsters, skills, effects and monster brains)
 Training data priority: 1 simulator self-play, 2 advice-mode logs (the user's play), 3 video extraction (low priority/optional). Training is CPU-first, small models, all in Rust (ADR 0001 2.3, 4.7).
@@ -121,7 +124,8 @@ Aggregated from logs automatically (Phase 6 evaluation harness).
 
 | Metric | Definition | Purpose |
 |---|---|---|
-| Clear / weeks taken | whether the final expedition was completed, and the week number then | final goal |
+| Clear / weeks taken | whether the final expedition was completed, and the week number then (Stygian limit week 86) | final goal |
+| Versus human | clear rate, weeks, deaths, expedition success vs human reference runs in the same mode and DLC set | "beat human-level" (D-057) |
 | Progress | bosses killed, highest dungeon level | intermediate metric before a clear |
 | Expedition success rate | successes / all expeditions (retreat and wipe counted separately) | dungeon/combat quality |
 | Hero death rate | deaths per expedition, deaths by level | risk management quality |

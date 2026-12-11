@@ -44,18 +44,18 @@ Everything up to the RGBA bitmap is platform-neutral and tested on Linux. `HudMo
 - Highlights: see 5.1 (top 3 actions, one badge per action; superseded the earlier "top 2, rank only for rule scores" on 2026-12-11).
 - The dd-app `advice::combat_model` fills this: rows via `ranked_actions` (enforce_legal), labels from `BrainSemantics::for_brain` (only the `model` Brain gets policy % and value; the rule Brain and unknown Brains get rule score and heuristic), anchors from the simulator action index, fight P(win) from rollouts with every hero turn played greedily by the same Brain (default 200, fixed seed so the number does not flicker, uncalibrated). Outcomes are counted (`RolloutStats`: victories, defeats, retreats, stalled = round cap or step budget, failed = no action / step error); stalled or failed rollouts are tool outcomes, not losses, so any of them makes the estimate "n/a" and the source line says "k of N sim rollouts invalid". The number means P(victory | this Brain plays every hero turn, simulator fidelity, full simulator state), not "if you follow the advice". Expedition/campaign stay "n/a". `latency_ms` measures `ranked_actions` only; the rollouts still run on the caller's thread (to move off the UI thread in the app).
 
-### 5.1 Badges on clickables (D-053, user requirement 2026-12-11)
+### 5.1 Badges on clickables (D-055, user requirement 2026-12-11)
 - Like spire-advisor, every clickable the advice ranks carries its number in the game view, so the player never has to match a box row to the screen. To keep the screen clean, only the **top 3** actions are marked: outlines gold (1), silver (2), bronze (3) on every anchor of the action (skill slot and target, move button and destination rank, pass button), and **exactly one badge per action** ("rank · score") on the clickable the player ends on (the target; the skill slot for an untargeted skill; the destination rank for a move; the pass button). An anchor shared by two actions belongs to the better one; the worse action's badge then goes to its remaining free anchor. Other clickables stay unlabeled. The ranked-action box and the final win probability stay.
 - The badge number is in the box's own unit: "46%" only for a policy probability, "0.46" for a rule score (review M-2 still holds: no percent sign on rule scores), the rank alone when the Brain gives none.
 - Positions: `AnchorSet::dd1_16x9()` (`dd_ui::anchors::DD1_1280X720`), measured on the 1280x720 windowed client: skill slots, move, pass from the save-timing experiment 6 and the play-test, hero and enemy ranks from play-test screenshots (`docs/research/advice-mode-playtest.md`). Trusted for 16:9 clients of any size (the frame scales); `AnchorSet::dd1_for_client` gives no anchors at other aspects (ultrawide, 16:10) until those are calibrated. Goldens: `crates/dd-ui/tests/golden/dd1_1280x720.scene.txt`, `dd1_1920x1080.scene.txt` (at most 3 badges, exact scene).
 - Not yet covered: dungeon and town buttons (map rooms, loot, camping, curios), which need a non-combat Brain first; enemy ranks of size-2 monsters (the anchor of the front rank is used); a calibration step for other aspect ratios.
 - The live overlay hides outside battles (it covered the game's loot and result windows in the play-test) and shows at most 5 rows and two short notes, so it ends above the back enemy ranks at 720p.
 
-### 5.2 Click flow and clickable registry (D-053 amendment, user requirements 2026-12-11)
+### 5.2 Click flow and clickable registry (D-055 amendment, user requirements 2026-12-11)
 - A combat action is one or two clicks. The HUD is a click-flow state machine (`crates/dd-app/src/clickflow.rs`): **step A** (no skill selected) badges the command buttons (each skill slot with the best score of that skill over its targets, plus move, pass, retreat); **step B** (a skill selected, detected on screen from its gold frame) badges the valid targets of that skill with their action scores, plus the other usable slots as switch options. At most 3 badges per step, sorted by score, the best action's clickable always included and gold. The selected slot is outlined. A plan line names both clicks up front ("Plan: skill 1 → enemy 2"). Goldens: `crates/dd-app/tests/golden/step_a_1280x720.scene.txt`, `step_b_1280x720.scene.txt`.
 - **Clickable registry** (`crates/dd-ui/src/clickables.rs`): every clickable of a screen context with its 1280x720 position and a `verified` flag: combat (4 skills, move, pass, retreat, 4 hero ranks, 4 enemy ranks, 16 inventory slots), dungeon (inventory, trinkets, map panel), popup (close, loot take-all, bottom-center next/return), town (embark/prepare). The advice engine scores what it understands (combat skills, targets, move, pass, retreat) and flags the rest `scored: false`; the full registry of the context is logged with every decision (`registry` in `advice.jsonl`) and never omitted, while the HUD shows at most 3 badges. Context detection today: combat vs dungeon from HP bars; popup/town are not yet detected on screen (registry entries exist; detection is the next step). Not covered yet: skill reordering, hero swap by drag, camping skills, curio interactions, town buildings.
 
-### 5.3 Screen reader (D-054, proposed)
+### 5.3 Screen reader (D-056, proposed)
 - Saves arrive ~2.6 s (median) after a hero action, 4-8 s after a monster turn, so they cannot drive a HUD that must update within 3 s (ideally ~1 s) of the previous click. The screen is the primary live source; the save is structure (classes, skills, levels, turn order, stress) and ground truth.
 - Capture: `dd_ui::win32::capture_screen_rect`, a plain `BitBlt` of the game's client rect from the screen DC, only while the game is in front, every 100 ms poll. Read-only: nothing is sent to the game; no memory reading, no DLL injection (not approved).
 - Reader (`crates/dd-app/src/screen.rs`): fixed pixel probes, a few hundred pixel reads per frame, no ML/OCR: HP bar fill per hero/enemy rank (red run on rows 466-467, bars 66 px wide), acting hero (gold bracket row 461 under its bar), selected skill (gold frame, best row of the top-edge band 503-507: the frame pulses, probes saw three rows for one hero and one row for another), context combat/dungeon/unknown. Positions measured on the 1280x720 client and scaled for other 16:9 sizes; other aspects are not read.
@@ -72,7 +72,23 @@ Everything up to the RGBA bitmap is platform-neutral and tested on Linux. `HudMo
 - The live overlay no longer hides when the game loses focus: it is a topmost, layered, click-through, non-activating tool window (no taskbar entry, never takes focus), re-asserts topmost once a second, follows the game's client rect, and hides only when the game is minimized, invisible, cloaked or closed (`--hide-in-background` restores the old behaviour). The screen reader still reads only while the game is in front (otherwise it would read the other window), and the panel hides while a popup or a non-battle screen covers the battle (the badges would point at the wrong things).
 - Supported display modes: windowed and borderless windowed. Exclusive fullscreen may hide topmost overlays or drop the game out of fullscreen (section 3); not supported for the live HUD.
 
-## 6. Hotkeys (D-039: proposed, pending user)
+## 6. Hotkeys (D-058 proposed 2026-12-12, supersedes D-039 below)
+Function keys like spire-advisor (its single-step assist is F9 and its watchable auto-play F10, both off by default):
+
+| Action | Key | Notes |
+|---|---|---|
+| Move HUD panel (cycle corners) | `F7` | only while DD1 is in front |
+| HUD on/off | `F8` | only while DD1 is in front |
+| Single-step assist / confirm | `F9` | off by default; in single-step a **hardware** F9 press confirms and runs the shown action once (hardware-gesture-only rule, section 8) |
+| Auto-play toggle | `F10` | off by default; entering auto needs a hardware F9 confirmation within the gate window; leaving is immediate |
+| Settings | `F11` | only while DD1 is in front |
+| Emergency stop | `Pause` (every modifier), `Ctrl+Break`, `Ctrl+Shift+Backspace` | always, not reassignable (unchanged) |
+
+- `F12` is not used: it is Steam's default in-game screenshot key. DD1's own PC bindings use no function keys (`H`, `Q`/`E`, `A`/`D`, `T`, `1`-`5`, `TAB`, `SPACE`, `C`, right-click; from the game's control-help strings) [observed]. To check on the PC before registering: AMD/NVIDIA/Xbox Game Bar/Discord/OBS bindings of plain F7-F11.
+- Nothing registers hotkeys yet; the table is data and docs until the hotkey service is built.
+
+### 6.0 Superseded: D-039 (Ctrl+Shift chords, kept for history)
+(original D-039 text; `dd_ui::hotkeys::DEFAULT_HOTKEYS` still holds this set until the hotkey service is built)
 Data only (`dd_ui::hotkeys::DEFAULT_HOTKEYS`); nothing registers hotkeys yet. Resolution recommended by the QA review (section 3 of `docs/reviews/2026-12-10-hud-review.md`), adopted as the proposal:
 
 | Action | Default | Registered |
