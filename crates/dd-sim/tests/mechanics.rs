@@ -405,8 +405,8 @@ fn extra_targets_and_self_kill() {
         let mut s = state(&c, &["syn_imp"]);
         s.rng = dd_dim_seed(seed);
         // Make every attack hit so the count shows on the HP bars.
-        for h in 0..4 {
-            s.stats[h].dodge = -5.0;
+        for st in s.stats.iter_mut().take(4) {
+            st.dodge = -5.0;
         }
         let hp0 = s.hp;
         sim::use_skill(&c, &mut s, 4, 0, 0);
