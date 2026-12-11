@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "updated": "2026-12-12",
+  "maintainer": "docs-lead",
+  "source": "docs/roadmap.md (plan and status), docs/demo-readiness.md (milestones), docs/risk-register.md (risks)",
+  "status_values": ["not started", "in progress", "done", "blocked"],
+  "milestones": [
+    {"id": "M1", "title": "Advice HUD in a real fight", "status": "in progress", "next": "advice mode PR #8; real-fight latency measurement on the investor's PC"},
+    {"id": "M2", "title": "Trained combat model beats the rule Brain", "status": "not started", "next": "B3/B4 benchmarks; sim fidelity validation"},
+    {"id": "M3", "title": "Combat auto-play on a spare slot", "status": "not started", "next": "safety-gate re-review; investor approval for input"}
+  ],
+  "phases": [
+    {"id": "P0", "title": "Reconnaissance and decisions", "status": "in progress", "note": "E1/E2 done; E3/E4 partial; E5/E6 open"},
+    {"id": "P1", "title": "Foundation (Rust, reading)", "status": "in progress", "note": "workspace, dd-save, dd-data done on Linux; ML PoC speed not measured; Windows unverified"},
+    {"id": "P2", "title": "Observation and advice MVP with the HUD", "status": "in progress", "note": "HUD v0 renderer and overlay; advice mode in PR #8"},
+    {"id": "P3", "title": "Safety devices and combat auto-play", "status": "in progress", "note": "safety-gate interfaces only, no input; needs re-review"},
+    {"id": "P4", "title": "Dungeon auto-play", "status": "not started"},
+    {"id": "P5", "title": "Town management and embark", "status": "not started"},
+    {"id": "P6", "title": "Unattended campaign", "status": "not started"},
+    {"id": "P7", "title": "Clear attempt", "status": "not started"},
+    {"id": "S", "title": "Simulator and self-play track", "status": "in progress", "note": "dd-sim v0 compiles 161 of 181 level-1 fights; dd-brain/dd-train v0"},
+    {"id": "L", "title": "Optional LLM track", "status": "not started"},
+    {"id": "D", "title": "Distribution track", "status": "in progress", "note": "CI windows-tools artifact; release workflow not yet run"}
+  ],
+  "open_prs": [8],
+  "top_risks": ["R-04", "R-05", "R-10"],
+  "investor_decisions_pending": 9
+}

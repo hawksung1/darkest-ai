@@ -1,6 +1,6 @@
 ---
 name: researcher
-description: Researcher who investigates DD1 data structures, save formats, and state-reading approaches via the web/docs. Does not change code.
+description: Researcher (Research department) who investigates DD1 data structures, save formats, prior art and technical options via the web/docs, with sources. Does not change code. Hired by the CEO, pm or eng-lead.
 tools: Read, Grep, Glob, WebSearch, WebFetch, Write, Edit
 model: sonnet
 effort: medium
