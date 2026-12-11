@@ -1,0 +1,413 @@
+//! Advice mode from save snapshots: turn resolution, decision state, advice
+//! records, the save watcher, and a golden of the advice for a fixed
+//! synthetic fight. No game data or real saves are used (synthetic content,
+//! upstream MIT fixtures of dd-save).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use dd_app::advice::AdviceOptions;
+use dd_app::live::{
+    AdviceStatus, NextActor, SaveWatch, advise, battle_state, next_actor, read_snapshot, state_hash,
+};
+use dd_brain::RuleBrain;
+use dd_save::views::{
+    BattleSnapshot, InitiativeSlot, SnapshotEnemy, SnapshotHero, SnapshotStatus, UnitKey,
+};
+use dd_sim::state::{NO_SLOT, SIDE, flag};
+use dd_sim::synthetic;
+
+fn hero(index: usize, guid: i32, class: &str, skills: &[&str], hp: f32, init: f32) -> SnapshotHero {
+    SnapshotHero {
+        index,
+        rank: Some(index as u8 + 1),
+        guid,
+        class_id: Some(class.into()),
+        hp: Some(hp),
+        stress: Some(10.0),
+        stunned: Some(0),
+        performing_turn: Some(0),
+        buffs: Vec::new(),
+        initiative: Some(init),
+        initiative_is_bonus: Some(false),
+        in_roster: true,
+        weapon_rank: Some(0),
+        armour_rank: Some(0),
+        combat_skills: skills.iter().map(|s| ((*s).to_owned(), Some(0))).collect(),
+    }
+}
+
+fn enemy(index: usize, guid: i32, class: &str, hp: f32, init: f32) -> SnapshotEnemy {
+    SnapshotEnemy {
+        index,
+        rank: Some(index as u8 + 1),
+        slot: index as u64,
+        battle_guid: Some(guid),
+        monster_class: Some(class.into()),
+        hp: Some(hp),
+        stunned: Some(0),
+        performing_turn: Some(0),
+        buffs: Vec::new(),
+        cooldowns: Some(Vec::new()),
+        initiative: Some(init),
+        initiative_is_bonus: Some(false),
+    }
+}
+
+/// The first synthetic fight as the game would have written it: round 2,
+/// sorted order guard(9) > grunt(8) > rogue(7) > caster(6) > archer(5) >
+/// healer(4) > grunt(3) > caster(2).
+fn snapshot() -> BattleSnapshot {
+    let heroes = vec![
+        hero(
+            0,
+            1,
+            "syn_guard",
+            &["strike", "bash", "cover", "rally"],
+            20.4,
+            9.0,
+        ),
+        hero(
+            1,
+            2,
+            "syn_rogue",
+            &["cut", "lunge", "shove", "hook"],
+            15.0,
+            7.0,
+        ),
+        hero(
+            2,
+            3,
+            "syn_archer",
+            &["shot", "flag", "volley", "parry"],
+            12.0,
+            5.0,
+        ),
+        hero(
+            3,
+            4,
+            "syn_healer",
+            &["smite", "mend", "purge", "zap"],
+            11.0,
+            4.0,
+        ),
+    ];
+    let enemies = vec![
+        enemy(0, 11, "syn_grunt", 6.0, 8.0),
+        enemy(1, 12, "syn_grunt", 3.2, 3.0),
+        enemy(2, 13, "syn_caster", 7.0, 6.0),
+        enemy(3, 14, "syn_caster", 7.0, 2.0),
+    ];
+    let mut initiative = Vec::new();
+    for h in &heroes {
+        initiative.push(InitiativeSlot {
+            unit: UnitKey::Hero(h.guid),
+            value: h.initiative,
+            is_bonus: Some(false),
+        });
+    }
+    for e in &enemies {
+        initiative.push(InitiativeSlot {
+            unit: UnitKey::Enemy(e.battle_guid.unwrap()),
+            value: e.initiative,
+            is_bonus: Some(false),
+        });
+    }
+    BattleSnapshot {
+        status: SnapshotStatus::Live,
+        round: Some(2),
+        current_turn: Some(1),
+        before_turn_save: Some(false),
+        party_surprised: Some(false),
+        monsters_surprised: Some(false),
+        retreat_attempts: Some(0),
+        round_stall_count: Some(0),
+        torchlight: Some(80.0),
+        heroes,
+        enemies,
+        initiative,
+        raid_build: None,
+        roster_build: None,
+        issues: Vec::new(),
+    }
+}
+
+fn opts() -> AdviceOptions {
+    AdviceOptions {
+        rollouts: 40,
+        ..AdviceOptions::default()
+    }
+}
+
+#[test]
+fn next_actor_follows_the_sorted_initiative_and_the_stored_turn() {
+    let mut s = snapshot();
+    // currentturn 1 = the grunt has just acted -> the rogue (party 1) is next.
+    assert_eq!(
+        next_actor(&s),
+        Ok(NextActor::Hero {
+            party_index: 1,
+            guid: 2
+        })
+    );
+    // Round start: nobody has acted, index 0 (the guard) is next.
+    s.before_turn_save = Some(true);
+    s.current_turn = Some(0);
+    assert_eq!(
+        next_actor(&s),
+        Ok(NextActor::Hero {
+            party_index: 0,
+            guid: 1
+        })
+    );
+    // After the guard: the grunt (a monster) -> wait.
+    s.before_turn_save = Some(false);
+    assert_eq!(next_actor(&s), Ok(NextActor::Monster { guid: 11 }));
+    // Past the end of the list.
+    s.current_turn = Some(7);
+    assert_eq!(next_actor(&s), Ok(NextActor::RoundEnd));
+    // Unreadable values are errors, not guesses.
+    s.current_turn = None;
+    assert!(next_actor(&s).is_err());
+    let mut s = snapshot();
+    s.initiative[3].value = None;
+    assert!(next_actor(&s).is_err());
+}
+
+#[test]
+fn battle_state_copies_the_save_and_resumes_the_queue_after_the_actor() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    let s = &live.state;
+    assert_eq!(s.actor, 1);
+    assert_eq!(s.round, 2);
+    // hp from the save, fractions rounded up; stress copied.
+    assert_eq!(s.hp[0], 21);
+    assert_eq!(s.hp[1], 15);
+    assert_eq!(s.stress[1], 10);
+    assert_eq!(s.hp[SIDE + 1], 4);
+    // Rest of the round after the rogue (sorted: guard 9, grunt 8, rogue 7
+    // | caster 6, archer 5, healer 4, grunt 3, caster 2).
+    let q: Vec<u8> = s.queue[..s.queue_len as usize].to_vec();
+    assert_eq!(
+        q,
+        [(SIDE + 2) as u8, 2, 3, (SIDE + 1) as u8, (SIDE + 3) as u8]
+    );
+    assert_eq!(s.queue_pos, 0);
+    assert!(live.omitted.contains(&"buffs"));
+    // Not the next actor -> refused.
+    assert!(battle_state(&c, &snap, 0).is_err());
+}
+
+#[test]
+fn battle_state_drops_dead_enemies_and_marks_corpses_and_stuns() {
+    let c = synthetic::content();
+    let mut snap = snapshot();
+    snap.enemies[0].hp = Some(0.0);
+    snap.heroes[2].stunned = Some(1);
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    let s = &live.state;
+    assert_eq!(s.line_len[1], 3);
+    assert!(s.has(2, flag::STUNNED));
+    assert!(!s.queue[..s.queue_len as usize].contains(&NO_SLOT));
+}
+
+#[test]
+fn missing_values_give_no_state_instead_of_a_guess() {
+    let c = synthetic::content();
+    for edit in [
+        (|s: &mut BattleSnapshot| s.heroes[0].hp = None) as fn(&mut BattleSnapshot),
+        |s| s.heroes[2].weapon_rank = None,
+        |s| s.heroes[3].combat_skills[1].1 = None,
+        |s| s.heroes[1].combat_skills.clear(),
+        |s| s.enemies[2].monster_class = Some("not_a_monster".into()),
+        |s| s.round = None,
+        |s| {
+            let extra = s.heroes[0].combat_skills[0].clone();
+            s.heroes[0].combat_skills.push(extra);
+        },
+    ] {
+        let mut snap = snapshot();
+        edit(&mut snap);
+        assert!(battle_state(&c, &snap, 1).is_err());
+        let (_, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
+        assert!(
+            matches!(rec.status, AdviceStatus::Unreadable(_)),
+            "{:?}",
+            rec.status
+        );
+        assert!(rec.ranked.is_empty());
+    }
+}
+
+#[test]
+fn advice_record_has_ranked_actions_win_probability_and_valid_json() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    let (model, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
+    assert_eq!(rec.status, AdviceStatus::Advised);
+    assert_eq!(rec.actor, Some((1, "syn_rogue".into())));
+    assert!(!rec.ranked.is_empty());
+    assert_eq!(rec.ranked.len(), model.actions.len());
+    assert!(rec.ranked.windows(2).all(|w| w[0].score >= w[1].score));
+    let p = rec.win_p.expect("rollouts");
+    assert!((0.0..=1.0).contains(&p));
+    assert_eq!(rec.rollouts, 40);
+    assert_eq!(rec.state_hash, state_hash(&snap));
+    let obs = rec.observation.as_ref().expect("observation");
+    assert_eq!(obs.heroes.len(), 4);
+    assert_eq!(obs.enemies.len(), 4);
+    assert_eq!(obs.torch, Some(80));
+    let v: serde_json::Value = serde_json::from_str(&rec.to_json()).expect("valid JSON");
+    assert_eq!(v["status"], "advised");
+    assert_eq!(v["actor"]["class"], "syn_rogue");
+    assert_eq!(v["ranked"].as_array().map(Vec::len), Some(rec.ranked.len()));
+    assert!(v["win_ci95"].is_array());
+    // Catalog keys of the notes exist.
+    let cat = dd_ui::Catalog::english();
+    assert!(model.notes.iter().all(|n| cat.has(&n.key)));
+}
+
+#[test]
+fn waiting_stale_and_stunned_states_give_no_ranking() {
+    let c = synthetic::content();
+    let brain = RuleBrain::default();
+    let cat = dd_ui::Catalog::english();
+    let mut snap = snapshot();
+    snap.current_turn = Some(0); // the guard acted, the grunt is next
+    let (m, rec) = advise(&brain, &c, &snap, opts());
+    assert_eq!(rec.status, AdviceStatus::Waiting);
+    assert!(m.actions.is_empty() && rec.ranked.is_empty());
+    assert!(m.notes.iter().all(|n| cat.has(&n.key)));
+
+    let mut snap = snapshot();
+    snap.status = SnapshotStatus::StaleBlock;
+    let (m, rec) = advise(&brain, &c, &snap, opts());
+    assert_eq!(rec.status, AdviceStatus::NotInBattle);
+    assert!(m.notes.iter().all(|n| cat.has(&n.key)));
+
+    let mut snap = snapshot();
+    snap.heroes[1].stunned = Some(1);
+    let (_, rec) = advise(&brain, &c, &snap, opts());
+    assert_eq!(rec.status, AdviceStatus::HeroStunned);
+}
+
+#[test]
+fn same_state_same_hash_and_same_advice() {
+    let c = synthetic::content();
+    let a = advise(&RuleBrain::default(), &c, &snapshot(), opts()).1;
+    let b = advise(&RuleBrain::default(), &c, &snapshot(), opts()).1;
+    assert_eq!(a.state_hash, b.state_hash);
+    assert_eq!(a.ranked, b.ranked);
+    assert_eq!(a.win_p, b.win_p);
+    let mut changed = snapshot();
+    changed.enemies[0].hp = Some(5.0);
+    assert_ne!(state_hash(&changed), a.state_hash);
+}
+
+/// Golden: ranked actions and fight estimate of the fixed synthetic state.
+/// `DD_APP_BLESS=1` rewrites it.
+#[test]
+fn golden_advice_for_the_synthetic_fight() {
+    let c = synthetic::content();
+    let (_, rec) = advise(&RuleBrain::default(), &c, &snapshot(), opts());
+    let mut text = String::new();
+    for a in &rec.ranked {
+        text.push_str(&format!("{} {} {:.4}\n", a.rank, a.short(), a.score));
+    }
+    text.push_str(&format!(
+        "win {:.4} ci {:?} rollouts {}/{}\n",
+        rec.win_p.unwrap_or(f32::NAN),
+        rec.win_ci95
+            .map(|(l, h)| (format!("{l:.4}"), format!("{h:.4}"))),
+        rec.rollouts_valid,
+        rec.rollouts
+    ));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/advice_synthetic.txt");
+    if std::env::var_os("DD_APP_BLESS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &text).unwrap();
+    }
+    let want = std::fs::read_to_string(&path)
+        .expect("golden missing; run with DD_APP_BLESS=1")
+        .replace("\r\n", "\n");
+    assert_eq!(text, want);
+}
+
+fn upstream(set: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dd-save/tests/fixtures/upstream")
+        .join(set)
+}
+
+#[test]
+fn real_format_fixture_resolves_the_turn_and_refuses_unknown_content() {
+    // A live battle written by the game (upstream MIT fixture, build 23941).
+    let snap = read_snapshot(&upstream("profile1")).expect("reads");
+    assert!(snap.is_live());
+    assert!(next_actor(&snap).is_ok());
+    // Synthetic content does not know the real classes: no advice, a reason.
+    let (_, rec) = advise(&RuleBrain::default(), &synthetic::content(), &snap, opts());
+    assert!(
+        matches!(
+            rec.status,
+            AdviceStatus::Unreadable(_) | AdviceStatus::Waiting | AdviceStatus::HeroStunned
+        ),
+        "{:?}",
+        rec.status
+    );
+    assert!(rec.ranked.is_empty());
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("dd-app-live-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn save_watch_delivers_once_per_settled_write() {
+    let dir = temp_dir("watch").join("profile_3");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["persist.raid.json", "persist.roster.json"] {
+        std::fs::copy(upstream("profile1").join(f), dir.join(f)).unwrap();
+    }
+    let settle = Duration::from_millis(30);
+    let mut w = SaveWatch::new(&dir, settle).expect("opens");
+    assert!(
+        w.poll().is_none(),
+        "first sight only starts the settle timer"
+    );
+    std::thread::sleep(settle * 2);
+    let got = w.poll().expect("settled").expect("reads");
+    assert!(got.snapshot.is_live());
+    assert!(got.raid_mtime_ms.is_some());
+    std::thread::sleep(settle * 2);
+    assert!(w.poll().is_none(), "no change, no new delivery");
+    // A rewrite (new mtime) is delivered again after it settles.
+    std::thread::sleep(Duration::from_millis(20));
+    let bytes = std::fs::read(dir.join("persist.raid.json")).unwrap();
+    std::fs::write(dir.join("persist.raid.json"), bytes).unwrap();
+    let f = std::fs::File::options()
+        .write(true)
+        .open(dir.join("persist.raid.json"))
+        .unwrap();
+    f.set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    drop(f);
+    assert!(w.poll().is_none());
+    std::thread::sleep(settle * 2);
+    assert!(w.poll().expect("redelivered").is_ok());
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[test]
+fn save_watch_refuses_profile_0() {
+    let dir = temp_dir("p0").join("profile_0");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert!(SaveWatch::new(&dir, Duration::from_millis(10)).is_err());
+    assert!(read_snapshot(&dir).is_err());
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}

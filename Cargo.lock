@@ -2217,6 +2217,7 @@ dependencies = [
  "dd-save",
  "dd-sim",
  "dd-ui",
+ "serde_json",
 ]
 
 [[package]]

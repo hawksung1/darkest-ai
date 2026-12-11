@@ -33,5 +33,9 @@ dd-sim.workspace = true
 dd-brain.workspace = true
 dd-ui.workspace = true
 
+[dev-dependencies]
+# Only to check that the hand-written advice log lines are valid JSON.
+serde_json = "1"
+
 [lints]
 workspace = true

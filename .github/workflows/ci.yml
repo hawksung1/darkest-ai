@@ -36,6 +36,11 @@ jobs:
       # Windows is the product target: build the shipped exe and the verification tools.
       - if: matrix.os == 'windows-latest'
         run: cargo build --release --locked -p dd-app -p dd-data -p dd-save
+      # Print the SHA-256 of every tool, so a copy of the artifact can be
+      # checked against this run's log before it is run anywhere.
+      - if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: Get-FileHash target/release/*.exe -Algorithm SHA256 | Format-Table -AutoSize Hash, Path | Out-String -Width 300
       - if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v4
         with:

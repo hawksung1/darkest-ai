@@ -1,9 +1,448 @@
-//! The shipped `dd-advisor` executable: config, overlay HUD, hotkeys, capture,
-//! input and thread wiring. Placeholder until Phase 1/2 work starts.
+//! The shipped `dd-advisor` executable.
+//!
+//! `dd-advisor advise`: read-only advice mode. Watches a spare save slot
+//! (never `profile_0`), and after every new battle write shows the rule
+//! Brain's ranked actions and the fight win probability: as a click-through
+//! overlay over the game window (Windows, `--overlay`), as one PNG per
+//! decision, and as one JSON line per decision in `advice.jsonl`.
+//! `--once DIR` advises a copy of a save folder once (offline testing).
+//! Nothing is ever written to the save or game folders.
 
-fn main() {
+use std::cell::RefCell;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use dd_app::advice::AdviceOptions;
+use dd_app::live::{self, AdviceRecord, SaveWatch};
+use dd_brain::RuleBrain;
+use dd_sim::{Content, SimRules};
+use dd_ui::{AnchorSet, Catalog, FontSet, HudModel, LayoutOptions, Renderer, render_hud};
+
+const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [options]
+
+  --save-dir DIR     spare save slot to watch (read-only; profile_0 is refused)
+  --once DIR         advise the save files in DIR once and exit (e.g. a copy)
+  --game-dir DIR     game install (read-only; default $DD_GAME_DIR or
+                     F:\\steam\\steamapps\\common\\DarkestDungeon)
+  --out-dir DIR      advice.jsonl and frames/ go here (default logs/advice)
+  --seconds N        how long to watch (default 900)
+  --rollouts N       simulator rollouts for the fight win probability (default 200)
+  --size WxH         PNG frame size (default 1280x720)
+  --no-png           do not write PNG frames
+  --settle-ms N      wait until the save files are unchanged this long (default 250)
+  --overlay          Windows: show the HUD over the game window (click-through)
+  --title TITLE      window title to follow with --overlay (default \"Darkest Dungeon\")
+  --show-in-background  keep the overlay visible when the game is not in front
+  --locale TAG       catalog locale (default en)";
+
+#[derive(Debug)]
+struct Args {
+    save_dir: Option<PathBuf>,
+    once: Option<PathBuf>,
+    game_dir: PathBuf,
+    out_dir: PathBuf,
+    seconds: u64,
+    rollouts: u32,
+    size: (u32, u32),
+    png: bool,
+    settle_ms: u64,
+    overlay: bool,
+    title: String,
+    show_in_background: bool,
+    locale: String,
+}
+
+fn default_game_dir() -> PathBuf {
+    std::env::var_os("DD_GAME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"F:\steam\steamapps\common\DarkestDungeon"))
+}
+
+fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut a = Args {
+        save_dir: None,
+        once: None,
+        game_dir: default_game_dir(),
+        out_dir: PathBuf::from("logs").join("advice"),
+        seconds: 900,
+        rollouts: 200,
+        size: (1280, 720),
+        png: true,
+        settle_ms: 250,
+        overlay: false,
+        title: "Darkest Dungeon".into(),
+        show_in_background: false,
+        locale: "en".into(),
+    };
+    while let Some(arg) = it.next() {
+        let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
+        match arg.as_str() {
+            "--save-dir" => a.save_dir = Some(PathBuf::from(val("--save-dir")?)),
+            "--once" => a.once = Some(PathBuf::from(val("--once")?)),
+            "--game-dir" => a.game_dir = PathBuf::from(val("--game-dir")?),
+            "--out-dir" => a.out_dir = PathBuf::from(val("--out-dir")?),
+            "--seconds" => a.seconds = val("--seconds")?.parse().map_err(|_| "bad --seconds")?,
+            "--rollouts" => {
+                a.rollouts = val("--rollouts")?.parse().map_err(|_| "bad --rollouts")?
+            }
+            "--size" => {
+                let v = val("--size")?;
+                let (w, h) = v.split_once(['x', 'X']).ok_or("--size wants WxH")?;
+                let w: u32 = w.parse().map_err(|_| "bad width")?;
+                let h: u32 = h.parse().map_err(|_| "bad height")?;
+                if !(64..=16384).contains(&w) || !(64..=16384).contains(&h) {
+                    return Err("--size out of range (64..16384)".into());
+                }
+                a.size = (w, h);
+            }
+            "--no-png" => a.png = false,
+            "--settle-ms" => {
+                a.settle_ms = val("--settle-ms")?.parse().map_err(|_| "bad --settle-ms")?
+            }
+            "--overlay" => a.overlay = true,
+            "--title" => a.title = val("--title")?,
+            "--show-in-background" => a.show_in_background = true,
+            "--locale" => a.locale = val("--locale")?,
+            "-h" | "--help" => return Err(String::new()),
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    if a.save_dir.is_some() == a.once.is_some() {
+        return Err("give exactly one of --save-dir and --once".into());
+    }
+    Ok(a)
+}
+
+fn unix_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+/// Everything the advise loop owns.
+struct Session {
+    content: Content,
+    brain: RuleBrain,
+    opts: AdviceOptions,
+    cat: Catalog,
+    renderer: Renderer,
+    anchors: AnchorSet,
+    layout: LayoutOptions,
+    log: File,
+    out_dir: PathBuf,
+    png: bool,
+    size: (u32, u32),
+    next_id: u64,
+    last_hash: Option<u64>,
+    model: HudModel,
+}
+
+impl Session {
+    fn new(args: &Args) -> Result<Session, String> {
+        let t0 = Instant::now();
+        let data = dd_data::load_dir(&args.game_dir)
+            .map_err(|e| format!("game data at {}: {e}", args.game_dir.display()))?;
+        let content = Content::from_game_data(&data, SimRules::fallback());
+        eprintln!(
+            "game data loaded in {:.1} s ({} heroes, {} monsters)",
+            t0.elapsed().as_secs_f32(),
+            content.heroes.len(),
+            content.monsters.len()
+        );
+        std::fs::create_dir_all(args.out_dir.join("frames"))
+            .map_err(|e| format!("creating {}: {e}", args.out_dir.display()))?;
+        let log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(args.out_dir.join("advice.jsonl"))
+            .map_err(|e| format!("opening advice.jsonl: {e}"))?;
+        let cat = Catalog::for_locale(&args.locale);
+        #[allow(unused_mut)]
+        let mut fonts = FontSet::embedded();
+        #[cfg(any(windows, feature = "win32-typecheck"))]
+        if cat.locale() != "en"
+            && let Some(bytes) = dd_ui::win32::system_hangul_font()
+        {
+            let _ = fonts.add_fallback(bytes);
+        }
+        let mut model = HudModel::empty();
+        model.notes = vec!["live-not-in-battle".into()];
+        Ok(Session {
+            content,
+            brain: RuleBrain::default(),
+            opts: AdviceOptions {
+                rollouts: args.rollouts,
+                ..AdviceOptions::default()
+            },
+            cat,
+            renderer: Renderer::new(fonts),
+            anchors: AnchorSet::none(),
+            layout: LayoutOptions::default(),
+            log,
+            out_dir: args.out_dir.clone(),
+            png: args.png,
+            size: args.size,
+            next_id: 1,
+            last_hash: None,
+            model,
+        })
+    }
+
+    /// Advises on a snapshot unless it is the same state as last time.
+    /// Returns true when the HUD changed.
+    fn on_snapshot(&mut self, w: live::WatchedSnapshot) -> bool {
+        let hash = live::state_hash(&w.snapshot);
+        if self.last_hash == Some(hash) {
+            return false;
+        }
+        self.last_hash = Some(hash);
+        let (model, mut rec) = live::advise(&self.brain, &self.content, &w.snapshot, self.opts);
+        rec.decision_id = self.next_id;
+        self.next_id += 1;
+        rec.unix_ms = unix_ms();
+        rec.raid_mtime_ms = w.raid_mtime_ms;
+        self.model = model;
+        self.write(&rec);
+        true
+    }
+
+    fn write(&mut self, rec: &AdviceRecord) {
+        if let Err(e) = writeln!(self.log, "{}", rec.to_json()).and_then(|()| self.log.flush()) {
+            eprintln!("warning: advice log: {e}");
+        }
+        let top = rec
+            .ranked
+            .first()
+            .map(|a| a.short())
+            .unwrap_or_else(|| "-".into());
+        let win = rec
+            .win_p
+            .map(|p| format!("{:.0}%", p * 100.0))
+            .unwrap_or_else(|| "n/a".into());
+        let lag = rec
+            .raid_mtime_ms
+            .map(|m| format!("{} ms", rec.unix_ms.saturating_sub(m)))
+            .unwrap_or_else(|| "n/a".into());
+        println!(
+            "#{} {} round {:?} turn {:?} actor {:?} top {top} win {win} (advise {:.0} ms, save->advice {lag})",
+            rec.decision_id,
+            rec.status.name(),
+            rec.round,
+            rec.current_turn,
+            rec.actor.as_ref().map(|a| a.1.as_str()),
+            rec.advise_ms
+        );
+        if self.png {
+            let (w, h) = self.size;
+            let path = self
+                .out_dir
+                .join("frames")
+                .join(format!("decision-{:04}.png", rec.decision_id));
+            match render_hud(
+                &mut self.renderer,
+                &self.model,
+                &self.cat,
+                &self.anchors,
+                w,
+                h,
+                &self.layout,
+            ) {
+                Some(pm) => {
+                    if let Err(e) = pm.save_png(&path) {
+                        eprintln!("warning: {}: {e}", path.display());
+                    }
+                }
+                None => eprintln!("warning: empty frame"),
+            }
+        }
+    }
+
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn frame(&mut self, w: u32, h: u32, dpi: u32) -> Vec<u8> {
+        let mut layout = self.layout.clone();
+        layout.min_scale = dd_ui::display::min_scale_for_dpi(dpi);
+        render_hud(
+            &mut self.renderer,
+            &self.model,
+            &self.cat,
+            &self.anchors,
+            w,
+            h,
+            &layout,
+        )
+        .map(|pm| dd_ui::to_bgra_premultiplied(&pm))
+        .unwrap_or_default()
+    }
+}
+
+fn run_once(args: &Args, dir: &Path) -> ExitCode {
+    let mut s = match Session::new(args) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match live::read_snapshot(dir) {
+        Ok(snapshot) => {
+            s.on_snapshot(live::WatchedSnapshot {
+                snapshot,
+                raid_mtime_ms: None,
+            });
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_watch(args: &Args, dir: &Path) -> ExitCode {
+    let mut watch = match SaveWatch::new(dir, Duration::from_millis(args.settle_ms)) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let session = match Session::new(args) {
+        Ok(s) => Rc::new(RefCell::new(s)),
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(args.seconds);
+    let mut last_err: Option<String> = None;
+    let tick = {
+        let session = Rc::clone(&session);
+        move || -> Option<bool> {
+            if Instant::now() >= deadline {
+                return None;
+            }
+            match watch.poll() {
+                Some(Ok(w)) => {
+                    last_err = None;
+                    Some(session.borrow_mut().on_snapshot(w))
+                }
+                Some(Err(e)) => {
+                    if last_err.as_deref() != Some(e.as_str()) {
+                        eprintln!("save read (will retry): {e}");
+                        last_err = Some(e);
+                    }
+                    Some(false)
+                }
+                None => Some(false),
+            }
+        }
+    };
     println!(
-        "dd-advisor {}: not implemented yet",
-        env!("CARGO_PKG_VERSION")
+        "watching {} for {} s (read-only); log {}",
+        dir.display(),
+        args.seconds,
+        args.out_dir.join("advice.jsonl").display()
     );
+    if args.overlay {
+        return overlay(args, session, tick);
+    }
+    let mut tick = tick;
+    while tick().is_some() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(any(windows, feature = "win32-typecheck"))]
+fn overlay(
+    args: &Args,
+    session: Rc<RefCell<Session>>,
+    tick: impl FnMut() -> Option<bool>,
+) -> ExitCode {
+    use dd_ui::win32::{self, GameWindow, OverlayOptions, Target};
+    let dpi_set = win32::enable_per_monitor_dpi_awareness();
+    let Some(gw) = GameWindow::find_by_title(&args.title) else {
+        eprintln!("error: no window titled {:?}", args.title);
+        return ExitCode::FAILURE;
+    };
+    let opts = OverlayOptions {
+        exclude_from_capture: false,
+        hide_when_game_not_foreground: !args.show_in_background,
+    };
+    let render = |w: u32, h: u32, dpi: u32| session.borrow_mut().frame(w, h, dpi);
+    match win32::run_until(Target::Window(gw), &opts, tick, render) {
+        Ok(report) => {
+            println!("--- OVERLAY SUMMARY ---");
+            println!("dpi_awareness_set: {dpi_set}");
+            println!("per_monitor_dpi_aware: {}", report.per_monitor_dpi_aware);
+            match report.last_geom {
+                Some(g) => println!(
+                    "followed_window: client {}x{} mode {:?} dpi {} foreground {}",
+                    g.client.width(),
+                    g.client.height(),
+                    g.mode,
+                    g.dpi,
+                    g.state.foreground_is_game
+                ),
+                None => println!("followed_window: none"),
+            }
+            println!(
+                "hidden_in_background_polls: {} last_hide: {:?} present_errors: {}",
+                report.background_polls, report.last_hide, report.present_errors
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("overlay error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(any(windows, feature = "win32-typecheck")))]
+fn overlay(
+    _args: &Args,
+    _session: Rc<RefCell<Session>>,
+    mut tick: impl FnMut() -> Option<bool>,
+) -> ExitCode {
+    eprintln!("(the overlay is Windows-only; writing PNG frames and the log instead)");
+    while tick().is_some() {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ExitCode::SUCCESS
+}
+
+fn main() -> ExitCode {
+    let mut argv = std::env::args().skip(1);
+    match argv.next().as_deref() {
+        Some("advise") => {}
+        Some("--version") => {
+            println!("dd-advisor {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    }
+    let args = match parse(argv) {
+        Ok(a) => a,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("error: {e}");
+            }
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Some(dir) = args.once.clone() {
+        return run_once(&args, &dir);
+    }
+    let dir = args.save_dir.clone().unwrap_or_default();
+    run_watch(&args, &dir)
 }

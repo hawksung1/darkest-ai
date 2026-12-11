@@ -652,6 +652,26 @@ pub fn run_for(
     duration: Duration,
     target: Target,
     opts: &OverlayOptions,
+    render: impl FnMut(u32, u32, u32) -> Vec<u8>,
+) -> Result<RunReport, Win32Error> {
+    let start = Instant::now();
+    run_until(
+        target,
+        opts,
+        || (start.elapsed() < duration).then_some(false),
+        render,
+    )
+}
+
+/// Like [`run_for`], but driven by `tick`, called once per poll (every
+/// 100 ms) before the geometry check: `None` stops, `Some(true)` asks for a
+/// re-render at the current size (the content changed, e.g. new advice),
+/// `Some(false)` keeps the current frame. Used by the live advisor, whose
+/// HUD changes with every save write.
+pub fn run_until(
+    target: Target,
+    opts: &OverlayOptions,
+    mut tick: impl FnMut() -> Option<bool>,
     mut render: impl FnMut(u32, u32, u32) -> Vec<u8>,
 ) -> Result<RunReport, Win32Error> {
     enable_per_monitor_dpi_awareness();
@@ -664,15 +684,22 @@ pub fn run_for(
         last_hide: None,
         present_errors: 0,
     };
-    let start = Instant::now();
     let mut last_rect: Option<ScreenRect> = None;
     let mut last_key = (0u32, 0u32, 0u32);
     let mut frame = Vec::new();
     let mut was_front = false;
     let mut errors_in_row = 0u32;
-    while start.elapsed() < duration {
+    loop {
         if !ov.pump() {
             break;
+        }
+        match tick() {
+            None => break,
+            Some(true) => {
+                // Force a re-render and re-present at the next placement.
+                last_key = (0, 0, 0);
+            }
+            Some(false) => {}
         }
         let placed = match target {
             Target::PrimaryMonitor => primary_monitor().ok_or(HideReason::Gone),
