@@ -17,8 +17,8 @@ fn ms(t: SystemTime) -> u128 {
     t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
-/// Hero hp (party order), raid mtime, game build.
-type SlotRead = (Vec<Option<f32>>, Option<SystemTime>, Option<u16>);
+/// Hero (roster guid, hp) in party order, raid mtime, game build.
+type SlotRead = (Vec<(i32, Option<f32>)>, Option<SystemTime>, Option<u16>);
 
 /// Hero hp from the slot (party order) and the raid file's mtime.
 fn read_slot(folder: &SaveFolder) -> Result<SlotRead, String> {
@@ -36,7 +36,7 @@ fn read_slot(folder: &SaveFolder) -> Result<SlotRead, String> {
     let ro = RosterView::new(&roster).map_err(|e| format!("{e:?}"))?;
     let snap = BattleSnapshot::new(&rv, Some(&ro));
     Ok((
-        snap.heroes.iter().map(|h| h.hp).collect(),
+        snap.heroes.iter().map(|h| (h.guid, h.hp)).collect(),
         mtime,
         raid.build(),
     ))
@@ -157,13 +157,16 @@ fn run(
         bytes >> 20,
         t.elapsed().as_millis()
     ));
+    // Heroes are tracked by roster guid: party order changes (play-test:
+    // the ranks were reshuffled between two saves).
+    let guids: Vec<i32> = hp0.iter().map(|(g, _)| *g).collect();
     let mut cands: Vec<Vec<u64>> = hp0
         .iter()
-        .map(|h| h.map_or_else(Vec::new, |v| scan_f32(&regions, v, 0.001)))
+        .map(|(_, h)| h.map_or_else(Vec::new, |v| scan_f32(&regions, v, 0.001)))
         .collect();
     emit(format!(
         "{{\"kind\":\"scan\",\"hp\":{:?},\"candidates\":{:?},\"ms\":{}}}",
-        hp0,
+        hp0.iter().map(|(_, h)| *h).collect::<Vec<_>>(),
         cands.iter().map(Vec::len).collect::<Vec<_>>(),
         t.elapsed().as_millis()
     ));
@@ -172,6 +175,9 @@ fn run(
             .read(a, 4)
             .and_then(|b| b.try_into().ok())
             .map(f32::from_le_bytes)
+    };
+    let by_guid = |hp: &[(i32, Option<f32>)], g: i32| -> Option<f32> {
+        hp.iter().find(|(x, _)| *x == g).and_then(|(_, h)| *h)
     };
     let mut last_hp = hp0.clone();
     let mut last_mtime = mtime;
@@ -205,10 +211,8 @@ fn run(
             std::thread::sleep(Duration::from_millis(250));
             if let Ok((hp, mt2, _)) = read_slot(folder) {
                 for (i, c) in cands.iter_mut().enumerate() {
-                    let (Some(v), Some(old)) = (
-                        hp.get(i).copied().flatten(),
-                        last_hp.get(i).copied().flatten(),
-                    ) else {
+                    let g = guids[i];
+                    let (Some(v), Some(old)) = (by_guid(&hp, g), by_guid(&last_hp, g)) else {
                         continue;
                     };
                     if (v - old).abs() > 1e-3 {

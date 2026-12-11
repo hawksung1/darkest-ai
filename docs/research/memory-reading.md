@@ -1,6 +1,6 @@
 # Read-only memory reading of the running game (D-059)
 
-Date: 2026-12-12. Language: English. Status: decided by the user (2026-12-12, "do as you see fit, allow all"), first tool built (`crates/dd-memscan`), **not yet run on the game** (section 7).
+Date: 2026-12-12. Language: English. Status: decided by the user (2026-12-12, "do as you see fit, allow all"), first tool built (`crates/dd-memscan`), first live run done: one hero's HP located, lag not yet measured (section 7).
 Tags: [observed], [inferred], [design], [not verified].
 
 ## 1. Why
@@ -34,5 +34,8 @@ Tags: [observed], [inferred], [design], [not verified].
 
 ## 7. State and measurements
 - Built: `crates/dd-memscan` (scan/narrow/signature/validate tested on synthetic heaps; Win32 layer type-checked on Linux, compiled by CI windows) and `dd-memscan locate --save-dir <spare slot>`: snapshot + value scan of the party's HP, narrowing on each new save, `located` lines with the address and signature size, and `lag` lines (`memory_before_save_ms`: how much earlier memory showed the HP change than the save's mtime).
-- **Not run yet**: when the tool was ready, the user was actively using the PC, so the live run (and any game input) was paused per the standing rule. Measured so far: save path ~2.6-4.4 s from click to advice; screen path 16-20 ms capture-to-frame per poll but the acting hero was rarely read; memory path: not measured.
+- **First live run (2026-12-12, build 8974c02, game build 28385, slot `profile_1`)** [observed]: 1 GiB cap: 564 regions in 2.9 s, scan 0.6 s; candidates per hero HP 6 / 809 / 868 / 423. After the first save with HP changes the crusader's HP (37.6) narrowed 6 -> 1: **one unique `f32` address**, 32 fixed signature bytes around it. The other heroes went to 0 candidates (their structures were outside the 1 GiB cap, or the party had been reordered; see below). Second run with a 4 GiB cap: 882 regions, 2.8 GB in 13.7 s, scan 1.5 s, candidates 19 / 140 / 264 / 252; the party ranks changed between two saves and the tool (then matching heroes by party position) compared the wrong heroes; one hero narrowed 252 -> 6. Fixed: heroes are matched by roster guid (not re-run).
+- Not measured yet: memory-vs-save lag (needs a located hero's HP to change again while the tool runs), CPU cost of polling the located addresses (expected negligible: 4-byte reads every 20 ms).
+- Latency so far: save path ~2.6-4.4 s click-to-advice; screen path 5-20 ms capture + 3-36 ms advise per poll, click-to-next-hero-advice median ~3.7 s in practice (the next actor still mostly from the save); memory path: not measured.
+- Snapshot cost: 2.8 GB read in 13.7 s at start-up is too slow and too large for a background tool; next versions should scan only heap regions whose size class held hits before, and re-find by signature instead of full scans.
 - Next: run `dd-memscan locate` from the CI artifact (SHA-256 checked) during a fight on `profile_1`, record `scan`/`narrow`/`located`/`lag` lines in `advice-mode-playtest.md`, then extend the locator to max HP, stress, rank and turn order and feed `live::advise_live` as a third source.

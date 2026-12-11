@@ -40,11 +40,21 @@ Agreement 3 of 5 (60 %); one more record was voided (a target click with no skil
 7. The skill's tooltip and the game's tutorial book popped over the HUD area; badges then pointed at hidden controls → context gate (ba36584).
 
 ## 6. Not verified / blockers
-- Build ba36584 was not run live: at the last check the user was actively using the PC (another application in front), so play stopped per the standing rule. One capture taken by the pixel probe at that moment showed the other application; it was deleted on the PC and not looked at further.
+- Build ba36584 was not run live (its changes were then verified with 8974c02, section 6a): at the last check the user was actively using the PC (another application in front), so play stopped per the standing rule. One capture taken by the pixel probe at that moment showed the other application; it was deleted on the PC and not looked at further.
 - Step B (target badges after a skill is selected) was never triggered live (selected slot not detected with 4adba11); covered only by unit tests and the scene golden.
 - Acting-hero detection on screen (section 4); popup/town context detection (registry entries exist, no detector).
 - Enemy ranks 3-4, retreat button, inventory slots 5-16 and trinket positions are extrapolated (`verified: false` in the registry).
 - Exclusive fullscreen and other resolutions were not tested (windowed 1280x720 only).
+
+## 6a. Second session (build 8974c02, 2026-12-12 01:20-01:30 KST) [observed]
+- The user had been idle ~16 min (Claude app in front) before the burst; build 8974c02 (`dd-advisor.exe` and `dd-memscan.exe`) was downloaded from the CI artifact and both SHA-256 values matched the CI log before running.
+- One semantic: in all 43 advised records the headline equals the rank-1 badge value (43/43); the box header reads "win % if chosen". Every value in this first-dungeon fight was ">98%", so the numbers did not discriminate between actions.
+- **Step B verified live**: 19 of 43 records were `choose_target:N` (the game preselects a skill), with the target badges gold on the enemy and the other slots as switch badges; screenshots `%TEMP%\dd_v3a.png`, `dd_v3e.png` on the PC (not committed).
+- Following the gold badge at every step (`follow.ps1`, like a user who always takes the best badge) played two fights to victory: 14 actions, the 2-click flow worked whenever the game had not preselected a skill.
+- Latency, click to the next hero's advice on screen: 2.4, 2.8, 2.9, 3.6, 3.7, 3.7, 3.9, 4.8, 5.2, 7.6 s (median ~3.7 s; the longer ones include monster turns between hero turns). Capture 5-20 ms (median ~15 ms), advise 3-36 ms (200 rollouts per legal action), capture to finished frame 9-55 ms. The acting hero was read from the screen in 20 of 43 records (vs 1 of 6 in the first session), but the hero's next turn still mostly came from the post-action save.
+- Screen vs save: 16 checks, 0-2 HP mismatches each.
+- Bugs: (8) at battle end the save says "waiting" while the victory/loot window is up and the panel stayed visible (fixed in code after this run: the panel needs a recent combat screen reading; not re-run); (9) the panel covers the tip popup's close button at 1007,114 (the click still reaches the game because the overlay is click-through, but the player cannot see it) - also hidden by fix 8 because popups are not combat screens; (10) `dd-memscan` matched heroes by party position, which broke when the ranks were reshuffled; now matched by roster guid (not re-run).
+- Memory reader (first run, details in `memory-reading.md` 7): one hero located uniquely after one HP change; no memory-vs-save lag measured yet.
 
 ## 7. Next
 1. Re-run with ba36584+: verify win% consistency and unfocused overlay with screenshots; step B.

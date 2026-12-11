@@ -300,7 +300,15 @@ impl Session {
         rec.latency = timings;
         rec.latency
             .push(("advise", t.elapsed().as_secs_f32() * 1000.0));
-        self.visible = rec.status.shows_panel();
+        // With a recent screen reading, the panel shows only while the
+        // battle screen is visible (play-test: a "waiting" save written at
+        // battle end put the panel over the victory loot window).
+        let screen_says_combat = self
+            .screen
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+            .is_none_or(|(r, _)| r.context == screen::Context::Combat);
+        self.visible = rec.status.shows_panel() && screen_says_combat;
         self.model = model;
         if self.defer_log {
             self.pending = Some((rec, started));
