@@ -265,7 +265,8 @@ fn dd1_layout_badges_match_goldens() {
             .filter(|l| l.starts_with("text") && l.contains("#181008ff") && l.contains(" · "))
             .count();
         assert!(badges <= 3, "{name}: {badges} badges");
-        assert!(!sc.highlights.is_empty(), "{name}: trusted set draws");
+        // Only the measured size draws (review M-3); 1080p draws nothing.
+        assert_eq!(!sc.highlights.is_empty(), w == 1280, "{name}");
         let path = golden_dir().join(format!("{name}.scene.txt"));
         let snap = sc.snapshot();
         if std::env::var_os("DD_UI_BLESS").is_some() {

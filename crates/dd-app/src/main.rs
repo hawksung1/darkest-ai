@@ -27,16 +27,15 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
 
   --save-dir DIR     spare save slot to watch (read-only; profile_0 is refused)
   --once DIR         advise the save files in DIR once and exit (e.g. a copy)
-  --game-dir DIR     game install (read-only; default $DD_GAME_DIR or
-                     F:\\steam\\steamapps\\common\\DarkestDungeon)
-  --out-dir DIR      advice.jsonl and frames/ go here (default logs/advice)
+  --game-dir DIR     game install (read-only; default $DD_GAME_DIR or Steam detection)
+  --out-dir DIR      advice.jsonl and frames/ go here (default logs\\advice next to
+                     the exe; never inside the save or game folders)
   --seconds N        how long to watch (default 900)
   --rollouts N       simulator rollouts for the fight win probability (default 200)
   --size WxH         PNG frame size (default 1280x720)
   --no-png           do not write PNG frames
   --settle-ms N      wait until the save files are unchanged this long (default 250)
   --overlay          Windows: show the HUD over the game window (click-through)
-  --title TITLE      window title to follow with --overlay (default \"Darkest Dungeon\")
   --hide-in-background  hide the overlay while another window is in front
                      (default: stays over the game; hidden only when the
                      game is minimized or closed)
@@ -55,17 +54,85 @@ struct Args {
     png: bool,
     settle_ms: u64,
     overlay: bool,
-    title: String,
     hide_in_background: bool,
     locale: String,
     /// Read the game screen (overlay mode) as the fast live source.
     screen: bool,
 }
 
+/// The game install from `$DD_GAME_DIR`, else Steam detection (registry +
+/// `libraryfolders.vdf`); empty when neither finds it (then `Session::new`
+/// reports it).
 fn default_game_dir() -> PathBuf {
     std::env::var_os("DD_GAME_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"F:\steam\steamapps\common\DarkestDungeon"))
+        .or_else(|| detection().game_dir)
+        .unwrap_or_default()
+}
+
+fn detection() -> dd_save::steam::Detection {
+    dd_save::steam::detect_system(&dd_save::steam::SteamConfig::default())
+}
+
+/// The default output folder: `logs/advice` next to the executable.
+fn default_out_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("logs").join("advice")))
+        .unwrap_or_else(|| PathBuf::from("logs").join("advice"))
+}
+
+fn canon_text(p: &Path) -> String {
+    // The deepest existing ancestor, canonicalized, plus the rest.
+    let mut cur = p.to_path_buf();
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&cur) {
+            let mut c = c;
+            for r in rest.iter().rev() {
+                c.push(r);
+            }
+            return c.to_string_lossy().into_owned();
+        }
+        match (cur.file_name().map(|f| f.to_owned()), cur.parent()) {
+            (Some(f), Some(parent)) => {
+                rest.push(f);
+                cur = parent.to_path_buf();
+            }
+            _ => return p.to_string_lossy().into_owned(),
+        }
+    }
+}
+
+/// Refuses an output folder inside the Steam save tree, any `profile_N`
+/// folder, the save folder being read or the game install (review
+/// 2026-12-12 M-5: rule 1, nothing is written there).
+fn check_out_dir(out: &Path, save_dir: Option<&Path>, game_dir: &Path) -> Result<(), String> {
+    let det = detection();
+    let mut forbidden: Vec<String> = det
+        .accounts
+        .iter()
+        .filter_map(|a| a.remote_dir.as_deref().map(canon_text))
+        .collect();
+    if let Some(s) = save_dir {
+        forbidden.push(canon_text(s));
+        if let Some(remote) = s.parent() {
+            forbidden.push(canon_text(remote));
+        }
+    }
+    if !game_dir.as_os_str().is_empty() {
+        forbidden.push(canon_text(game_dir));
+    }
+    let o = canon_text(out);
+    let mentions_save_tree = dd_save::folder::path_mentions_profile_zero(out)
+        || o.to_ascii_lowercase().contains("262060");
+    if mentions_save_tree || dd_save::steam::path_inside_any(&o, &forbidden) {
+        return Err(format!(
+            "--out-dir {} is inside the save or game folders; choose another folder",
+            out.display()
+        ));
+    }
+    Ok(())
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -73,14 +140,13 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         save_dir: None,
         once: None,
         game_dir: default_game_dir(),
-        out_dir: PathBuf::from("logs").join("advice"),
+        out_dir: default_out_dir(),
         seconds: 900,
         rollouts: 200,
         size: (1280, 720),
         png: true,
         settle_ms: 250,
         overlay: false,
-        title: "Darkest Dungeon".into(),
         hide_in_background: false,
         locale: "en".into(),
         screen: true,
@@ -111,7 +177,6 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.settle_ms = val("--settle-ms")?.parse().map_err(|_| "bad --settle-ms")?
             }
             "--overlay" => a.overlay = true,
-            "--title" => a.title = val("--title")?,
             "--show-in-background" => a.hide_in_background = false,
             "--hide-in-background" => a.hide_in_background = true,
             "--locale" => a.locale = val("--locale")?,
@@ -493,8 +558,13 @@ fn overlay(
 ) -> ExitCode {
     use dd_ui::win32::{self, GameWindow, OverlayOptions, Target};
     let dpi_set = win32::enable_per_monitor_dpi_awareness();
-    let Some(gw) = GameWindow::find_by_title(&args.title) else {
-        eprintln!("error: no window titled {:?}", args.title);
+    // The game window is found through the verified DD1 process (image
+    // path inside the install), never by title alone (review M-2).
+    let game_dir = args.game_dir.to_string_lossy().into_owned();
+    let Some(gw) = GameWindow::find_dd1(&game_dir) else {
+        eprintln!(
+            "error: no single running Darkest Dungeon process with a window under {game_dir}"
+        );
         return ExitCode::FAILURE;
     };
     session.borrow_mut().defer_log = true;
@@ -514,8 +584,17 @@ fn overlay(
             return Some(dirty);
         }
         let t0 = Instant::now();
-        let Ok(px) = win32::capture_screen_rect(g.client) else {
-            return Some(dirty);
+        // The game window's own content; the screen area only when nothing
+        // else covers it (review M-2).
+        let px = match win32::capture_window_client(gw, g.client.width(), g.client.height()) {
+            Ok(px) => px,
+            Err(_) if win32::window_is_unobstructed(gw, g.client) => {
+                match win32::capture_screen_rect(g.client) {
+                    Ok(px) => px,
+                    Err(_) => return Some(dirty),
+                }
+            }
+            Err(_) => return Some(dirty),
         };
         let capture_ms = t0.elapsed().as_secs_f32() * 1000.0;
         let t1 = Instant::now();
@@ -607,6 +686,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.game_dir.as_os_str().is_empty() {
+        eprintln!("error: Darkest Dungeon was not found; pass --game-dir or set DD_GAME_DIR");
+        return ExitCode::FAILURE;
+    }
+    let read_dir = args.once.clone().or_else(|| args.save_dir.clone());
+    if let Err(e) = check_out_dir(&args.out_dir, read_dir.as_deref(), &args.game_dir) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
     if let Some(dir) = args.once.clone() {
         return run_once(&args, &dir);
     }

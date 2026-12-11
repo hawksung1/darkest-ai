@@ -94,6 +94,13 @@ pub struct RolloutStats {
     /// The Brain had no legal action or `step` failed: a tool failure, not
     /// a game outcome.
     pub failed: u32,
+    /// Hero deaths summed over the rollouts that reached an outcome.
+    pub hero_deaths: u32,
+    /// Hero hit points lost, summed over those rollouts (heroes alive at
+    /// the start; a dead hero counts its hp at the start).
+    pub hero_hp_lost: u64,
+    /// Sum of the party's maximum hp over those rollouts (denominator).
+    pub hero_hp_max: u64,
 }
 
 /// Steps after which a rollout counts as stalled (safety net; the
@@ -101,6 +108,26 @@ pub struct RolloutStats {
 pub const MAX_ROLLOUT_STEPS: u32 = 10_000;
 
 impl RolloutStats {
+    /// Mean share of the party's maximum hp lost per rollout (0..=1).
+    pub fn hp_lost_share(&self) -> Option<f32> {
+        (self.hero_hp_max > 0).then(|| self.hero_hp_lost as f32 / self.hero_hp_max as f32)
+    }
+
+    /// Mean hero deaths per valid rollout.
+    pub fn deaths_per_fight(&self) -> Option<f32> {
+        (self.valid() > 0).then(|| self.hero_deaths as f32 / self.valid() as f32)
+    }
+
+    /// Whether this estimate is clearly better than `other`: its 95 %
+    /// interval lies entirely above the other's (review 2026-12-12 M-4:
+    /// overlapping intervals are no evidence of a difference).
+    pub fn clearly_better_than(&self, other: &RolloutStats) -> bool {
+        match (self.wilson95(), other.wilson95()) {
+            (Some((lo, _)), Some((_, hi))) => lo > hi,
+            _ => false,
+        }
+    }
+
     /// Rollouts that ended in a game outcome.
     pub fn valid(&self) -> u32 {
         self.victories + self.defeats + self.retreats
@@ -247,6 +274,28 @@ fn rollouts_from<B: Brain + ?Sized>(
             }
             steps += 1;
         }
+        if !failed
+            && matches!(
+                st.outcome,
+                Outcome::Victory | Outcome::Defeat | Outcome::Retreat
+            )
+        {
+            for h in 0..dd_sim::state::SIDE {
+                if s.occupied(h) && s.has(h, dd_sim::state::flag::HERO) {
+                    let start = s.hp[h].max(0) as u64;
+                    let end = if st.occupied(h) {
+                        st.hp[h].max(0) as u64
+                    } else {
+                        0
+                    };
+                    st_out.hero_hp_lost += start.saturating_sub(end);
+                    st_out.hero_hp_max += s.max_hp[h].max(0) as u64;
+                    if !st.occupied(h) {
+                        st_out.hero_deaths += 1;
+                    }
+                }
+            }
+        }
         match (failed, st.outcome) {
             (true, _) => st_out.failed += 1,
             (false, Outcome::Victory) => st_out.victories += 1,
@@ -295,6 +344,19 @@ pub fn combat_model<B: Brain + ?Sized>(
     combat_model_ordered(brain, c, s, opts).0
 }
 
+/// What [`combat_model_ordered`] returns besides the model.
+#[derive(Debug, Clone, Default)]
+pub struct RowDetails {
+    /// For each row, its index in the Brain's `ranked_actions` list.
+    pub order: Vec<usize>,
+    /// For each row, its rollout statistics (empty without
+    /// [`AdviceOptions::win_per_action`]).
+    pub stats: Vec<RolloutStats>,
+    /// No row is clearly better or worse than the Brain's top row (all 95 %
+    /// intervals overlap): the win numbers do not separate the actions.
+    pub saturated: bool,
+}
+
 /// [`combat_model`], plus for each row its index in the Brain's
 /// `ranked_actions` list (the rows are reordered by win probability when
 /// [`AdviceOptions::win_per_action`] is set).
@@ -303,7 +365,7 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
     c: &Content,
     s: &BattleState,
     opts: AdviceOptions,
-) -> (HudModel, Vec<usize>) {
+) -> (HudModel, RowDetails) {
     let t0 = Instant::now();
     let ranked = ranked_actions(brain, c, s);
     let latency_ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -342,6 +404,7 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
     let mut stats = rollouts(brain, c, s, opts.rollouts, opts.seed);
     let mut score_kind = sem.scores;
     let mut order: Vec<usize> = (0..actions.len()).collect();
+    let mut per_row: Vec<RolloutStats> = Vec::new();
     if opts.win_per_action && opts.rollouts > 0 {
         // P(win | action) for every listed row, then rows ordered by it
         // (ties: the Brain's order). The headline is the best row's.
@@ -354,8 +417,26 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
                 scored.push((i, rollouts_after(brain, c, s, a, opts.rollouts, opts.seed)));
             }
         }
+        // Order (review 2026-12-12 M-4): a row moves above the Brain's top
+        // row only when its win estimate is clearly better (95 % intervals
+        // do not overlap); everything else keeps the Brain's order, which
+        // is deterministic. Rollout noise never reorders rows.
+        let top = scored.iter().find(|(i, _)| *i == 0).map(|(_, st)| *st);
         let key = |st: &RolloutStats| st.win_rate().unwrap_or(-1.0);
-        scored.sort_by(|a, b| key(&b.1).total_cmp(&key(&a.1)).then(a.0.cmp(&b.0)));
+        let better = |st: &RolloutStats| top.is_some_and(|t| st.clearly_better_than(&t));
+        scored.sort_by(|a, b| {
+            better(&b.1)
+                .cmp(&better(&a.1))
+                .then_with(|| {
+                    if better(&a.1) && better(&b.1) {
+                        key(&b.1).total_cmp(&key(&a.1))
+                    } else {
+                        std::cmp::Ordering::Equal
+                    }
+                })
+                .then(a.0.cmp(&b.0))
+        });
+        per_row = scored.iter().map(|(_, st)| *st).collect();
         let mut rows = Vec::new();
         for (i, st) in &scored {
             let mut row = actions[*i].clone();
@@ -389,12 +470,24 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
         },
     ];
     model.score_kind = score_kind;
+
     model.actions = actions;
     model.value = d.value.is_finite().then_some(d.value);
     model.value_kind = sem.value;
     model.latency_ms = Some(latency_ms);
     model.notes = vec![Message::new("note-demo")];
-    (model, order)
+    let saturated = per_row.len() > 1
+        && per_row
+            .iter()
+            .all(|a| per_row.iter().all(|b| !a.clearly_better_than(b)));
+    (
+        model,
+        RowDetails {
+            order,
+            stats: per_row,
+            saturated,
+        },
+    )
 }
 
 #[cfg(test)]

@@ -59,6 +59,8 @@ live-hero-stunned = Acting hero is stunned: no choice this turn
 live-unreadable = Save state not readable for advice (see log)
 live-plan-two = Plan: { $first } → { $second }
 live-plan-one = Plan: { $first }
+live-saturated = Win % saturated: no clear difference; order = Brain, top hp lost { $hp }%
+live-badge-unconfirmed = Best click ({ $clickable }) not shown: position not confirmed
 live-simplified-short = Simplified sim: buffs, cooldowns, DoTs not read
 note-emergency-stop = Emergency stop: all automation halted
 

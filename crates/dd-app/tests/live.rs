@@ -643,3 +643,38 @@ fn headline_equals_the_best_row_and_the_best_badge() {
         assert!(sc.snapshot().contains("\"win % if chosen\""));
     }
 }
+
+/// Review 2026-12-12 M-4: when the win estimates saturate, rows keep the
+/// Brain's (deterministic) order, the record says so, and the HUD shows it.
+#[test]
+fn saturated_estimates_keep_the_brain_order_and_say_so() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    let (model, rec) = advise_live(
+        &RuleBrain::default(),
+        &c,
+        &snap,
+        Some(&screen_read(2, None)),
+        opts(),
+    );
+    assert!(rec.saturated);
+    assert!(
+        rec.ranked.windows(2).all(|w| w[0].score >= w[1].score),
+        "Brain order kept"
+    );
+    assert!(
+        rec.ranked
+            .iter()
+            .all(|a| a.hp_lost.is_some() && a.deaths.is_some())
+    );
+    assert!(model.notes.iter().any(|n| n.key == "live-saturated"));
+    // Same input, same order (no rollout-noise reordering between runs).
+    let (_, again) = advise_live(
+        &RuleBrain::default(),
+        &c,
+        &snap,
+        Some(&screen_read(2, None)),
+        opts(),
+    );
+    assert_eq!(rec.ranked, again.ranked);
+}

@@ -20,36 +20,66 @@ use windows_sys::Win32::System::Memory::{
     VirtualQueryEx,
 };
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    GetCurrentThread, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
+    SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
 };
 
 use crate::Region;
 
-/// Process id of the first process whose executable name equals `exe`
-/// (case-insensitive), e.g. `"Darkest.exe"`.
-pub fn find_process(exe: &str) -> Option<u32> {
+/// Process ids of every process whose executable file name is
+/// `Darkest.exe` (case-insensitive). Only a candidate list: the caller
+/// checks each one's full image path ([`find_dd1`]).
+fn darkest_pids() -> Vec<u32> {
+    let mut out = Vec::new();
     // SAFETY: the snapshot handle is closed on every path; the entry has
     // its size set as the API requires.
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return None;
+            return out;
         }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = None;
         let mut ok = Process32FirstW(snap, &mut e) != 0;
         while ok {
             let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
             let name = String::from_utf16_lossy(&e.szExeFile[..len]);
-            if name.eq_ignore_ascii_case(exe) {
-                found = Some(e.th32ProcessID);
-                break;
+            if name.eq_ignore_ascii_case(crate::DD1_EXE_REL[crate::DD1_EXE_REL.len() - 1]) {
+                out.push(e.th32ProcessID);
             }
             ok = Process32NextW(snap, &mut e) != 0;
         }
         CloseHandle(snap);
-        found
+    }
+    out
+}
+
+/// Why [`find_dd1`] found no process to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FindError {
+    NotRunning,
+    /// More than one process is DD1 at the install path: refused.
+    Ambiguous(usize),
+}
+
+/// Opens the one running process whose full image path is DD1's executable
+/// inside `game_dir` (the detected Steam install). Every other process,
+/// including ones merely named `Darkest.exe`, is never read (review
+/// 2026-12-12 B-2).
+pub fn find_dd1(game_dir: &str) -> Result<ReadOnlyProcess, FindError> {
+    let mut hits: Vec<ReadOnlyProcess> = darkest_pids()
+        .into_iter()
+        .filter_map(ReadOnlyProcess::open_unchecked)
+        .filter(|p| {
+            p.image_path()
+                .is_some_and(|i| crate::is_dd1_image(&i, game_dir))
+        })
+        .collect();
+    match hits.len() {
+        0 => Err(FindError::NotRunning),
+        1 => Ok(hits.remove(0)),
+        n => Err(FindError::Ambiguous(n)),
     }
 }
 
@@ -78,12 +108,32 @@ fn filetime_to_system(ft: FILETIME) -> Option<SystemTime> {
 }
 
 impl ReadOnlyProcess {
-    /// Opens `pid` with read and limited-query rights only.
-    pub fn open(pid: u32) -> Option<ReadOnlyProcess> {
+    /// Opens `pid` with read and limited-query rights only. Private: use
+    /// [`find_dd1`], which checks the image path before any read.
+    fn open_unchecked(pid: u32) -> Option<ReadOnlyProcess> {
         // SAFETY: plain API call; a null handle is checked.
         let handle =
             unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         (!handle.is_null()).then_some(ReadOnlyProcess { handle, pid })
+    }
+
+    /// Full Win32 image path of the process.
+    pub fn image_path(&self) -> Option<String> {
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` holds `len` u16s; the call writes at most that many.
+        let ok = unsafe {
+            QueryFullProcessImageNameW(self.handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+        };
+        (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
+
+    /// Whether the process has exited (`STILL_ACTIVE` = 259 otherwise).
+    pub fn exited(&self) -> bool {
+        let mut code = 0u32;
+        // SAFETY: out-param on our stack.
+        let ok = unsafe { GetExitCodeProcess(self.handle, &mut code) };
+        ok == 0 || code != 259
     }
 
     /// When the process started.
@@ -119,13 +169,30 @@ impl ReadOnlyProcess {
         (ok != 0 && got == len).then_some(buf)
     }
 
-    /// Copies every committed, private, read-write region (the heap, where
-    /// game objects live), up to `cap` bytes in total.
-    pub fn snapshot(&self, cap: usize) -> Vec<Region> {
-        let mut out = Vec::new();
+    /// Value scan of every committed, private, read-write region for each of
+    /// `values`, streamed: regions are read in `chunk`-byte pieces into one
+    /// reused buffer and only candidate addresses are kept (review
+    /// 2026-12-12 M-1). Runs in background mode (lower CPU, I/O and memory
+    /// priority), sleeps 1 ms between chunks, stops after `cap` bytes or
+    /// `max_time`. Returns (candidates per value, bytes scanned).
+    pub fn scan_f32_streaming(
+        &self,
+        values: &[Option<f32>],
+        tol: f32,
+        cap: usize,
+        chunk: usize,
+        max_time: Duration,
+    ) -> (Vec<Vec<u64>>, usize) {
+        let mut out: Vec<Vec<u64>> = vec![Vec::new(); values.len()];
         let mut total = 0usize;
+        let start = std::time::Instant::now();
+        let chunk = chunk.clamp(64 << 10, 16 << 20) & !3;
+        // SAFETY: affects only the calling thread; undone below.
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        }
         let mut addr: usize = 0;
-        loop {
+        'regions: loop {
             // SAFETY: an all-zero MEMORY_BASIC_INFORMATION is a valid value.
             let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
             // SAFETY: `mbi` is a valid out-param of the right size.
@@ -146,16 +213,27 @@ impl ReadOnlyProcess {
                 && mbi.Type == MEM_PRIVATE
                 && mbi.Protect & PAGE_READWRITE != 0
                 && mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0;
-            if readable && size <= 256 << 20 {
-                if total + size > cap {
-                    break;
-                }
-                if let Some(bytes) = self.read(base as u64, size) {
-                    total += size;
-                    out.push(Region {
-                        base: base as u64,
-                        bytes,
-                    });
+            if readable {
+                let mut off = 0usize;
+                while off < size {
+                    if total >= cap || start.elapsed() >= max_time {
+                        break 'regions;
+                    }
+                    let len = chunk.min(size - off);
+                    if let Some(bytes) = self.read((base + off) as u64, len) {
+                        let r = [Region {
+                            base: (base + off) as u64,
+                            bytes,
+                        }];
+                        for (i, v) in values.iter().enumerate() {
+                            if let Some(v) = v {
+                                out[i].extend(crate::scan_f32(&r, *v, tol));
+                            }
+                        }
+                        total += len;
+                    }
+                    off += len;
+                    std::thread::sleep(Duration::from_millis(1));
                 }
             }
             match base.checked_add(size) {
@@ -163,6 +241,18 @@ impl ReadOnlyProcess {
                 _ => break,
             }
         }
-        out
+        // SAFETY: as above.
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+        }
+        (out, total)
+    }
+
+    /// The `before + 4 + after` bytes around `addr`, read fresh, as a
+    /// [`Region`] (for a signature; no snapshot is kept).
+    pub fn around(&self, addr: u64, before: usize, after: usize) -> Option<Vec<Region>> {
+        let base = addr.checked_sub(before as u64)?;
+        let bytes = self.read(base, before + 4 + after)?;
+        Some(vec![Region { base, bytes }])
     }
 }

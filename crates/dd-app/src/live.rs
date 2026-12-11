@@ -482,6 +482,10 @@ pub struct LoggedAction {
     pub score: f32,
     /// P(win | this action now) from rollouts, when computed.
     pub win_p: Option<f32>,
+    /// Mean share of party max hp lost / hero deaths per fight in those
+    /// rollouts (the secondary signal when win rates saturate).
+    pub hp_lost: Option<f32>,
+    pub deaths: Option<f32>,
 }
 
 impl LoggedAction {
@@ -543,6 +547,9 @@ pub struct AdviceRecord {
     pub registry: Vec<(&'static str, bool, bool)>,
     /// Screen notes where the screen and the save state disagree.
     pub screen_notes: Vec<String>,
+    /// The win estimates do not separate the actions (all intervals
+    /// overlap); rows keep the Brain's order.
+    pub saturated: bool,
     /// Named latencies in ms, filled by the caller (capture, read, advise,
     /// present).
     pub latency: Vec<(&'static str, f32)>,
@@ -586,7 +593,7 @@ impl AdviceRecord {
             .iter()
             .map(|a| {
                 format!(
-                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"win_p\":{}}}",
+                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"win_p\":{},\"hp_lost\":{},\"deaths\":{}}}",
                     a.rank,
                     json_str(&a.short()),
                     json_str(&a.kind),
@@ -595,6 +602,8 @@ impl AdviceRecord {
                     a.side.as_deref().map_or("null".into(), json_str),
                     json_f32(Some(a.score)),
                     json_f32(a.win_p),
+                    json_f32(a.hp_lost),
+                    json_f32(a.deaths),
                 )
             })
             .collect();
@@ -681,7 +690,7 @@ impl AdviceRecord {
             .map(|(k, v)| format!("{}:{}", json_str(k), json_f32(Some(*v))))
             .collect();
         let extra = format!(
-            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"latency_ms\":{{{}}}",
+            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"saturated\":{},\"latency_ms\":{{{}}}",
             json_str(self.source),
             screen,
             json_str(&self.step),
@@ -689,6 +698,7 @@ impl AdviceRecord {
             json_str(self.context),
             registry.join(","),
             snotes.join(","),
+            self.saturated,
             lat.join(",")
         );
         let base = format!(
@@ -787,6 +797,7 @@ pub fn advise_live<B: Brain + ?Sized>(
         },
         registry: Vec::new(),
         screen_notes: Vec::new(),
+        saturated: false,
         latency: Vec::new(),
     };
     let status_model = |key: &'static str| {
@@ -856,7 +867,8 @@ pub fn advise_live<B: Brain + ?Sized>(
     rec.omitted = live.omitted.clone();
     rec.unsupported = live.unsupported.len();
     rec.approximated = live.approximated.len();
-    let (mut model, order) = combat_model_ordered(brain, c, &live.state, opts);
+    let (mut model, details) = combat_model_ordered(brain, c, &live.state, opts);
+    let order = &details.order;
     // The same ranking the model shows (deterministic), in the model's row
     // order, for the log.
     let ranked = ranked_actions(brain, c, &live.state);
@@ -892,6 +904,8 @@ pub fn advise_live<B: Brain + ?Sized>(
                 win_p: (model.score_kind == dd_ui::ScoreKind::WinIfChosen)
                     .then(|| model.actions.get(i).and_then(|a| a.prob))
                     .flatten(),
+                hp_lost: details.stats.get(i).and_then(|st| st.hp_lost_share()),
+                deaths: details.stats.get(i).and_then(|st| st.deaths_per_fight()),
             }
         })
         .collect();
@@ -939,6 +953,31 @@ pub fn advise_live<B: Brain + ?Sized>(
             .arg("class", hero.class_id.as_deref().unwrap_or("?"))
             .arg("rank", party_index + 1),
     ];
+    rec.saturated = details.saturated;
+    if details.saturated {
+        // Honest display (review M-4): the win numbers do not separate the
+        // actions; the order is the Brain's, and the hp lost is shown.
+        let hp = details
+            .stats
+            .first()
+            .and_then(|st| st.hp_lost_share())
+            .map_or_else(|| "n/a".to_owned(), |v| format!("{:.0}", v * 100.0));
+        model
+            .notes
+            .insert(0, Message::new("live-saturated").arg("hp", hp));
+    }
+    if live.omitted.contains(&"active buffs present") {
+        model.notes.push(Message::new("live-simplified-short"));
+    }
+    if let Some(b) = rec.badges.first()
+        && clickables::all()
+            .iter()
+            .any(|k| k.name == b.0 && !k.verified)
+    {
+        model
+            .notes
+            .push(Message::new("live-badge-unconfirmed").arg("clickable", b.0.clone()));
+    }
     // Live mode shows the fight estimate only: expedition and campaign
     // are always "n/a" today and the rows pushed the panel over the back
     // enemy ranks (play-test).

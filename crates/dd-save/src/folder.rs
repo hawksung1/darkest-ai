@@ -127,6 +127,9 @@ pub enum FolderError {
     /// A [`ProfileDir`] was built with a path whose folder name is not
     /// `profile_<id>`.
     ProfileDirMismatch(ProfileId),
+    /// A save file is a link, reparse point or hard-linked file, or its
+    /// final path is in `profile_0` (checked on the opened handle).
+    LinkRefused(String),
 }
 
 impl fmt::Display for FolderError {
@@ -141,6 +144,7 @@ impl fmt::Display for FolderError {
             FolderError::ProfileDirMismatch(id) => {
                 write!(f, "the folder name does not match {id}")
             }
+            FolderError::LinkRefused(why) => write!(f, "{why}"),
         }
     }
 }
@@ -338,7 +342,12 @@ impl SaveFolder {
         let path = self
             .file_path(&kind.file_name())
             .map_err(LoadError::Folder)?;
-        Document::read_with_retry(&path, RetryPolicy::default()).map_err(LoadError::Decode)
+        Document::read_with_retry(&path, RetryPolicy::default()).map_err(|e| match e {
+            crate::DecodeError::Io(io) if fsio::is_link_refusal(&io) => {
+                LoadError::Folder(FolderError::LinkRefused(io.to_string()))
+            }
+            other => LoadError::Decode(other),
+        })
     }
 }
 

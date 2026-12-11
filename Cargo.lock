@@ -2254,6 +2254,7 @@ name = "dd-save"
 version = "0.0.1"
 dependencies = [
  "ddsavelib",
+ "libc",
  "notify",
  "windows-sys 0.61.2",
 ]

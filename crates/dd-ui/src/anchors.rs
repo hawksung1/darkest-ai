@@ -46,6 +46,10 @@ pub struct AnchorSet {
     /// How the frame these anchors are relative to sits in the client area.
     pub aspect: AspectPolicy,
     pub entries: Vec<(AnchorId, NRect)>,
+    /// Entries whose position was not confirmed on the game (extrapolated).
+    /// They are never highlighted, even in a trusted set (review 2026-12-12
+    /// M-3); an Actuator must refuse them.
+    pub unverified: Vec<AnchorId>,
 }
 
 impl AnchorSet {
@@ -56,7 +60,13 @@ impl AnchorSet {
             trusted: false,
             aspect: AspectPolicy::Stretch,
             entries: Vec::new(),
+            unverified: Vec::new(),
         }
+    }
+
+    /// Whether `id` may be highlighted: present, and not marked unverified.
+    pub fn is_verified(&self, id: AnchorId) -> bool {
+        self.get(id).is_some() && !self.unverified.contains(&id)
     }
 
     pub fn get(&self, id: AnchorId) -> Option<NRect> {
@@ -90,6 +100,7 @@ impl AnchorSet {
             trusted: false,
             aspect: AspectPolicy::Fit(16.0 / 9.0),
             entries,
+            unverified: Vec::new(),
         }
     }
 }
@@ -134,11 +145,12 @@ impl AnchorSet {
     /// trusted set relative to a 16:9 frame.
     pub fn dd1_16x9() -> Self {
         let (fw, fh) = (1280.0f32, 720.0f32);
+        let all = crate::clickables::all();
         AnchorSet {
             name: "dd1-16x9-measured-1280x720".into(),
             trusted: true,
             aspect: AspectPolicy::Fit(16.0 / 9.0),
-            entries: crate::clickables::all()
+            entries: all
                 .iter()
                 .map(|k| {
                     (
@@ -152,18 +164,17 @@ impl AnchorSet {
                     )
                 })
                 .collect(),
+            unverified: all.iter().filter(|k| !k.verified).map(|k| k.id).collect(),
         }
     }
 
     /// The anchor set for a game client of `w` x `h` pixels: the measured
-    /// 16:9 set when the client is 16:9 (within 1 %), otherwise none (no
-    /// highlight is better than a wrong one).
+    /// set only at the measured size, 1280x720. Other sizes (also other
+    /// 16:9 ones) get none until a probe or calibration confirms the layout
+    /// there (review 2026-12-12 M-3: no highlight is better than a wrong
+    /// one).
     pub fn dd1_for_client(w: u32, h: u32) -> Self {
-        if h == 0 {
-            return AnchorSet::none();
-        }
-        let aspect = w as f32 / h as f32;
-        if (aspect / (16.0 / 9.0) - 1.0).abs() <= 0.01 {
+        if (w, h) == (1280, 720) {
             AnchorSet::dd1_16x9()
         } else {
             AnchorSet::none()
@@ -232,9 +243,14 @@ mod tests {
         let slot = s.get(AnchorId::SkillSlot(1)).unwrap();
         let (top, bottom) = (slot.y * 720.0, (slot.y + slot.h) * 720.0);
         assert!(top + 3.0 < 503.0 && bottom - 3.0 > 548.0, "{top} {bottom}");
-        // Only 16:9 clients get the set.
+        // Only the measured size gets the set; extrapolated entries are
+        // marked unverified.
         assert!(AnchorSet::dd1_for_client(1280, 720).trusted);
-        assert!(AnchorSet::dd1_for_client(3840, 2160).trusted);
+        assert!(!AnchorSet::dd1_for_client(1920, 1080).trusted);
+        assert!(!AnchorSet::dd1_for_client(3840, 2160).trusted);
+        assert!(!s.is_verified(AnchorId::RetreatButton));
+        assert!(!s.is_verified(AnchorId::EnemyRank(4)));
+        assert!(s.is_verified(AnchorId::EnemyRank(1)));
         assert!(!AnchorSet::dd1_for_client(2560, 1080).trusted);
         assert!(!AnchorSet::dd1_for_client(1280, 0).trusted);
     }

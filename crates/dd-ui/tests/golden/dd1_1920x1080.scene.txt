@@ -1,16 +1,4 @@
 scene 1920x1080 scale 1.0000 panel 1518.0,22.0 380.0x440.0
-highlight 513.8,746.2 84.0x87.0
-highlight 1073.2,375.0 135.0x300.0
-highlight 589.5,746.2 84.0x87.0
-highlight 1229.2,375.0 135.0x300.0
-rect 513.8,746.2 84.0x87.0 r6.0 fill - stroke #deb25cff@3.0
-rect 1073.2,375.0 135.0x300.0 r6.0 fill - stroke #deb25cff@3.0
-rect 1073.0,355.0 55.0x18.0 r9.0 fill #deb25cff stroke -
-text 1079.0,368.0 12.0px SemiBold #181008ff w42.7 "1 · 46%"
-rect 589.5,746.2 84.0x87.0 r6.0 fill - stroke #cdcdd7d2@2.0
-rect 1229.2,375.0 135.0x300.0 r6.0 fill - stroke #cdcdd7d2@2.0
-rect 1229.0,355.0 56.0x18.0 r9.0 fill #cdcdd7d2 stroke -
-text 1235.0,368.0 12.0px SemiBold #181008ff w43.8 "2 · 27%"
 rect 1518.0,22.0 380.0x440.0 r8.0 fill #100d0bd6 stroke #b08a4ae6@1.5
 rect 1832.0,40.0 52.0x22.0 r11.0 fill #deb25cff stroke -
 text 1838.0,55.0 12.0px SemiBold #181008ff w40.5 "Advice"

@@ -7,3 +7,7 @@
 
 # Local play and advice logs (consented 2026-12-11, D-052): never committed
 /logs/
+
+# Tool logs written anywhere in the tree (review 2026-12-12 M-5)
+**/logs/
+*.jsonl

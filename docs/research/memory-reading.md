@@ -8,7 +8,7 @@ Tags: [observed], [inferred], [design], [not verified].
 - Memory holds the battle state the game draws from, so a reader can see an HP change as soon as the game applies it [inferred; measured in section 7 once run].
 
 ## 2. Rules (in addition to CLAUDE.md)
-- Read-only: `OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION)`; only `VirtualQueryEx` and `ReadProcessMemory`. No writes of any kind, no injection, no remote threads, no debugger attach, no hooks, no protection changes. The handle's rights make writes impossible, not just unused.
+- Read-only: `OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION)`; only `VirtualQueryEx` and `ReadProcessMemory`. No writes of any kind, no injection, no remote threads, no debugger attach, no hooks, no protection changes. The handle's rights make writes impossible, not just unused, and the target is only DD1: the process is chosen by its full image path (`QueryFullProcessImageNameW`) being `<install>\\_windows\\win64\\Darkest.exe` inside the Steam install found by detection; there is no option to name a process, and more than one match is refused (review 2026-12-12 B-2). The game's exit is checked every poll.
 - Spare slot only: the tool takes the slot folder, refuses `profile_0` by path (`SaveFolder`), and refuses unless that slot's raid file was written after the game process started (the running game is the one using it). Metadata only for that check.
 - Only our own CI-built binary runs on the PC, after its SHA-256 matches the value printed in the CI log of the same run. No other downloaded tools (Cheat Engine etc. are not used).
 - Nothing read from memory is committed (addresses, dumps); local logs only (D-052).
@@ -19,6 +19,13 @@ Tags: [observed], [inferred], [design], [not verified].
 3. **Signature** (`Pattern::around`, `find_pattern`): store the bytes around a located value (value wildcarded) and find the structure again after a restart or update by pattern scan, then re-validate; if the pattern is not unique or not found, go back to step 1. Pointer chains from a module base are the next step once the unit struct layout is known (max HP, stress, rank and initiative next to HP) [not verified].
 4. **Validation** (`validate`) on every reading: party size 1-4, at most 4 enemies, 0 <= hp <= max hp <= 1000, stress 0-400, and agreement with the last save and the screen's HP fill within tolerance. A failure marks the locator lost.
 5. The game build is recorded with every locate (`build` from the save header); a change of build forces a re-locate.
+
+## 3a. Resource limits (review 2026-12-12 M-1)
+- No snapshot is kept: regions are read in 2 MiB chunks into one reused buffer, scanned, and only candidate addresses are kept; signatures are built from a fresh 36-byte read.
+- The scan runs in `THREAD_MODE_BACKGROUND_BEGIN` (lower CPU, I/O and memory priority), sleeps 1 ms per chunk, stops at the cap (default 512 MiB, 16-4096, overflow-checked) or after 60 s.
+- The save folder is polled every 200 ms (was 20 ms); located addresses are read (4 bytes) every 20 ms.
+- Logs go to `logs\\locate.jsonl` next to the exe by default; an `--out` inside the save tree or the game install is refused (M-5).
+- To record in the next run: peak working set and scan time.
 
 ## 4. Source selection and fallback [design]
 `pick_source`: memory while its readings validate, else the screen reader, else the saves. The HUD shows the active source and its measured latency (planned field next to the latency line; the advice records already carry `source` and named latencies). The save stays the ground truth: every save is compared with the last memory and screen readings and disagreements are logged.

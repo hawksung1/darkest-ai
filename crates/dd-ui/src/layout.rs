@@ -455,6 +455,10 @@ pub fn layout(
             .clone()
             .unwrap_or_else(|| model.highlights(opts.highlight_ranks));
         for h in hl {
+            // Unconfirmed positions are never drawn (review M-3).
+            if anchors.unverified.contains(&h.anchor) {
+                continue;
+            }
             let Some(nr) = anchors.get(h.anchor) else {
                 continue;
             };

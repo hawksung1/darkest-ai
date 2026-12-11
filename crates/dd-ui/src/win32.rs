@@ -52,14 +52,14 @@ use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GWL_STYLE,
-    GetClientRect, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, HTTRANSPARENT, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible,
-    MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_MOUSEACTIVATE,
-    WM_NCHITTEST, WM_QUIT, WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowW,
+    GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, HTTRANSPARENT, HWND_TOPMOST, IsIconic, IsWindow,
+    IsWindowVisible, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity,
+    SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow,
+    WDA_EXCLUDEFROMCAPTURE, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_QUIT, WNDCLASSEXW, WS_CAPTION,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::display::{
@@ -153,6 +153,68 @@ impl GameWindow {
         // SAFETY: `t` is a NUL-terminated UTF-16 string that outlives the call.
         let h = unsafe { FindWindowW(null(), t.as_ptr()) };
         (!h.is_null()).then_some(GameWindow(h as isize))
+    }
+
+    /// The visible top-level window of the one running process whose image
+    /// path is DD1's executable inside `game_dir` (the detected install).
+    /// A window that merely has the game's title is never followed (review
+    /// 2026-12-12 M-2). `None` if no such process, more than one, or no
+    /// visible window.
+    pub fn find_dd1(game_dir: &str) -> Option<GameWindow> {
+        struct Acc {
+            game_dir: String,
+            found: Vec<(HWND, u32)>,
+        }
+        unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> windows_sys::core::BOOL {
+            // SAFETY: `lp` is the `&mut Acc` passed below, alive for the
+            // whole EnumWindows call.
+            let acc = unsafe { &mut *(lp as *mut Acc) };
+            // SAFETY: read-only queries on a window handle the system gave us.
+            unsafe {
+                if IsWindowVisible(h) == 0 {
+                    return 1;
+                }
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, &mut pid);
+                if let Some(img) = process_image(pid)
+                    && dd_save::steam::is_dd1_image(&img, &acc.game_dir)
+                {
+                    acc.found.push((h, pid));
+                }
+            }
+            1
+        }
+        let mut acc = Acc {
+            game_dir: game_dir.to_owned(),
+            found: Vec::new(),
+        };
+        // SAFETY: the callback only reads; `acc` outlives the call.
+        unsafe {
+            EnumWindows(Some(each), &mut acc as *mut Acc as LPARAM);
+        }
+        let mut pids: Vec<u32> = acc.found.iter().map(|(_, p)| *p).collect();
+        pids.dedup();
+        if pids.len() != 1 {
+            return None;
+        }
+        // The largest visible window of that process (the game window, not
+        // a splash or tool window).
+        acc.found
+            .iter()
+            .filter_map(|&(h, _)| {
+                let g = GameWindow(h as isize).geometry()?;
+                Some((g.client.width() as i64 * g.client.height() as i64, h))
+            })
+            .max_by_key(|(area, _)| *area)
+            .map(|(_, h)| GameWindow(h as isize))
+    }
+
+    /// Image path of the window's process (for re-checks).
+    pub fn process_image(self) -> Option<String> {
+        let mut pid = 0u32;
+        // SAFETY: read-only query.
+        unsafe { GetWindowThreadProcessId(self.hwnd(), &mut pid) };
+        process_image(pid)
     }
 
     /// Current geometry, or `None` if the window is gone.
@@ -608,6 +670,138 @@ impl Drop for Overlay {
             DestroyWindow(self.hwnd);
         }
     }
+}
+
+/// Full image path of process `pid` (`PROCESS_QUERY_LIMITED_INFORMATION`
+/// only).
+fn process_image(pid: u32) -> Option<String> {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    // SAFETY: the handle is closed below; the buffer holds `len` u16s.
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        windows_sys::Win32::Foundation::CloseHandle(h);
+        (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+/// Captures the client area of `w` itself with `PrintWindow(PW_CLIENTONLY |
+/// PW_RENDERFULLCONTENT)`: the window's own content, not what covers it on
+/// screen (toasts, other windows, our overlay). BGRA rows top to bottom.
+/// Returns an error when the call fails or the frame is uniformly black
+/// (some renderers do not support it); the caller then falls back to
+/// [`capture_screen_rect`] only if nothing covers the window
+/// ([`window_is_unobstructed`]).
+pub fn capture_window_client(
+    w: GameWindow,
+    width: i32,
+    height: i32,
+) -> Result<Vec<u8>, Win32Error> {
+    use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::PW_RENDERFULLCONTENT;
+    if width <= 0 || height <= 0 || width > 16384 || height > 16384 {
+        return Err(Win32Error {
+            call: "capture_window_client(size)",
+            code: 0,
+        });
+    }
+    // SAFETY: as in `capture_screen_rect`; PrintWindow only draws into our
+    // memory DC.
+    unsafe {
+        let screen = GetDC(null_mut());
+        if screen.is_null() {
+            return Err(last_error("GetDC"));
+        }
+        let mem = CreateCompatibleDC(screen);
+        ReleaseDC(null_mut(), screen);
+        if mem.is_null() {
+            return Err(last_error("CreateCompatibleDC"));
+        }
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let mut bits: *mut c_void = null_mut();
+        let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if bmp.is_null() || bits.is_null() {
+            let e = last_error("CreateDIBSection");
+            if !bmp.is_null() {
+                DeleteObject(bmp);
+            }
+            DeleteDC(mem);
+            return Err(e);
+        }
+        let old = SelectObject(mem, bmp);
+        let ok = PrintWindow(w.hwnd(), mem, PW_CLIENTONLY | PW_RENDERFULLCONTENT);
+        let n = (width as usize) * (height as usize) * 4;
+        let result = if ok == 0 {
+            Err(last_error("PrintWindow"))
+        } else {
+            let px = std::slice::from_raw_parts(bits.cast::<u8>(), n).to_vec();
+            if px
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[0] == 0 && p[1] == 0 && p[2] == 0)
+            {
+                Err(Win32Error {
+                    call: "PrintWindow(black frame)",
+                    code: 0,
+                })
+            } else {
+                Ok(px)
+            }
+        };
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        result
+    }
+}
+
+/// Whether no visible top-level window of another process is above `w` in
+/// z-order and overlaps `client` (our own windows, like the overlay, are
+/// ignored). Fallback gate for [`capture_screen_rect`].
+pub fn window_is_unobstructed(w: GameWindow, client: ScreenRect) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GW_HWNDPREV, GetWindow};
+    let me = std::process::id();
+    // SAFETY: read-only window queries.
+    unsafe {
+        let mut h = GetWindow(w.hwnd(), GW_HWNDPREV);
+        let mut guard = 0;
+        while !h.is_null() && guard < 4096 {
+            guard += 1;
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid != me && IsWindowVisible(h) != 0 && IsIconic(h) == 0 {
+                let mut r: RECT = std::mem::zeroed();
+                if GetWindowRect(h, &mut r) != 0
+                    && r.left < client.right
+                    && r.right > client.left
+                    && r.top < client.bottom
+                    && r.bottom > client.top
+                {
+                    return false;
+                }
+            }
+            h = GetWindow(h, GW_HWNDPREV);
+        }
+    }
+    true
 }
 
 /// Copies the screen pixels of `r` (read-only; a plain `BitBlt` from the

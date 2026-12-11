@@ -69,12 +69,145 @@ pub fn ensure_read_only(op: FsOp) -> Result<(), WriteRefused> {
     }
 }
 
-/// Read a whole file into memory through a read-only handle.
+/// Why a file was refused at the handle level (review 2026-12-12 B-1): it is
+/// a link or reparse point, has more than one hard link, or its final path
+/// leads into `profile_0`. A path check on the folder cannot see any of
+/// these, so they are checked on the opened handle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkRefused(pub &'static str);
+
+impl fmt::Display for LinkRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "save file refused: {}", self.0)
+    }
+}
+
+impl std::error::Error for LinkRefused {}
+
+/// Whether `e` is a [`LinkRefused`] refusal (never retried).
+pub fn is_link_refusal(e: &io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<LinkRefused>())
+}
+
+fn refuse(why: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, LinkRefused(why))
+}
+
+/// Opens `path` read-only without following a final link: `O_NOFOLLOW` on
+/// Unix, `FILE_FLAG_OPEN_REPARSE_POINT` on Windows (the link itself is
+/// opened and then refused by [`check_handle`]).
+fn open_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    let mut o = OpenOptions::new();
+    o.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT
+        o.custom_flags(0x0020_0000);
+    }
+    match o.open(path) {
+        // O_NOFOLLOW on a link fails with ELOOP.
+        #[cfg(unix)]
+        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => Err(refuse("the file is a link")),
+        other => other,
+    }
+}
+
+/// Handle-level checks: a regular file, exactly one hard link, not a
+/// reparse point, final path not in `profile_0`.
+fn check_handle(file: &std::fs::File) -> io::Result<()> {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(refuse("not a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err(refuse("the file has more than one hard link"));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let (links, attrs, final_path) = win_handle::info(file)?;
+        // FILE_ATTRIBUTE_REPARSE_POINT
+        if attrs & 0x400 != 0 {
+            return Err(refuse("the file is a link or reparse point"));
+        }
+        if links != 1 {
+            return Err(refuse("the file has more than one hard link"));
+        }
+        if crate::folder::path_mentions_profile_zero(Path::new(&final_path)) {
+            return Err(refuse("the file's final path is in profile_0"));
+        }
+    }
+    Ok(())
+}
+
+/// Windows handle queries (type-checked on Linux with `win32-typecheck`).
+#[cfg(any(windows, feature = "win32-typecheck"))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod win_handle {
+    use std::io;
+
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_NAME_NORMALIZED, GetFileInformationByHandle,
+        GetFinalPathNameByHandleW,
+    };
+
+    /// (number of links, attributes, final path) of an open file.
+    #[cfg(windows)]
+    pub fn info(file: &std::fs::File) -> io::Result<(u32, u32, String)> {
+        use std::os::windows::io::AsRawHandle;
+        info_raw(file.as_raw_handle() as HANDLE)
+    }
+
+    pub fn info_raw(h: HANDLE) -> io::Result<(u32, u32, String)> {
+        // SAFETY: `h` is an open file handle owned by the caller; both calls
+        // only read its metadata into our buffers.
+        unsafe {
+            let mut bi: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            if GetFileInformationByHandle(h, &mut bi) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut buf = vec![0u16; 1024];
+            let n = GetFinalPathNameByHandleW(
+                h,
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                FILE_NAME_NORMALIZED,
+            );
+            if n == 0 || n as usize >= buf.len() {
+                return Err(io::Error::last_os_error());
+            }
+            Ok((
+                bi.nNumberOfLinks,
+                bi.dwFileAttributes,
+                String::from_utf16_lossy(&buf[..n as usize]),
+            ))
+        }
+    }
+}
+
+/// Read a whole save file through a read-only handle that refuses links,
+/// reparse points, hard-linked files and (Windows) final paths in
+/// `profile_0`; see [`LinkRefused`].
 ///
 /// Errors with `InvalidData` if the file is larger than [`MAX_SAVE_BYTES`].
 pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     ensure_read_only(FsOp::Read).map_err(io::Error::other)?;
-    let file = OpenOptions::new().read(true).open(path)?;
+    let file = open_no_follow(path)?;
+    check_handle(&file)?;
+    read_capped(file)
+}
+
+fn read_capped(file: std::fs::File) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     file.take(MAX_SAVE_BYTES + 1).read_to_end(&mut data)?;
     if data.len() as u64 > MAX_SAVE_BYTES {
@@ -86,9 +219,11 @@ pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-/// Read a whole file as UTF-8 text (Steam `.vdf`/`.acf` files).
+/// Read a whole file as UTF-8 text (Steam `.vdf`/`.acf` files). Steam's
+/// own files are not saves: links are followed here.
 pub fn read_text(path: &Path) -> io::Result<String> {
-    let bytes = read_file(path)?;
+    ensure_read_only(FsOp::Read).map_err(io::Error::other)?;
+    let bytes = read_capped(OpenOptions::new().read(true).open(path)?)?;
     // Steam writes UTF-8; tolerate stray bytes in labels instead of failing.
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }

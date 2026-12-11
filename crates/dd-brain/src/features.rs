@@ -53,18 +53,20 @@ pub struct ActionInfo {
 }
 
 /// Effective effect chance against a target (opponents roll resistance).
-fn effect_chance(s: &BattleState, perf: usize, target: usize, chance: f32, k: ResistKind) -> f32 {
+/// Uses the simulator's own `resist_of` (base + buffs/debuffs), so the
+/// ranking and the rollouts agree (review 2026-12-12 m-5); a resistance at
+/// or above the chance gives 0.
+fn effect_chance(
+    c: &Content,
+    s: &BattleState,
+    perf: usize,
+    target: usize,
+    chance: f32,
+    k: ResistKind,
+) -> f32 {
     let opponent = BattleState::side_of(perf) != BattleState::side_of(target);
-    let r = s.stats[target].resist;
     let resist = if opponent {
-        match k {
-            ResistKind::None => 0.0,
-            ResistKind::Stun => r.stun,
-            ResistKind::Bleed => r.bleed,
-            ResistKind::Blight => r.blight,
-            ResistKind::Move => r.mov,
-            ResistKind::Debuff => r.debuff,
-        }
+        dd_sim::sim::resist_of(c, s, target, k)
     } else {
         0.0
     };
@@ -185,7 +187,7 @@ pub fn action_info(c: &Content, s: &BattleState, a: u8) -> ActionInfo {
         } else {
             1.0
         };
-        let p = land * effect_chance(s, actor, t, ed.chance, ed.resist);
+        let p = land * effect_chance(c, s, actor, t, ed.chance, ed.resist);
         for op in &ed.ops[..ed.n_ops as usize] {
             match *op {
                 Op::Stun if !s.has(t, flag::STUNNED) => info.stun = info.stun.max(p),
