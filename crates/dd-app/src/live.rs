@@ -38,7 +38,7 @@ use dd_sim::state::{MAX_QUEUE, NO_SLOT, SIDE, TORCH_MAX, flag};
 use dd_sim::{BattleState, Content, HeroSpec, Outcome, Scenario, compile};
 use dd_ui::{HudModel, Message};
 
-use crate::advice::{AdviceOptions, combat_model};
+use crate::advice::{AdviceOptions, combat_model_ordered};
 use crate::clickflow::{self, ClickStep};
 use crate::screen::{self, ScreenRead};
 use dd_ui::clickables::{self, ScreenContext};
@@ -480,6 +480,8 @@ pub struct LoggedAction {
     pub side: Option<String>,
     /// The Brain's score (rule score for the rule Brain).
     pub score: f32,
+    /// P(win | this action now) from rollouts, when computed.
+    pub win_p: Option<f32>,
 }
 
 impl LoggedAction {
@@ -584,7 +586,7 @@ impl AdviceRecord {
             .iter()
             .map(|a| {
                 format!(
-                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{}}}",
+                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"win_p\":{}}}",
                     a.rank,
                     json_str(&a.short()),
                     json_str(&a.kind),
@@ -592,6 +594,7 @@ impl AdviceRecord {
                     json_opt(a.target),
                     a.side.as_deref().map_or("null".into(), json_str),
                     json_f32(Some(a.score)),
+                    json_f32(a.win_p),
                 )
             })
             .collect();
@@ -853,12 +856,13 @@ pub fn advise_live<B: Brain + ?Sized>(
     rec.omitted = live.omitted.clone();
     rec.unsupported = live.unsupported.len();
     rec.approximated = live.approximated.len();
-    let mut model = combat_model(brain, c, &live.state, opts);
-    // The same ranking the model shows (deterministic), for the log.
+    let (mut model, order) = combat_model_ordered(brain, c, &live.state, opts);
+    // The same ranking the model shows (deterministic), in the model's row
+    // order, for the log.
     let ranked = ranked_actions(brain, c, &live.state);
-    rec.ranked = ranked
+    rec.ranked = order
         .iter()
-        .take(opts.top_n)
+        .filter_map(|&j| ranked.get(j))
         .enumerate()
         .map(|(i, r)| {
             let p = &r.action.params;
@@ -885,6 +889,9 @@ pub fn advise_live<B: Brain + ?Sized>(
                 target: n("target").or_else(|| n("rank")),
                 side,
                 score: r.score,
+                win_p: (model.score_kind == dd_ui::ScoreKind::WinIfChosen)
+                    .then(|| model.actions.get(i).and_then(|a| a.prob))
+                    .flatten(),
             }
         })
         .collect();

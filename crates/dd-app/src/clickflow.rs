@@ -51,14 +51,18 @@ fn score(a: &HudAction) -> f32 {
 /// Badges for `step` from the ranked rows (best first). Returns at most
 /// `max_badges` badge highlights plus an outline on the selected slot.
 pub fn badges(actions: &[HudAction], step: ClickStep, max_badges: usize) -> Vec<Highlight> {
-    // (anchor, value, contains the best action)
-    let mut cands: Vec<(AnchorId, f32, bool)> = Vec::new();
-    let mut push = |anchor: AnchorId, v: f32, best: bool| {
+    // (anchor, value, contains the best action, interval of the value)
+    type Cand = (AnchorId, f32, bool, Option<(f32, f32)>);
+    let mut cands: Vec<Cand> = Vec::new();
+    let mut push = |anchor: AnchorId, v: f32, best: bool, ci: Option<(f32, f32)>| {
         if let Some(c) = cands.iter_mut().find(|c| c.0 == anchor) {
-            c.1 = c.1.max(v);
+            if v > c.1 {
+                c.1 = v;
+                c.3 = ci;
+            }
             c.2 |= best;
         } else {
-            cands.push((anchor, v, best));
+            cands.push((anchor, v, best, ci));
         }
     };
     let selected = match step {
@@ -71,14 +75,15 @@ pub fn badges(actions: &[HudAction], step: ClickStep, max_badges: usize) -> Vec<
         };
         let v = score(a);
         let best = i == 0;
+        let ci = a.ci95;
         match (selected, target_anchor(a)) {
             // Step B: targets of the selected skill.
-            (Some(sel), Some(t)) if sel == cmd => push(t, v, best),
+            (Some(sel), Some(t)) if sel == cmd => push(t, v, best, ci),
             // Step B, untargeted selected skill: clicking it again (or the
             // hero) confirms; keep the slot labeled.
-            (Some(sel), None) if sel == cmd => push(cmd, v, best),
+            (Some(sel), None) if sel == cmd => push(cmd, v, best, ci),
             // Step A, or another command in step B (switch).
-            _ => push(cmd, v, best),
+            _ => push(cmd, v, best, ci),
         }
     }
     cands.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.total_cmp(&a.1)));
@@ -86,10 +91,11 @@ pub fn badges(actions: &[HudAction], step: ClickStep, max_badges: usize) -> Vec<
     let mut out: Vec<Highlight> = cands
         .iter()
         .enumerate()
-        .map(|(i, &(anchor, v, _))| Highlight {
+        .map(|(i, &(anchor, v, _, ci95))| Highlight {
             anchor,
             rank: u8::try_from(i + 1).unwrap_or(u8::MAX),
             prob: Some(v),
+            ci95,
             badge: true,
         })
         .collect();
@@ -107,6 +113,7 @@ pub fn badges(actions: &[HudAction], step: ClickStep, max_badges: usize) -> Vec<
             anchor: sel,
             rank,
             prob: None,
+            ci95: None,
             badge: false,
         });
     }
@@ -148,6 +155,7 @@ mod tests {
             prob: Some(p),
             reason: None,
             highlights: anchors.to_vec(),
+            ci95: None,
         }
     }
 

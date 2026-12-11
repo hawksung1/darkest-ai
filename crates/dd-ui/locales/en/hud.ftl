@@ -8,6 +8,7 @@ hud-section-actions = Recommended actions
 hud-actions-hint = policy %
 hud-actions-hint-rule = rule score
 hud-actions-hint-rank = rank order only
+hud-actions-hint-win = win % if chosen
 hud-actions-empty = No legal actions
 hud-pct = { $value }%
 hud-pct-above = >{ $value }%

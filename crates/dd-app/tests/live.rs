@@ -135,6 +135,7 @@ fn snapshot() -> BattleSnapshot {
 fn opts() -> AdviceOptions {
     AdviceOptions {
         rollouts: 40,
+        win_per_action: true,
         ..AdviceOptions::default()
     }
 }
@@ -584,5 +585,61 @@ fn golden_click_steps_a_and_b() {
             .expect("golden missing; run with DD_APP_BLESS=1")
             .replace("\r\n", "\n");
         assert_eq!(snapshot, want, "{name}");
+    }
+}
+
+/// User requirement (2026-12-11): one semantic for every number. Rows,
+/// badges and the headline are P(win | action now); the headline is the
+/// best row, and the best badge shows the same value at every click step.
+#[test]
+fn headline_equals_the_best_row_and_the_best_badge() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    for sel in [None, Some(1u8), Some(2), Some(3)] {
+        let (model, rec) = advise_live(
+            &RuleBrain::default(),
+            &c,
+            &snap,
+            Some(&screen_read(2, sel)),
+            opts(),
+        );
+        assert_eq!(model.score_kind, dd_ui::ScoreKind::WinIfChosen);
+        let head = model.win[0].p.expect("headline");
+        let best_row = model
+            .actions
+            .iter()
+            .filter_map(|a| a.prob)
+            .fold(f32::MIN, f32::max);
+        assert!(
+            (best_row - head).abs() < 1e-6,
+            "{sel:?}: row {best_row} vs {head}"
+        );
+        assert_eq!(model.actions[0].prob, Some(head));
+        let badges = model.badges.as_ref().unwrap();
+        let best_badge = badges
+            .iter()
+            .filter(|h| h.badge)
+            .filter_map(|h| h.prob)
+            .fold(f32::MIN, f32::max);
+        assert!(
+            (best_badge - head).abs() < 1e-6,
+            "{sel:?}: badge {best_badge} vs {head}"
+        );
+        assert_eq!(model.win[0].ci95, model.actions[0].ci95);
+        // The log carries the same numbers.
+        assert_eq!(rec.win_p, Some(head));
+        assert_eq!(rec.ranked[0].win_p, Some(head));
+        assert_eq!(rec.badges[0].2, Some(head));
+        // Legend: the box header names the semantic.
+        let sc = dd_ui::layout(
+            &model,
+            &dd_ui::Catalog::english(),
+            &dd_ui::FontSet::embedded(),
+            &dd_ui::AnchorSet::dd1_for_client(1280, 720),
+            1280,
+            720,
+            &dd_ui::LayoutOptions::default(),
+        );
+        assert!(sc.snapshot().contains("\"win % if chosen\""));
     }
 }

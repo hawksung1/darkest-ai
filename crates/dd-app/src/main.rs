@@ -37,7 +37,9 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
   --settle-ms N      wait until the save files are unchanged this long (default 250)
   --overlay          Windows: show the HUD over the game window (click-through)
   --title TITLE      window title to follow with --overlay (default \"Darkest Dungeon\")
-  --show-in-background  keep the overlay visible when the game is not in front
+  --hide-in-background  hide the overlay while another window is in front
+                     (default: stays over the game; hidden only when the
+                     game is minimized or closed)
   --locale TAG       catalog locale (default en)
   --no-screen        with --overlay: do not read the game screen (saves only)";
 
@@ -54,7 +56,7 @@ struct Args {
     settle_ms: u64,
     overlay: bool,
     title: String,
-    show_in_background: bool,
+    hide_in_background: bool,
     locale: String,
     /// Read the game screen (overlay mode) as the fast live source.
     screen: bool,
@@ -79,7 +81,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         settle_ms: 250,
         overlay: false,
         title: "Darkest Dungeon".into(),
-        show_in_background: false,
+        hide_in_background: false,
         locale: "en".into(),
         screen: true,
     };
@@ -110,7 +112,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--overlay" => a.overlay = true,
             "--title" => a.title = val("--title")?,
-            "--show-in-background" => a.show_in_background = true,
+            "--show-in-background" => a.hide_in_background = false,
+            "--hide-in-background" => a.hide_in_background = true,
             "--locale" => a.locale = val("--locale")?,
             "--no-screen" => a.screen = false,
             "-h" | "--help" => return Err(String::new()),
@@ -193,6 +196,8 @@ impl Session {
             brain: RuleBrain::default(),
             opts: AdviceOptions {
                 rollouts: args.rollouts,
+                // Badges, rows and the headline are all P(win | action).
+                win_per_action: true,
                 ..AdviceOptions::default()
             },
             cat,
@@ -257,7 +262,15 @@ impl Session {
         }
         self.screen_key = Some(key);
         self.screen = Some((r, started));
-        if self.save.is_none() || r.context != screen::Context::Combat {
+        if r.context != screen::Context::Combat {
+            // A popup, the dungeon or a menu covers the battle: the badges
+            // would point at the wrong things, so the panel goes away until
+            // the battle screen is back (play-test: badges over a tip).
+            let was = self.visible;
+            self.visible = false;
+            return was;
+        }
+        if self.save.is_none() {
             return false;
         }
         self.advise(timings, started)
@@ -515,7 +528,9 @@ fn overlay(
     };
     let opts = OverlayOptions {
         exclude_from_capture: false,
-        hide_when_game_not_foreground: !args.show_in_background,
+        // Stays over the game while another window has focus; hidden only
+        // when the game is minimized, invisible or closed (user feedback).
+        hide_when_game_not_foreground: args.hide_in_background,
     };
     let render = |w: u32, h: u32, dpi: u32| session.borrow_mut().frame(w, h, dpi);
     match win32::run_until(Target::Window(gw), &opts, tick, render) {

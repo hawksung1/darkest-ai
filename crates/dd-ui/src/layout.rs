@@ -263,9 +263,10 @@ pub fn score_message(p: f32) -> Message {
     Message::new("hud-score").arg("value", format!("{p:.2}"))
 }
 
-fn row_value(kind: ScoreKind, p: f32) -> Message {
+fn row_value(kind: ScoreKind, p: f32, ci: Option<(f32, f32)>) -> Message {
     match kind {
         ScoreKind::Probability => pct_message(p),
+        ScoreKind::WinIfChosen => estimate_message(p, ci),
         ScoreKind::RuleScore | ScoreKind::RankOnly => score_message(p),
     }
 }
@@ -476,6 +477,9 @@ pub fn layout(
                 (ScoreKind::Probability, Some(p)) => {
                     format!("{} · {}", h.rank, cat.tr(&pct_message(p)))
                 }
+                (ScoreKind::WinIfChosen, Some(p)) => {
+                    format!("{} · {}", h.rank, cat.tr(&estimate_message(p, h.ci95)))
+                }
                 (ScoreKind::RuleScore, Some(p)) => {
                     format!("{} · {}", h.rank, cat.tr(&score_message(p)))
                 }
@@ -652,6 +656,7 @@ pub fn layout(
     let hint_key = match model.score_kind {
         ScoreKind::Probability => "hud-actions-hint",
         ScoreKind::RuleScore => "hud-actions-hint-rule",
+        ScoreKind::WinIfChosen => "hud-actions-hint-win",
         ScoreKind::RankOnly => "hud-actions-hint-rank",
     };
     let hint = b.text_right(
@@ -735,7 +740,7 @@ pub fn layout(
             num_w,
         );
         let pct = match prob {
-            Some(p) => cat.tr(&row_value(model.score_kind, p)),
+            Some(p) => cat.tr(&row_value(model.score_kind, p, a.ci95)),
             None => cat.tr(&"win-na".into()),
         };
         b.text_right(&pct, right, y, band, BODY_PX, weight, color, pct_w);

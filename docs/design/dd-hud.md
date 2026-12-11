@@ -64,6 +64,14 @@ Everything up to the RGBA bitmap is platform-neutral and tested on Linux. `HudMo
 - Our overlay can appear in screen captures (layered window); the probes avoid the HUD's drawing positions: skill-slot outlines are drawn 5 px outside the buttons, badges never on the bracket or bar rows, and the panel is top-right away from all probes.
 - Latency fields per record: `capture`, `read`, `advise`, `capture_to_frame` (capture start to the finished overlay frame).
 
+### 5.4 One semantic for every number (user requirement 2026-12-11)
+- In live advice mode every number in the HUD is **P(win the fight | this action is taken now)**, from simulator rollouts (`advice::rollouts_after`: the action first, then the same Brain plays every hero turn; 200 rollouts per action, fixed seed, uncalibrated, Wilson 95 % interval). The rows are ordered by it (ties: the Brain's order); the fight headline is the best row's estimate with its interval, so **headline = best row = best badge**. Badges in step A show the best value of their command (max over its targets), in step B the value of each target. The box header says "win % if chosen" (`ScoreKind::WinIfChosen`); values near 0/100 % use the headline's bound display (">98%"). Test: `crates/dd-app/tests/live.rs` `headline_equals_the_best_row_and_the_best_badge` (every click step) plus the step A/B scene goldens.
+- The rule Brain's own softmax score stays in the log (`ranked[].score`) next to `ranked[].win_p`; the demo (`dd-hud-demo`) still shows rule scores.
+
+### 5.5 Overlay visibility and display modes (user feedback 2026-12-11)
+- The live overlay no longer hides when the game loses focus: it is a topmost, layered, click-through, non-activating tool window (no taskbar entry, never takes focus), re-asserts topmost once a second, follows the game's client rect, and hides only when the game is minimized, invisible, cloaked or closed (`--hide-in-background` restores the old behaviour). The screen reader still reads only while the game is in front (otherwise it would read the other window), and the panel hides while a popup or a non-battle screen covers the battle (the badges would point at the wrong things).
+- Supported display modes: windowed and borderless windowed. Exclusive fullscreen may hide topmost overlays or drop the game out of fullscreen (section 3); not supported for the live HUD.
+
 ## 6. Hotkeys (D-039: proposed, pending user)
 Data only (`dd_ui::hotkeys::DEFAULT_HOTKEYS`); nothing registers hotkeys yet. Resolution recommended by the QA review (section 3 of `docs/reviews/2026-12-10-hud-review.md`), adopted as the proposal:
 

@@ -61,6 +61,12 @@ pub struct AdviceOptions {
     pub seed: u64,
     /// Overrides [`BrainSemantics::for_brain`].
     pub semantics: Option<BrainSemantics>,
+    /// Score every legal action by its own rollouts (P(win) if this action
+    /// is taken now, the Brain playing on) and order the rows by it; the
+    /// fight headline is then the best row's estimate (design 5.4). Off:
+    /// rows are the Brain's scores and the headline rolls out from the
+    /// state.
+    pub win_per_action: bool,
 }
 
 impl Default for AdviceOptions {
@@ -70,6 +76,7 @@ impl Default for AdviceOptions {
             rollouts: 200,
             seed: 1,
             semantics: None,
+            win_per_action: false,
         }
     }
 }
@@ -182,6 +189,31 @@ fn rollouts_with_budget<B: Brain + ?Sized>(
     seed: u64,
     max_steps: u32,
 ) -> RolloutStats {
+    rollouts_from(brain, c, s, None, n, seed, max_steps)
+}
+
+/// Rollouts that first take `first` (a legal simulator action), then let
+/// `brain` play every hero turn: P(win | this action now).
+pub fn rollouts_after<B: Brain + ?Sized>(
+    brain: &B,
+    c: &Content,
+    s: &BattleState,
+    first: u8,
+    n: u32,
+    seed: u64,
+) -> RolloutStats {
+    rollouts_from(brain, c, s, Some(first), n, seed, MAX_ROLLOUT_STEPS)
+}
+
+fn rollouts_from<B: Brain + ?Sized>(
+    brain: &B,
+    c: &Content,
+    s: &BattleState,
+    first: Option<u8>,
+    n: u32,
+    seed: u64,
+    max_steps: u32,
+) -> RolloutStats {
     let reward = DefaultReward::default();
     let mut st_out = RolloutStats {
         n,
@@ -196,6 +228,13 @@ fn rollouts_with_budget<B: Brain + ?Sized>(
         });
         let mut failed = false;
         let mut steps = 0u32;
+        if let Some(a) = first {
+            if step(c, &mut st, a, &reward).is_err() {
+                st_out.failed += 1;
+                continue;
+            }
+            steps += 1;
+        }
         while !st.outcome.is_over() && steps < max_steps {
             let m = mask(c, &st);
             let Some(a) = decide(brain, c, &st).best(m) else {
@@ -253,6 +292,18 @@ pub fn combat_model<B: Brain + ?Sized>(
     s: &BattleState,
     opts: AdviceOptions,
 ) -> HudModel {
+    combat_model_ordered(brain, c, s, opts).0
+}
+
+/// [`combat_model`], plus for each row its index in the Brain's
+/// `ranked_actions` list (the rows are reordered by win probability when
+/// [`AdviceOptions::win_per_action`] is set).
+pub fn combat_model_ordered<B: Brain + ?Sized>(
+    brain: &B,
+    c: &Content,
+    s: &BattleState,
+    opts: AdviceOptions,
+) -> (HudModel, Vec<usize>) {
     let t0 = Instant::now();
     let ranked = ranked_actions(brain, c, s);
     let latency_ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -288,7 +339,37 @@ pub fn combat_model<B: Brain + ?Sized>(
         }
     }
 
-    let stats = rollouts(brain, c, s, opts.rollouts, opts.seed);
+    let mut stats = rollouts(brain, c, s, opts.rollouts, opts.seed);
+    let mut score_kind = sem.scores;
+    let mut order: Vec<usize> = (0..actions.len()).collect();
+    if opts.win_per_action && opts.rollouts > 0 {
+        // P(win | action) for every listed row, then rows ordered by it
+        // (ties: the Brain's order). The headline is the best row's.
+        let mut scored: Vec<(usize, RolloutStats)> = Vec::new();
+        for (i, r) in ranked.iter().take(opts.top_n).enumerate() {
+            if let Some(a) = (0..dd_sim::NUM_ACTIONS as u8)
+                .filter(|a| m & (1 << a) != 0)
+                .find(|&a| to_core_action(c, s, a) == r.action)
+            {
+                scored.push((i, rollouts_after(brain, c, s, a, opts.rollouts, opts.seed)));
+            }
+        }
+        let key = |st: &RolloutStats| st.win_rate().unwrap_or(-1.0);
+        scored.sort_by(|a, b| key(&b.1).total_cmp(&key(&a.1)).then(a.0.cmp(&b.0)));
+        let mut rows = Vec::new();
+        for (i, st) in &scored {
+            let mut row = actions[*i].clone();
+            row.prob = st.win_rate();
+            row.ci95 = st.wilson95();
+            rows.push(row);
+        }
+        if let Some((_, best)) = scored.first() {
+            stats = *best;
+        }
+        actions = rows;
+        order = scored.iter().map(|(i, _)| *i).collect();
+        score_kind = ScoreKind::WinIfChosen;
+    }
     let mut model = HudModel::empty();
     model.win = vec![
         fight_estimate(&stats, brain.name()),
@@ -307,13 +388,13 @@ pub fn combat_model<B: Brain + ?Sized>(
             source: None,
         },
     ];
-    model.score_kind = sem.scores;
+    model.score_kind = score_kind;
     model.actions = actions;
     model.value = d.value.is_finite().then_some(d.value);
     model.value_kind = sem.value;
     model.latency_ms = Some(latency_ms);
     model.notes = vec![Message::new("note-demo")];
-    model
+    (model, order)
 }
 
 #[cfg(test)]

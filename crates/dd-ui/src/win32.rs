@@ -756,6 +756,7 @@ pub fn run_until(
     let mut frame = Vec::new();
     let mut was_front = false;
     let mut errors_in_row = 0u32;
+    let mut last_raise = Instant::now();
     loop {
         if !ov.pump() {
             break;
@@ -816,8 +817,12 @@ pub fn run_until(
                             }
                         }
                     }
-                } else if !was_front {
+                } else if !was_front || last_raise.elapsed() >= Duration::from_secs(1) {
+                    // Re-assert topmost (no move, no activation) when the
+                    // game comes back and once a second, so another topmost
+                    // window cannot bury the HUD.
                     ov.raise();
+                    last_raise = Instant::now();
                 }
                 was_front = true;
             }
