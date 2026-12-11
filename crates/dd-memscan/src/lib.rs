@@ -26,6 +26,50 @@ pub mod win;
 
 pub use dd_save::steam::{DD1_EXE_REL, is_dd1_image, normalize_path};
 
+/// One stored signature line of `locator.jsonl`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSignature {
+    pub hero_guid: i32,
+    pub build: Option<u16>,
+    pub pattern: Pattern,
+}
+
+/// Parses `locator.jsonl` and keeps, per hero, only the **latest** line
+/// whose build equals `build` (a signature from another game build is
+/// never searched). Malformed lines are skipped.
+pub fn latest_signatures(text: &str, build: Option<u16>) -> Vec<StoredSignature> {
+    let mut out: Vec<StoredSignature> = Vec::new();
+    for line in text.lines() {
+        let field = |k: &str| line.split(&format!("\"{k}\":")).nth(1);
+        let Some(guid) = field("hero_guid")
+            .and_then(|r| r.split([',', '}']).next())
+            .and_then(|v| v.trim().parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let b = field("build")
+            .and_then(|r| r.split([',', '}']).next())
+            .and_then(|v| v.trim().parse::<u16>().ok());
+        let Some(pattern) = field("pattern")
+            .and_then(|r| r.trim_start().strip_prefix('"'))
+            .and_then(|r| r.split('"').next())
+            .and_then(Pattern::parse)
+        else {
+            continue;
+        };
+        if b.is_none() || b != build {
+            continue;
+        }
+        out.retain(|s| s.hero_guid != guid);
+        out.push(StoredSignature {
+            hero_guid: guid,
+            build: b,
+            pattern,
+        });
+    }
+    out
+}
+
 /// Whether `out` lies inside one of `forbidden` folders (logs must never be
 /// written into the save or game folders; review 2026-12-12 M-5).
 pub fn inside_any(out: &str, forbidden: &[String]) -> bool {
@@ -393,6 +437,22 @@ mod tests {
         ));
         assert!(!inside_any(r"C:\Users\u\dd-watch\mem", &forbidden));
         assert!(!inside_any(r"C:\x", &[String::new()]));
+    }
+
+    #[test]
+    fn only_the_latest_signature_of_the_running_build_is_kept() {
+        let text = r#"{"hero_guid":1,"build":28385,"pattern":"AA ?? BB"}
+{"hero_guid":2,"build":28000,"pattern":"CC DD"}
+{"hero_guid":1,"build":28385,"pattern":"EE ?? FF"}
+garbage
+{"hero_guid":3,"build":null,"pattern":"11 22"}
+{"hero_guid":4,"build":28385,"pattern":"ZZ"}"#;
+        let s = latest_signatures(text, Some(28385));
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].hero_guid, 1);
+        assert_eq!(s[0].pattern, Pattern::parse("EE ?? FF").unwrap());
+        assert!(latest_signatures(text, None).is_empty());
+        assert_eq!(latest_signatures(text, Some(28000)).len(), 1);
     }
 
     #[test]

@@ -269,20 +269,28 @@ impl ReadOnlyProcess {
         (out, total)
     }
 
-    /// Streamed signature search (targeted re-find without a value scan).
-    /// Returns (hit addresses, bytes scanned).
-    pub fn find_pattern_streaming(
+    /// Streamed search for several signatures in **one** heap walk
+    /// (targeted re-find without a value scan). Returns (hits per pattern,
+    /// bytes scanned).
+    pub fn find_patterns_streaming(
         &self,
-        p: &crate::Pattern,
+        ps: &[crate::Pattern],
         cap: usize,
         max_time: Duration,
-    ) -> (Vec<u64>, usize) {
-        let mut hits = Vec::new();
-        let overlap = p.0.len().saturating_sub(1);
+    ) -> (Vec<Vec<u64>>, usize) {
+        let mut hits = vec![Vec::new(); ps.len()];
+        let overlap = ps
+            .iter()
+            .map(|p| p.0.len())
+            .max()
+            .unwrap_or(1)
+            .saturating_sub(1);
         let total = self.walk_heap(cap, 2 << 20, overlap, max_time, |r, own| {
-            for h in crate::find_pattern(std::slice::from_ref(r), p) {
-                if h < r.base + own as u64 {
-                    hits.push(h);
+            for (i, p) in ps.iter().enumerate() {
+                for h in crate::find_pattern(std::slice::from_ref(r), p) {
+                    if h < r.base + own as u64 {
+                        hits[i].push(h);
+                    }
                 }
             }
         });
