@@ -13,6 +13,7 @@
 
 use crate::darkest::{GenericRecord, Params, RawRecord, Reader, keep_generic, lex};
 use crate::diag::{Diagnostics, IssueCode};
+use crate::monster::MonsterDmg;
 use crate::values::{IntRange, MoveSpec, Percent, RankSet, TargetSpec};
 
 /// Melee / ranged / move marker of a skill (`.type`).
@@ -181,10 +182,17 @@ pub struct RiposteSkill {
     pub kind: Option<SkillKind>,
     /// `.atk`
     pub atk: Option<Percent>,
-    /// `.dmg`
-    pub dmg: Option<Percent>,
+    /// `.dmg`: a percentage modifier in hero files (`0%`), a damage range in
+    /// monster files (`6 8`) [confirmed-install].
+    pub dmg: Option<MonsterDmg>,
     /// `.crit`
     pub crit: Option<Percent>,
+    /// `.launch`
+    pub launch: Option<RankSet>,
+    /// `.target`
+    pub target: Option<TargetSpec>,
+    /// `.is_crit_valid`
+    pub is_crit_valid: Option<bool>,
     /// `.effect`
     pub effects: Vec<String>,
     /// Unmodelled fields.
@@ -296,6 +304,41 @@ pub struct StackLimit {
     pub extra: Params,
 }
 
+/// `crit:` rows merged (hero and monster files). The real install writes
+/// `crit: .effects "<effect>"` and `crit: .is_valid_effects_target false`,
+/// sometimes on separate lines; every row is folded into one value.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct CritRecord {
+    /// `.effects`: effects applied on a critical hit [guess: to the performer
+    /// or its target; which one is not settled by the files].
+    pub effects: Vec<String>,
+    /// `.is_valid_effects_target`
+    pub is_valid_effects_target: Option<bool>,
+    /// Unmodelled fields.
+    pub extra: Params,
+}
+
+/// Folds one `crit:` record into `slot`.
+pub(crate) fn read_crit(
+    slot: &mut Option<CritRecord>,
+    rec: &RawRecord,
+    scope: &'static str,
+    diag: &mut Diagnostics,
+) {
+    let mut r = Reader::new(rec, scope, diag);
+    let effects = r.strings("effects");
+    let valid = r.flag("is_valid_effects_target");
+    let extra = r.finish(&[]);
+    let c = slot.get_or_insert_with(CritRecord::default);
+    if let Some(e) = effects {
+        c.effects.extend(e);
+    }
+    if valid.is_some() {
+        c.is_valid_effects_target = valid;
+    }
+    c.extra.0.extend(extra.0);
+}
+
 /// Everything read from one hero `.info.darkest` file.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct HeroClass {
@@ -313,6 +356,8 @@ pub struct HeroClass {
     pub move_skills: Vec<MoveSkill>,
     /// `riposte_skill:` rows.
     pub riposte_skills: Vec<RiposteSkill>,
+    /// `crit:` rows, merged.
+    pub crit: Option<CritRecord>,
     /// `tag: .id` values.
     pub tags: Vec<String>,
     /// `deaths_door:`
@@ -407,10 +452,11 @@ pub fn parse_hero(id: &str, text: &str, diag: &mut Diagnostics) -> HeroClass {
                 }
             }
             "riposte_skill" => {
-                if let Some(s) = read_riposte(&rec, diag) {
+                if let Some(s) = read_riposte(&rec, "hero.riposte_skill", diag) {
                     h.riposte_skills.push(s);
                 }
             }
+            "crit" => read_crit(&mut h.crit, &rec, "hero.crit", diag),
             "tag" => {
                 let mut r = Reader::new(&rec, "hero.tag", diag);
                 let tag = r.string("id");
@@ -698,16 +744,24 @@ fn read_move_skill(rec: &RawRecord, diag: &mut Diagnostics) -> Option<MoveSkill>
     Some(s)
 }
 
-fn read_riposte(rec: &RawRecord, diag: &mut Diagnostics) -> Option<RiposteSkill> {
-    let mut r = Reader::new(rec, "hero.riposte_skill", diag);
+/// Reads a `riposte_skill:` record (hero and monster files share it).
+pub(crate) fn read_riposte(
+    rec: &RawRecord,
+    scope: &'static str,
+    diag: &mut Diagnostics,
+) -> Option<RiposteSkill> {
+    let mut r = Reader::new(rec, scope, diag);
     let id = r.string("id");
     let s = RiposteSkill {
         id: id.clone().unwrap_or_default(),
         level: r.int("level"),
         kind: r.string("type").map(|s| SkillKind::from_text(&s)),
         atk: r.percent("atk"),
-        dmg: r.percent("dmg"),
+        dmg: crate::monster::read_dmg(&mut r),
         crit: r.percent("crit"),
+        launch: r.ranks("launch"),
+        target: r.target("target"),
+        is_crit_valid: r.flag("is_crit_valid"),
         effects: r.strings("effect").unwrap_or_default(),
         extra: r.finish(&[]),
     };

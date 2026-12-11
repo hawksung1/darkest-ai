@@ -555,6 +555,11 @@ impl Builder<'_> {
             "keyStatus",
             "combat_stat_buff",
             "summon_erase_data_on_roll",
+            // On about 1,270 of the real install's effects: a positive /
+            // negative label for curio outcomes [guess from the name and the
+            // values]; no combat meaning is known, so it is not a reason to
+            // reject an effect.
+            "curio_result_type",
         ];
         let lineup_steps = |v: i16, k: &str, why: &mut Vec<String>| {
             if !(0..=3).contains(&v) {
@@ -812,16 +817,26 @@ impl Builder<'_> {
         if s.atk.is_none() {
             why.push("riposte without .atk".into());
         }
-        if s.dmg.is_none() {
-            d.approximated
-                .push(format!("riposte {}: no .dmg, 0% modifier", s.id));
-        }
+        // dd-data now reads a riposte `.dmg` as a modifier (hero files) or a
+        // range (monster files); v0 models only the modifier form.
+        let dmg_mod = match s.dmg {
+            Some(MonsterDmg::Modifier(p)) => Some(p),
+            Some(MonsterDmg::Range(_)) => {
+                why.push("riposte with a damage range (monster riposte)".into());
+                None
+            }
+            Some(MonsterDmg::Empty) | None => {
+                d.approximated
+                    .push(format!("riposte {}: no .dmg, 0% modifier", s.id));
+                None
+            }
+        };
         if s.crit.is_none() {
             d.approximated
                 .push(format!("riposte {}: no .crit, 0%", s.id));
         }
         d.atk = frac(s.atk);
-        d.dmg_mod = frac(s.dmg);
+        d.dmg_mod = frac(dmg_mod);
         d.crit = frac(s.crit);
         d.can_be_riposted = false;
         d.unsupported = why;

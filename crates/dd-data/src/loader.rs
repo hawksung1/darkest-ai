@@ -58,6 +58,13 @@ pub struct GameData {
     pub monsters: BTreeMap<String, Monster>,
     /// Effects by name (the key skills refer to).
     pub effects: BTreeMap<String, Effect>,
+    /// Effects from `effects/mode.effects.darkest` (outside `modes/`): the
+    /// install keeps a second definition of about 26 base effects there,
+    /// 11 of them with other numbers [confirmed-install]. Which of the two
+    /// the game uses in the default mode is not known [guess: the mode
+    /// file overrides]; they are kept apart and not merged into
+    /// [`GameData::effects`].
+    pub mode_effects: BTreeMap<String, Effect>,
     /// Buffs by id.
     pub buffs: BTreeMap<String, Buff>,
     /// Quirks (and diseases) by id.
@@ -81,6 +88,11 @@ pub fn load_dir(path: impl AsRef<Path>) -> Result<GameData, Error> {
 
 /// Directories that never hold data this crate reads.
 const SKIP_DIRS: &[&str] = &[
+    // Per-mode override layers (`modes/radiant`, `modes/new_game_plus`,
+    // `dlc/**/modes/bloodmoon`): copies of base effects, rules and monsters
+    // with other numbers [confirmed-install]. Merging them into the base
+    // set would replace or duplicate base definitions; they are not loaded.
+    "modes",
     "mods",
     "addons",
     "tools",
@@ -152,8 +164,14 @@ pub fn load_dir_with(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<GameD
             }
             FileKind::Effects => {
                 let (list, _other) = effects::parse_effects(&text, &mut diag);
+                let is_mode_file = f.id.eq_ignore_ascii_case("mode.effects.darkest");
+                let map = if is_mode_file {
+                    &mut data.mode_effects
+                } else {
+                    &mut data.effects
+                };
                 for e in list {
-                    insert_unique(&mut data.effects, e.name.clone(), e, "effect", &mut diag);
+                    insert_unique(map, e.name.clone(), e, "effect", &mut diag);
                 }
             }
             FileKind::Buffs => {
@@ -426,7 +444,10 @@ pub(crate) fn decode_text(bytes: &[u8], diag: &mut Diagnostics) -> Option<String
         };
     }
     if bytes.contains(&0) {
-        diag.error(
+        // The Arena (multiplayer) DLC ships its brain and trait libraries in
+        // a binary form under the usual text names [confirmed-install]. A
+        // binary file is not readable data, not damaged data: a warning.
+        diag.warn(
             IssueCode::Encoding,
             None,
             "file looks binary (contains NUL bytes); skipped",
@@ -509,8 +530,11 @@ mod tests {
             .chain("hi".encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
         assert_eq!(decode_text(&utf16, &mut d).as_deref(), Some("hi"));
+        // Binary content is skipped with a warning (the Arena DLC ships
+        // binary libraries under text names).
         assert!(decode_text(b"a\0b", &mut d).is_none());
-        assert_eq!(d.error_count(), 1);
+        assert_eq!(d.error_count(), 0);
+        assert_eq!(d.issues.len(), 1);
         let mut d = Diagnostics::new();
         assert!(
             decode_text(&[b'a', 0xC3, 0x28], &mut d)

@@ -227,8 +227,47 @@ pub fn lex(text: &str, diag: &mut Diagnostics) -> Vec<RawRecord> {
                 line: line_no,
                 column: i as u32 + 1,
             };
-            if first && (chars[i] == '#' || (chars[i] == '/' && chars.get(i + 1) == Some(&'/'))) {
+            // Comment and separator lines. The real install has `//...`,
+            // `/-----` (one slash) and `-----` rulers between records; `#`
+            // is tolerated for mod files.
+            if first
+                && (chars[i] == '#'
+                    || chars[i] == '/'
+                    || (chars[i] == '-' && chars.get(i + 1) == Some(&'-')))
+            {
                 break; // comment line
+            }
+            // `.target "x". chance 100%`: a lone dot followed by spaces and a
+            // name (a typo in the real install). Read it as the field
+            // `.chance` and warn, instead of storing `.` and `chance` as
+            // values of the previous field.
+            if chars[i] == '.' && chars.get(i + 1).is_some_and(|c| c.is_whitespace()) {
+                let mut j = i + 1;
+                while j < n && chars[j].is_whitespace() {
+                    j += 1;
+                }
+                if j < n && is_ident_start(chars[j]) && !first {
+                    let start = j;
+                    while j < n && is_ident_char(chars[j]) {
+                        j += 1;
+                    }
+                    let name: String = chars[start..j].iter().collect();
+                    diag.warn(
+                        IssueCode::StrayValue,
+                        Some(pos),
+                        format!("`. {name}`: space after the dot; read as the field `.{name}`"),
+                    );
+                    if let Some(rec) = records.last_mut() {
+                        rec.fields.push(RawField {
+                            name,
+                            pos,
+                            tokens: Vec::new(),
+                        });
+                    }
+                    i = j;
+                    first = false;
+                    continue;
+                }
             }
             let c = chars[i];
             // --- classify the next token ---
@@ -440,6 +479,47 @@ impl<'r, 'd> Reader<'r, 'd> {
         }
     }
 
+    /// The first quoted token; further tokens are ignored with a warning. For
+    /// fields such as an effect's `.target "performer" target`, where the
+    /// real install has a stray bare word after the quoted value.
+    pub(crate) fn first_string(&mut self, name: &str) -> Option<String> {
+        let f = self.find(name)?;
+        match f.tokens.as_slice() {
+            [] => {
+                self.bad(f, "expected one value, found 0".to_owned());
+                None
+            }
+            [t] => Some(t.text.clone()),
+            [t, rest @ ..] => {
+                let extra: Vec<&str> = rest.iter().map(|t| t.text.as_str()).collect();
+                self.diag.warn(
+                    IssueCode::StrayValue,
+                    Some(f.pos),
+                    format!(
+                        "`.{}`: extra value(s) `{}` after `{}` ignored",
+                        f.name,
+                        extra.join(" "),
+                        t.text
+                    ),
+                );
+                Some(t.text.clone())
+            }
+        }
+    }
+
+    /// Like [`Reader::int`], but a field written with no value (`.count` at
+    /// the end of a `loot:` line in the real install) gives `None` without
+    /// an issue: the value is absent, not defaulted.
+    pub(crate) fn int_or_empty<T: TryFrom<i64>>(&mut self, name: &str) -> Option<T> {
+        let rec = self.rec;
+        let last = rec.fields.iter().rev().find(|f| f.name == name)?;
+        if last.tokens.is_empty() {
+            self.find(name);
+            return None;
+        }
+        self.int(name)
+    }
+
     /// Zero or more tokens (quoted or bare). Empty quoted strings are dropped
     /// (`.effect ""` means no effect).
     pub(crate) fn strings(&mut self, name: &str) -> Option<Vec<String>> {
@@ -585,6 +665,28 @@ impl<'r, 'd> Reader<'r, 'd> {
         let f = self.find(name)?;
         match f.tokens.as_slice() {
             [] => Some(TargetSpec::default()),
+            // A stray backtick before the list (`` `@4321 ``) occurs in the
+            // real install; it is dropped with a warning.
+            [t] if !t.quoted && t.text.contains('`') => {
+                let cleaned: String = t.text.chars().filter(|&c| c != '`').collect();
+                match TargetSpec::parse(&cleaned) {
+                    Ok(r) => {
+                        self.diag.warn(
+                            IssueCode::StrayValue,
+                            Some(f.pos),
+                            format!("`.{}`: stray backtick in `{}` ignored", f.name, t.text),
+                        );
+                        Some(r)
+                    }
+                    Err(c) => {
+                        self.bad(
+                            f,
+                            format!("`{}`: unexpected `{c}` in a target list", t.text),
+                        );
+                        None
+                    }
+                }
+            }
             [t] if !t.quoted => match TargetSpec::parse(&t.text) {
                 Ok(r) => Some(r),
                 Err(c) => {

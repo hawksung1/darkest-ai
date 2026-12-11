@@ -220,3 +220,22 @@ fn the_unmodified_synthetic_set_is_still_fully_supported() {
         assert!(cs.report.unsupported.is_empty());
     }
 }
+
+#[test]
+fn a_curio_result_type_label_does_not_reject_an_effect() {
+    let c = content_with(|g| {
+        set_effect(
+            g,
+            r#"effect: .name "Syn Labelled Stun" .target "target" .curio_result_type "negative" .chance 100% .stun 1 .on_hit true .on_miss false"#,
+        );
+        add_monster(
+            g,
+            "syn_labeller",
+            &BAD_SPAWN.replace(
+                ".target ?1234 .is_crit_valid True",
+                ".target 1234 .is_crit_valid True .effect \"Syn Labelled Stun\"",
+            ),
+        );
+    });
+    assert!(effect_reasons(&c, "Syn Labelled Stun").is_empty());
+}

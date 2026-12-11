@@ -7,7 +7,9 @@
 
 use crate::darkest::{GenericRecord, Params, RawRecord, Reader, keep_generic, lex};
 use crate::diag::{Diagnostics, IssueCode};
-use crate::hero::{LootGrant, RiposteSkill, SkillKind, missing, once};
+use crate::hero::{
+    CritRecord, LootGrant, RiposteSkill, SkillKind, missing, once, read_crit, read_riposte,
+};
 use crate::values::{IntRange, MoveSpec, Percent, RankSet, TargetSpec};
 
 /// A monster skill's `.dmg`: either a damage range (`2 4`) or a modifier
@@ -141,12 +143,16 @@ pub struct Monster {
     pub display_extra: Params,
     /// `enemy_type: .id` values.
     pub enemy_types: Vec<String>,
+    /// `tag: .id` values (for example a boss marker) [confirmed-install].
+    pub tags: Vec<String>,
     /// `stats:`
     pub stats: Option<MonsterStats>,
     /// Skills in file order.
     pub skills: Vec<MonsterSkill>,
     /// `riposte_skill:` rows.
     pub riposte_skills: Vec<RiposteSkill>,
+    /// `crit:` rows, merged.
+    pub crit: Option<CritRecord>,
     /// `monster_brain: .id`
     pub monster_brain: Option<String>,
     /// `loot:` rows.
@@ -229,22 +235,18 @@ pub fn parse_monster(id: &str, text: &str, diag: &mut Diagnostics) -> Monster {
                 }
             }
             "riposte_skill" => {
-                let mut r = Reader::new(&rec, "monster.riposte_skill", diag);
-                let id = r.string("id");
-                let s = RiposteSkill {
-                    id: id.clone().unwrap_or_default(),
-                    level: r.int("level"),
-                    kind: r.string("type").map(|s| SkillKind::from_text(&s)),
-                    atk: r.percent("atk"),
-                    dmg: r.percent("dmg"),
-                    crit: r.percent("crit"),
-                    effects: r.strings("effect").unwrap_or_default(),
-                    extra: r.finish(&[]),
-                };
-                if id.is_some() {
+                if let Some(s) = read_riposte(&rec, "monster.riposte_skill", diag) {
                     m.riposte_skills.push(s);
-                } else {
-                    missing(diag, &rec, "id");
+                }
+            }
+            "crit" => read_crit(&mut m.crit, &rec, "monster.crit", diag),
+            "tag" => {
+                let mut r = Reader::new(&rec, "monster.tag", diag);
+                let v = r.string("id");
+                r.finish(&[]);
+                match v {
+                    Some(v) => m.tags.push(v),
+                    None => missing(diag, &rec, "id"),
                 }
             }
             "monster_brain" => {
@@ -253,12 +255,20 @@ pub fn parse_monster(id: &str, text: &str, diag: &mut Diagnostics) -> Monster {
                 r.finish(&[]);
                 once(&mut m.monster_brain, v, &rec, diag);
             }
+            "loot" if !rec.fields.iter().any(|f| f.name == "code") && !rec.fields.is_empty() => {
+                // A loot row without `.code` (the real install has rows with
+                // only `.raid_finish_quirk_class_id`): kept as an unmodelled
+                // record rather than dropped with an error.
+                m.other_records.push(keep_generic(&rec, SCOPE, diag));
+            }
             "loot" => {
                 let mut r = Reader::new(&rec, "monster.loot", diag);
                 let code = r.string("code");
                 let l = LootGrant {
                     code: code.clone().unwrap_or_default(),
-                    count: r.int("count"),
+                    // `.count` written with no value occurs in the real
+                    // install (`loot: .code "" .count`): absent, not 0.
+                    count: r.int_or_empty("count"),
                     extra: r.finish(&[]),
                 };
                 if code.is_some() {
@@ -333,7 +343,7 @@ fn dup(diag: &mut Diagnostics, rec: &RawRecord) {
     );
 }
 
-fn read_dmg(r: &mut Reader<'_, '_>) -> Option<MonsterDmg> {
+pub(crate) fn read_dmg(r: &mut Reader<'_, '_>) -> Option<MonsterDmg> {
     let f = r.find("dmg")?;
     let parsed = match f.tokens.as_slice() {
         [] => Some(MonsterDmg::Empty),

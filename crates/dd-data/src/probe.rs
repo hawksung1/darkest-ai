@@ -438,7 +438,16 @@ pub fn probe(data: &GameData, opts: &ProbeOptions) -> ProbeReport {
             .count()
     };
     let heal_at = count_where(&|c, t| c == Category::Heal && t.at_prefix);
-    let heal_no_at = count_where(&|c, t| c == Category::Heal && !t.at_prefix);
+    // A heal with an empty target is a self-heal (no target list at all),
+    // not a heal aimed at the other side: counted apart.
+    let heal_self = count_where(&|c, t| {
+        c == Category::Heal
+            && !t.at_prefix
+            && !t.tilde_prefix
+            && !t.question_prefix
+            && t.ranks.is_empty()
+    });
+    let heal_no_at = count_where(&|c, t| c == Category::Heal && !t.at_prefix) - heal_self;
     let attack_at = count_where(&|c, t| c == Category::Attack && t.at_prefix);
     let tilde_total = count_where(&|_, t| t.tilde_prefix);
     let tilde_single = count_where(&|_, t| t.tilde_prefix && t.ranks.len() < 2);
@@ -448,7 +457,7 @@ pub fn probe(data: &GameData, opts: &ProbeOptions) -> ProbeReport {
     });
     let _ = writeln!(
         details,
-        "  heal skills: {heal_at} with `@`, {heal_no_at} without; attack skills with `@`: {attack_at}"
+        "  heal skills: {heal_at} with `@`, {heal_no_at} without (plus {heal_self} self-heals with no target); attack skills with `@`: {attack_at}"
     );
     let _ = writeln!(
         details,
@@ -503,7 +512,9 @@ pub fn probe(data: &GameData, opts: &ProbeOptions) -> ProbeReport {
         } else {
             Verdict::Unknown
         },
-        format!("heal with @: {heal_at}, heal without @: {heal_no_at}, attack with @: {attack_at}"),
+        format!(
+            "heal with @: {heal_at}, heal without @: {heal_no_at} (self-heals: {heal_self}), attack with @: {attack_at}"
+        ),
     );
     push(
         "target-tilde",
@@ -567,12 +578,38 @@ pub fn probe(data: &GameData, opts: &ProbeOptions) -> ProbeReport {
             r.launch.map_or("-".to_owned(), |l| l.to_string())
         )
     });
+    // Data criterion: with rank 1 at the front, a unit that can only act
+    // from rank 1 cannot move forward and one that can only act from rank 4
+    // cannot move backward. Count the rows each reading makes impossible.
+    let front_only = RankSet::from_digits("1").unwrap_or(RankSet::EMPTY);
+    let back_only = RankSet::from_digits("4").unwrap_or(RankSet::EMPTY);
+    let impossible = |r: &&Row, fwd_first: bool| {
+        let (Some(m), Some(l)) = (r.mv, r.launch) else {
+            return false;
+        };
+        let (back, fwd) = if fwd_first {
+            (m.forward, m.backward)
+        } else {
+            (m.backward, m.forward)
+        };
+        (l == front_only && fwd > 0) || (l == back_only && back > 0)
+    };
+    let against_guess = moves.iter().filter(|r| impossible(r, false)).count();
+    let against_reversed = moves.iter().filter(|r| impossible(r, true)).count();
+    let _ = writeln!(
+        details,
+        "  rows impossible if a = backward: {against_guess}; impossible if a = forward: {against_reversed} (rank-1-only skills moving forward, rank-4-only skills moving back)"
+    );
     push(
         "move-order",
         "`.move a b` is (backward, forward)",
-        Verdict::Unknown,
+        if against_guess == 0 && against_reversed > 0 {
+            Verdict::Pass
+        } else {
+            Verdict::Unknown
+        },
         format!(
-            "{} rows move; distinct pairs: {}; both non-zero: {both_nonzero}; the order needs an in-game tooltip",
+            "{} rows move; distinct pairs: {}; both non-zero: {both_nonzero}; rows impossible under the guess: {against_guess}, under the reverse: {against_reversed}",
             moves.len(),
             pair_hist.len()
         ),
@@ -662,6 +699,28 @@ pub fn probe(data: &GameData, opts: &ProbeOptions) -> ProbeReport {
             }
         }
     }
+    // `crit:` is modelled (`.effects`, `.is_valid_effects_target`); a crit
+    // record with any other field still counts as carrying unmodelled data.
+    let crit_extra =
+        |c: &Option<crate::hero::CritRecord>| c.as_ref().is_some_and(|c| !c.extra.is_empty());
+    let modelled_crits = data.heroes.values().filter(|h| h.crit.is_some()).count()
+        + data.monsters.values().filter(|m| m.crit.is_some()).count();
+    for h in data.heroes.values() {
+        if crit_extra(&h.crit) {
+            *crit_records.entry(("hero", "crit".to_owned())).or_insert(0) += 1;
+        }
+    }
+    for m in data.monsters.values() {
+        if crit_extra(&m.crit) {
+            *crit_records
+                .entry(("monster", "crit".to_owned()))
+                .or_insert(0) += 1;
+        }
+    }
+    let _ = writeln!(
+        details,
+        "  units with a modelled `crit` record: {modelled_crits}"
+    );
     let mut hero_other: BTreeMap<String, usize> = BTreeMap::new();
     for h in data.heroes.values() {
         for r in &h.other_records {
@@ -683,6 +742,14 @@ pub fn probe(data: &GameData, opts: &ProbeOptions) -> ProbeReport {
             .chain(data.monsters.values().flat_map(|m| m.other_records.iter()))
             .filter(|r| &r.name == name)
             .flat_map(|r| r.params.0.iter().map(|p| p.name.clone()))
+            .chain(
+                data.heroes
+                    .values()
+                    .filter_map(|h| h.crit.as_ref())
+                    .chain(data.monsters.values().filter_map(|m| m.crit.as_ref()))
+                    .filter(|_| name == "crit")
+                    .flat_map(|c| c.extra.0.iter().map(|p| p.name.clone())),
+            )
             .collect::<BTreeSet<_>>();
         let _ = writeln!(
             details,
@@ -692,14 +759,14 @@ pub fn probe(data: &GameData, opts: &ProbeOptions) -> ProbeReport {
     }
     push(
         "crit-record-skill",
-        "no per-hero `crit` record carries data the simulator needs",
+        "a `crit` record holds only `.effects` and `.is_valid_effects_target` (both modelled)",
         if crit_records.is_empty() {
             Verdict::Pass
         } else {
             Verdict::Unknown
         },
         format!(
-            "{} crit-like unmodelled record kinds ({} records)",
+            "{modelled_crits} modelled crit records; {} crit-like kinds with unmodelled fields ({} records)",
             crit_records.len(),
             crit_records.values().sum::<usize>()
         ),

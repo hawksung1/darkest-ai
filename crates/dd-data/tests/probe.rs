@@ -332,3 +332,27 @@ fn the_cli_prints_details_and_a_marked_summary_or_only_the_summary() {
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn move_order_is_settled_by_rank_one_and_rank_four_skills() {
+    // A rank-1-only skill moving with `.move 1 0` is only possible if the
+    // first number is backward: PASS.
+    let fits = mini_install(
+        "move_ok",
+        "combat_skill: .id \"s1\" .level 0 .atk 85% .launch 1 .target 12 .move 1 0\n\
+         combat_skill: .id \"s2\" .level 0 .atk 85% .launch 4 .target 12 .move 0 1\n",
+        GOOD_EFFECT,
+    );
+    let r = run_probe(&fits);
+    assert_eq!(verdict(&r, "move-order"), Verdict::Pass);
+    fs::remove_dir_all(fits.parent().unwrap()).unwrap();
+
+    // A rank-1-only skill with `.move 0 1` contradicts the guess.
+    let contra = mini_install(
+        "move_bad",
+        "combat_skill: .id \"s1\" .level 0 .atk 85% .launch 1 .target 12 .move 0 1\n",
+        GOOD_EFFECT,
+    );
+    assert_eq!(verdict(&run_probe(&contra), "move-order"), Verdict::Unknown);
+    fs::remove_dir_all(contra.parent().unwrap()).unwrap();
+}

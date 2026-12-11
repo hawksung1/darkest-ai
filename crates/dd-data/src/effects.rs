@@ -58,7 +58,8 @@ pub struct Effect {
     pub params: Params,
 }
 
-/// Keys seen in third-party documentation of the format. Fields in this list
+/// Keys seen in third-party documentation of the format and in the real
+/// install. Fields in this list
 /// are kept in [`Effect::params`] without being reported as unknown.
 pub const KNOWN_EFFECT_KEYS: &[&str] = &[
     "dotBleed",
@@ -136,6 +137,66 @@ pub const KNOWN_EFFECT_KEYS: &[&str] = &[
     "bonus_action_next_turn",
     "requires_kill_target",
     "item",
+    // Seen in the real install's effect files (base game and DLC, checked
+    // 2026-12-10 with `dd-data-check --probe` on a copy); names only, the
+    // meaning of most is not modelled.
+    "actor_dot",
+    "antihealaoe",
+    "apply_with_result",
+    "bark",
+    "buff_is_clear_debuff_valid",
+    "buff_source_type",
+    "can_crit_heal",
+    "capture",
+    "capture_remove_from_party",
+    "clear_debuff",
+    "clear_rank_target",
+    "clearguard",
+    "control",
+    "crit_doesnt_apply_to_roll",
+    "critical_rating",
+    "curio",
+    "curio_result_type",
+    "damage_source_data",
+    "damage_source_type",
+    "damage_type",
+    "debuffenemy",
+    "disease",
+    "dotShuffle",
+    "dotSource",
+    "has_description",
+    "health_damage",
+    "immobilize",
+    "initiative_change",
+    "instant_shuffle",
+    "lifedrain",
+    "performer_rank_target",
+    "refreshes_skill_uses",
+    "remove_vampire",
+    "riposte_validate",
+    "set_monster_class_chances",
+    "set_monster_class_clear_initative",
+    "set_monster_class_clear_monster_brain_cooldowns",
+    "set_monster_class_id",
+    "set_monster_class_ids",
+    "set_monster_class_reset_buffs",
+    "set_monster_class_reset_hp",
+    "set_monster_class_reset_scale",
+    "skill_instant",
+    "skips_endless_wave_curio",
+    "source_heal_type",
+    "spawn_target_actor_base_class_id",
+    "speed_rating",
+    "steal_buff_source_type",
+    "summon_can_spawn_loot",
+    "summon_does_roll_initiatives",
+    "summon_rank_is_previous_monster_class",
+    "unimmobilize",
+    "use_item_id",
+    "use_item_type",
+    "virtue_blockable_chance",
+    "viscount_feed_corpse",
+    "xform_vampire",
 ];
 
 pub(crate) const SCOPE: &str = "effect";
@@ -161,7 +222,9 @@ fn read_effect(rec: &RawRecord, diag: &mut Diagnostics) -> Option<Effect> {
     let name = r.string("name");
     let e = Effect {
         name: name.clone().unwrap_or_default(),
-        target: r.string("target").map(|s| EffectTarget::from_text(&s)),
+        target: r
+            .first_string("target")
+            .map(|s| EffectTarget::from_text(&s)),
         chance: r.percent("chance"),
         on_hit: r.flag("on_hit"),
         on_miss: r.flag("on_miss"),
