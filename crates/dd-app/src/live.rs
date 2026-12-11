@@ -575,6 +575,11 @@ pub struct AdviceRecord {
     /// The advice came from the precomputed cache (computed during the
     /// previous animation).
     pub precomputed: bool,
+    /// How the acting hero was decided (`portrait+bracket`, `portrait`,
+    /// `bracket`, `unsure_conflict`, `unsure_stale`, `none`, `save`).
+    pub actor_source: &'static str,
+    /// Portraits learned so far in this run.
+    pub portraits_learned: usize,
     /// Named latencies in ms, filled by the caller (capture, read, advise,
     /// present).
     pub latency: Vec<(&'static str, f32)>,
@@ -715,7 +720,7 @@ impl AdviceRecord {
             .map(|(k, v)| format!("{}:{}", json_str(k), json_f32(Some(*v))))
             .collect();
         let extra = format!(
-            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"saturated\":{},\"precomputed\":{},\"latency_ms\":{{{}}}",
+            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"saturated\":{},\"precomputed\":{},\"actor_source\":{},\"portraits_learned\":{},\"latency_ms\":{{{}}}",
             json_str(self.source),
             screen,
             json_str(&self.step),
@@ -725,6 +730,8 @@ impl AdviceRecord {
             snotes.join(","),
             self.saturated,
             self.precomputed,
+            json_str(self.actor_source),
+            self.portraits_learned,
             lat.join(",")
         );
         let base = format!(
@@ -831,6 +838,8 @@ pub fn advise_live<B: Brain + ?Sized>(
         screen_notes: Vec::new(),
         saturated: false,
         precomputed: false,
+        actor_source: "save",
+        portraits_learned: 0,
         latency: Vec::new(),
     };
     let status_model = |key: &'static str| {

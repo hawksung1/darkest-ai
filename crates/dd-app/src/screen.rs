@@ -78,6 +78,108 @@ pub struct ScreenRead {
     pub acting_hero_rank: Option<u8>,
     /// Skill slot (1-4) with the gold "selected" frame; 5 = move.
     pub selected_slot: Option<u8>,
+    /// Fingerprint of the portrait left of the skill bar (the hero whose
+    /// skills are shown, i.e. the acting hero during a hero turn): mean
+    /// colour of a 6x6 grid. Matched against portraits learned at run
+    /// time ([`PortraitBook`]); nothing from the game is stored on disk.
+    pub portrait: Option<Portrait>,
+}
+
+/// 6x6 grid of mean RGB over the skill-bar portrait.
+pub type Portrait = [u8; 108];
+
+/// Portrait region at 720p (inside the frame drawn around it).
+const PORTRAIT: (f32, f32, f32, f32) = (186.0, 506.0, 48.0, 46.0);
+
+fn portrait(f: &Frame, s: &Scale) -> Option<Portrait> {
+    let (x0, y0, w, h) = PORTRAIT;
+    let mut out = [0u8; 108];
+    let mut lit = 0u32;
+    for gy in 0..6 {
+        for gx in 0..6 {
+            let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+            let cx0 = x0 + w * gx as f32 / 6.0;
+            let cy0 = y0 + h * gy as f32 / 6.0;
+            for dy in 0..4 {
+                for dx in 0..4 {
+                    let px = s.x(cx0 + (dx as f32 + 0.5) * w / 24.0);
+                    let py = s.y(cy0 + (dy as f32 + 0.5) * h / 24.0);
+                    if let Some((pr, pg, pb)) = f.rgb(px, py) {
+                        r += u32::from(pr);
+                        g += u32::from(pg);
+                        b += u32::from(pb);
+                        n += 1;
+                    }
+                }
+            }
+            let n = n.max(1);
+            let i = (gy * 6 + gx) * 3;
+            out[i] = (r / n) as u8;
+            out[i + 1] = (g / n) as u8;
+            out[i + 2] = (b / n) as u8;
+            lit += (r + g + b) / n;
+        }
+    }
+    // An empty (black) panel is no portrait.
+    (lit > 36 * 40).then_some(out)
+}
+
+/// Mean absolute channel difference of two portraits (0..=255).
+pub fn portrait_distance(a: &Portrait, b: &Portrait) -> f32 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| f32::from(x.abs_diff(*y)))
+        .sum::<f32>()
+        / 108.0
+}
+
+/// Portraits learned during this run, keyed by roster guid. A portrait is
+/// learned only when two independent signals (the debounced bracket and
+/// the save's next actor) name the same hero, so a wrong turn never
+/// teaches a wrong face.
+#[derive(Debug, Default, Clone)]
+pub struct PortraitBook {
+    entries: Vec<(i32, Portrait)>,
+}
+
+impl PortraitBook {
+    /// Largest distance accepted as the same portrait.
+    pub const MATCH: f32 = 12.0;
+
+    pub fn learn(&mut self, guid: i32, p: Portrait) {
+        match self.entries.iter_mut().find(|(g, _)| *g == guid) {
+            Some(e) => e.1 = p,
+            None => self.entries.push((guid, p)),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The guid whose learned portrait is within [`Self::MATCH`] and clearly
+    /// nearer than any other (second nearest at least 1.5x further);
+    /// `None` when unknown or ambiguous.
+    pub fn identify(&self, p: &Portrait) -> Option<i32> {
+        let mut d: Vec<(f32, i32)> = self
+            .entries
+            .iter()
+            .map(|(g, q)| (portrait_distance(p, q), *g))
+            .collect();
+        d.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (best, g) = *d.first()?;
+        if best > Self::MATCH {
+            return None;
+        }
+        match d.get(1) {
+            Some((second, _)) if *second < best * 1.5 + 2.0 => None,
+            _ => Some(g),
+        }
+    }
 }
 
 /// A reading in coarse steps (context, hero HP, enemy HP, actor, slot).
@@ -244,6 +346,7 @@ pub fn read(f: &Frame) -> ScreenRead {
         enemy_hp: [None; 4],
         acting_hero_rank: None,
         selected_slot: None,
+        portrait: None,
     };
     if f.height == 0 || f.pixels.len() < (f.width as usize) * (f.height as usize) * 4 {
         return out;
@@ -306,6 +409,7 @@ pub fn read(f: &Frame) -> ScreenRead {
             .map(|(r, _)| r as u8 + 1)
     });
     if out.context == Context::Combat {
+        out.portrait = portrait(f, &s);
         // The frame pulses: some frames show three gold rows at the top
         // edge, others one (play-test probes: rows 504-506 for one hero,
         // only 506 for another). The best row of the top band decides.
@@ -485,6 +589,28 @@ pub(crate) mod tests {
         assert_eq!(r.context, Context::Combat);
         assert!(r.enemy_hp[0].is_some_and(|v| v < 0.05), "{:?}", r.enemy_hp);
         assert!(r.enemy_hp[1].is_some_and(|v| v > 0.95), "{:?}", r.enemy_hp);
+    }
+
+    #[test]
+    fn portrait_book_identifies_learned_faces_and_refuses_ambiguity() {
+        let mut a = [10u8; 108];
+        a[0] = 200;
+        let mut b = [10u8; 108];
+        b[50] = 250;
+        b[51] = 250;
+        let mut book = PortraitBook::default();
+        assert_eq!(book.identify(&a), None);
+        book.learn(1, a);
+        book.learn(2, b);
+        assert_eq!(book.identify(&a), Some(1));
+        assert_eq!(book.identify(&b), Some(2));
+        let mut near_a = a;
+        near_a[3] = 30;
+        assert_eq!(book.identify(&near_a), Some(1));
+        assert_eq!(book.identify(&[120u8; 108]), None);
+        // Two identical learned faces: ambiguous.
+        book.learn(3, a);
+        assert_eq!(book.identify(&a), None);
     }
 
     #[test]

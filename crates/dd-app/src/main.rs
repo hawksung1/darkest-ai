@@ -228,6 +228,11 @@ struct Session {
     /// last actor that was stable for 3 reads.
     actor_streak: (Option<u8>, u8),
     stable_actor: Option<u8>,
+    /// Portraits learned this run, the last portrait read, and the source
+    /// of the last screen actor decision.
+    portraits: screen::PortraitBook,
+    last_portrait: Option<screen::Portrait>,
+    actor_source: &'static str,
     /// When advice was last recomputed for an HP-only screen change.
     last_hp_advice: Instant,
     /// Save every Nth captured frame as PNG under out-dir/capture (0 = off).
@@ -298,6 +303,9 @@ impl Session {
             cache: std::collections::HashMap::new(),
             last_hp_advice: Instant::now(),
             actor_streak: (None, 0),
+            portraits: screen::PortraitBook::default(),
+            last_portrait: None,
+            actor_source: "none",
             stable_actor: None,
             dump_every: args.dump_frames,
             dump_count: 0,
@@ -360,6 +368,65 @@ impl Session {
     }
 
     /// A new screen reading (only kept when its coarse key changed).
+    /// Combines the two screen signals for the acting hero (the debounced
+    /// bracket in `r`, and the skill-bar portrait matched against
+    /// portraits learned this run) with the save, and returns the rank to
+    /// use (`None` = unsure: the save decides) and the source name.
+    ///
+    /// * Learning: when the bracket and the save's next actor name the same
+    ///   hero and the portrait is stable, the portrait is learned for that
+    ///   hero (two independent signals agree).
+    /// * A hero the save says has just acted is treated as stale (the
+    ///   screen still shows them during the animation): unsure.
+    /// * Bracket and portrait disagree: unsure.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn decide_actor(&mut self, r: &ScreenRead) -> (Option<u8>, &'static str) {
+        let Some(w) = &self.save else {
+            return (None, "no_save");
+        };
+        let snap = &w.snapshot;
+        let party: Vec<i32> = snap.heroes.iter().take(4).map(|h| h.guid).collect();
+        let rank_of = |g: i32| party.iter().position(|&x| x == g).map(|i| i as u8 + 1);
+        // Portrait stability (2 consecutive close reads).
+        let stable_portrait = match (r.portrait, self.last_portrait) {
+            (Some(p), Some(q)) => (screen::portrait_distance(&p, &q) <= 6.0).then_some(p),
+            _ => None,
+        };
+        self.last_portrait = r.portrait;
+        let save_next = match live::next_actor(snap) {
+            Ok(live::NextActor::Hero { guid, .. }) => Some(guid),
+            _ => None,
+        };
+        let just_acted = (snap.before_turn_save == Some(false))
+            .then_some(snap.current_turn)
+            .flatten()
+            .and_then(|t| snap.initiative_by_value().get(t as usize).map(|s| s.unit))
+            .and_then(|u| match u {
+                dd_save::views::UnitKey::Hero(g) => Some(g),
+                dd_save::views::UnitKey::Enemy(_) => None,
+            });
+        let bracket = r.acting_hero_rank;
+        if let (Some(p), Some(b), Some(g)) = (stable_portrait, bracket, save_next)
+            && rank_of(g) == Some(b)
+        {
+            self.portraits.learn(g, p);
+        }
+        let by_portrait = stable_portrait
+            .and_then(|p| self.portraits.identify(&p))
+            .and_then(rank_of);
+        let (pick, source) = match (by_portrait, bracket) {
+            (Some(p), Some(b)) if p == b => (Some(p), "portrait+bracket"),
+            (Some(_), Some(_)) => (None, "unsure_conflict"),
+            (Some(p), None) => (Some(p), "portrait"),
+            (None, Some(b)) => (Some(b), "bracket"),
+            (None, None) => (None, "none"),
+        };
+        match pick {
+            Some(rk) if just_acted.and_then(rank_of) == Some(rk) => (None, "unsure_stale"),
+            other => (other, source),
+        }
+    }
+
     /// Saves the captured frame when frame dumps are on (BGRA in, PNG out).
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn maybe_dump(&mut self, bgra: &[u8], w: u32, h: u32, read: &ScreenRead) {
@@ -411,6 +478,9 @@ impl Session {
         } else {
             self.stable_actor = r.acting_hero_rank;
         }
+        let (actor, source) = self.decide_actor(&r);
+        r.acting_hero_rank = actor;
+        self.actor_source = source;
         let key = r.key();
         if self.screen_key == Some(key) {
             if let Some(s) = &mut self.screen {
@@ -482,6 +552,12 @@ impl Session {
         rec.latency
             .push(("advise", t.elapsed().as_secs_f32() * 1000.0));
         rec.precomputed = hit;
+        rec.actor_source = if screen.is_some() {
+            self.actor_source
+        } else {
+            "save"
+        };
+        rec.portraits_learned = self.portraits.len();
         // With a recent screen reading, the panel shows only while the
         // battle screen is visible (play-test: a "waiting" save written at
         // battle end put the panel over the victory loot window).
