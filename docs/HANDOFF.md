@@ -65,7 +65,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 9. If both burn and P1b fail in the PoC: P2 (training-only Python) or P3 (rules + search).
 
 ## Codex (WSL primary, plugin optional)
-- Status: WSL Codex (`codex-cli 0.175.0`, ChatGPT login) verified 2026-12-11 by a rustdoc pilot (PR #4, ~60 s, ~50k Codex tokens, 0 fmt/clippy/test issues). Procedure, settings, privacy, prompt template: `docs/codex-wsl.md`; policy: `CLAUDE.md` "Codex routing". No cargo in WSL (Claude verifies); Gemini not installed (optional, user installs). The Claude plugin route (`docs/codex-integration.md`) is optional and not installed.
+- Status: WSL Codex (`codex-cli 0.175.0`, ChatGPT login) verified 2026-12-11 by a rustdoc pilot (PR #4, ~60 s, ~50k Codex tokens, 0 fmt/clippy/test issues; 28 diff lines, below break-even: Claude saved only ~5-10k tokens, Claude-side overhead not measured). Procedure, settings, privacy, prompt template: `docs/codex-wsl.md`; policy: `CLAUDE.md` "Codex routing". No cargo in WSL (Claude verifies); Gemini not installed (optional, user installs). The Claude plugin route (`docs/codex-integration.md`) is optional and not installed.
 
 ## Next steps (in order)
 1. Collect and commit the in-flight research docs; review them (opus/high QA where needed).
