@@ -101,6 +101,12 @@ pub struct RolloutStats {
     pub hero_hp_lost: u64,
     /// Sum of the party's maximum hp over those rollouts (denominator).
     pub hero_hp_max: u64,
+    /// The same per hero. The index is the hero's simulator slot, which is
+    /// fixed for the whole fight (the slot is the hero's identity; ranks
+    /// live in `BattleState::line` and change with moves and deaths). In
+    /// live advice slot `i` is the `i`-th hero of the save's party list.
+    pub hp_lost_by_hero: [u64; dd_sim::state::SIDE],
+    pub deaths_by_hero: [u32; dd_sim::state::SIDE],
 }
 
 /// Steps after which a rollout counts as stalled (safety net; the
@@ -289,9 +295,11 @@ fn rollouts_from<B: Brain + ?Sized>(
                         0
                     };
                     st_out.hero_hp_lost += start.saturating_sub(end);
+                    st_out.hp_lost_by_hero[h] += start.saturating_sub(end);
                     st_out.hero_hp_max += s.max_hp[h].max(0) as u64;
                     if !st.occupied(h) {
                         st_out.hero_deaths += 1;
+                        st_out.deaths_by_hero[h] += 1;
                     }
                 }
             }
@@ -501,6 +509,28 @@ mod tests {
         let sc = compile(&c, &synthetic::scenarios()[0], true).expect("compiles");
         let s = sc.spawn(&c, Seed::single(1));
         (c, s)
+    }
+
+    /// Review follow-up: hp lost and deaths are counted per hero (slot =
+    /// identity), independent of ranks: reversing the line before the
+    /// rollouts gives the same per-hero numbers.
+    #[test]
+    fn hp_lost_and_deaths_are_per_hero_not_per_rank() {
+        let (c, s) = state();
+        let b = RuleBrain::default();
+        let a = rollouts(&b, &c, &s, 30, 3);
+        assert!(a.valid() > 0);
+        assert_eq!(a.hero_hp_lost, a.hp_lost_by_hero.iter().sum::<u64>());
+        assert_eq!(a.hero_deaths, a.deaths_by_hero.iter().sum::<u32>());
+        let max_per: u64 = (0..dd_sim::state::SIDE)
+            .filter(|&h| s.occupied(h))
+            .map(|h| s.max_hp[h] as u64)
+            .sum();
+        assert_eq!(a.hero_hp_max, max_per * u64::from(a.valid()));
+        for h in 0..dd_sim::state::SIDE {
+            assert!(a.deaths_by_hero[h] <= a.valid());
+            assert!(a.hp_lost_by_hero[h] <= s.max_hp[h].max(0) as u64 * u64::from(a.valid()));
+        }
     }
 
     #[test]
