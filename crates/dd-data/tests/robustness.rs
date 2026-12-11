@@ -466,7 +466,21 @@ fn loader_never_writes_to_the_install() {
                 if m.is_dir() {
                     stack.push(e.path());
                 }
-                out.push((e.path(), m.len(), m.modified().unwrap()));
+                // NTFS refreshes a directory's timestamp as cached in the
+                // directory listing lazily (the first time a child is opened,
+                // not when it is created), so a directory's mtime read through
+                // `read_dir` can change across a read-only pass. Directories
+                // are therefore compared by path only on Windows; any create,
+                // remove or rename inside one still shows up as a path
+                // difference, and every file keeps its length and mtime check.
+                // Elsewhere directory mtimes stay in the comparison, which
+                // also catches a transient create-then-delete.
+                let mtime = if cfg!(windows) && m.is_dir() {
+                    std::time::SystemTime::UNIX_EPOCH
+                } else {
+                    m.modified().unwrap()
+                };
+                out.push((e.path(), m.len(), mtime));
             }
         }
         out.sort();
