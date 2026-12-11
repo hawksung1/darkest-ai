@@ -13,3 +13,4 @@ Rules:
 - The deliverable is one markdown file at the `docs/` path you were instructed to use (if none was given, append to `docs/phase0-recon.md`). Do not modify src/.
 - When appending to an existing doc, do not rewrite the whole file with Write; change only the needed parts with Edit.
 - Follow the procedure in `.claude/skills/dd1-data-research`.
+- Git: commit only inside your feature branch/worktree; push only that feature branch, and only when your lead asks; never push `main`/`develop`, never merge a PR.

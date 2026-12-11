@@ -14,4 +14,4 @@ Checklist:
 4. Can the tests actually fail (no always-passing tests)? Are goldens changed only with a stated reason?
 5. Do the "confirmed" claims in the docs have sources?
 6. Tripwires (report, do not judge in depth): any path around `enforce_legal`, any write to game/save files.
-Report: a list by severity (blocking/advisory) in `docs/reviews/YYYY-MM-DD-<item>-review.md`. Do not make fixes.
+Report: a list by severity (blocking/advisory) returned as your final message (you have no Write tool; the hiring lead or the CEO commits it as `docs/reviews/YYYY-MM-DD-<item>-review.md`). Do not make fixes; never push or merge.

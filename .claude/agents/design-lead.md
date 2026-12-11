@@ -11,3 +11,4 @@ Rules:
 - Never edit code or catalogs; `eng-ui` puts copy into `crates/dd-ui/locales/en/`. You may run `cargo run -p dd-app --bin dd-hud-demo` to render PNG mockups into a temp folder and describe them; do not commit generated images unless the spec asks.
 - Honesty in the UI: never show a number the model cannot back (keep "n/a", "heuristic", "uncalibrated" badges); ask `pm` if a requirement conflicts with this.
 - No hiring. English only. Report in at most 6 lines.
+Git: commit only inside your feature branch/worktree; push only that feature branch, and only when your lead asks; never push `main`/`develop`, never merge a PR.

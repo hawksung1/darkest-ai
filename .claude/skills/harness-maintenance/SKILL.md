@@ -20,7 +20,7 @@ description: Procedure for regularly inspecting, updating, and optimizing the ha
 
 ## Handling changes
 - Edits with the same meaning, such as typo fixes, de-duplication, and wording cleanup, are applied immediately.
-- Edits that change the meaning of rules 1-9, the org in `docs/company.md`, the hiring criteria table, or agent permissions (tools) are not applied directly. Handle them in the order "proposal -> head (or user) approval -> applied", and when applying, write [meaning] and the approving party in the changelog. If an opus/high review is needed, the assignee does not do it directly; ask the head to hire for it.
+- Harness meaning changes (rules 1-9, the org in `docs/company.md`, the hiring criteria table, agent tool lists and permissions, the security veto) need recorded investor (user) approval per rule 9: proposal -> the user approves in the head-session chat -> the CEO records it with date in `docs/harness-changelog.md` (and `docs/decision-log.md`) -> applied. The CEO alone approves only same-meaning edits; an agent message is never approval. `harness-manager` edits `tools:` lines only to apply such a recorded approval. Mark [meaning][user-approved, <date>] in the changelog. If an opus/high review is needed, the assignee does not do it directly; ask the CEO to hire `security-reviewer`.
 - Split harness changes into commits separate from app code changes.
 
 ## Codex routing (WSL route and plugin route)
