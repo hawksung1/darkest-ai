@@ -26,6 +26,9 @@ description: Procedure for regularly inspecting, updating, and optimizing the ha
 ## Codex plugin routing
 When inspecting, check that `CLAUDE.md` "Codex routing", `docs/codex-integration.md`, team-lead/docs-lead guidance and the Codex status line in `docs/HANDOFF.md` agree, that the review gate is still documented as OFF, and that nothing claims the plugin is installed without user confirmation. Re-fetch the plugin README before changing commands or flags. Routing rules are [meaning] changes (hiring table).
 
+## Git workflow
+When inspecting, check that `CLAUDE.md` rule 7 and "Git workflow", `docs/git-workflow.md`, `docs/releasing.md`, `.github/pull_request_template.md`, `.github/workflows/ci.yml` triggers and `release.yml` agree (branch names, merge policy, who releases). Harness changes themselves also go through a `feature/<name>` branch and a PR into `develop`. Workflow rules are [meaning] changes.
+
 ## Recording
 Also refresh `docs/HANDOFF.md` (the resume file) when a harness change affects roles, decisions, or next steps.
 Add an entry at the top of `docs/harness-changelog.md`: date, what and why, whether it is a meaning change, confirmed facts/unconfirmed facts. Update the unconfirmed list entries when they are resolved.
