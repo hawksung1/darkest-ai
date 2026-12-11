@@ -6,12 +6,12 @@
 //!
 //! ```text
 //! dd-save-dump persist.raid.json
-//! dd-save-dump --allow-profile-0 persist.roster.json   # a path through profile_0
 //! ```
 //!
 //! Copy the file out of the Steam folder first if you prefer: the tool also
-//! works on a copy. Paths through `profile_0` (normally your real campaign) are
-//! refused unless you pass `--allow-profile-0`.
+//! works on a copy. Paths through `profile_0` (the real campaign) are always
+//! refused (CLAUDE.md rule 1, D-052: `profile_0` is never opened or read);
+//! there is no override.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -21,9 +21,9 @@ use dd_save::folder::points_at_profile_zero;
 use dd_save::redact::{echoable_file_name, redacted_summary};
 use dd_save::{DecodeError, Document, SaveKind, fsio};
 
-const USAGE: &str = "usage: dd-save-dump [--allow-profile-0] <persist.*.json>\n\
+const USAGE: &str = "usage: dd-save-dump <persist.*.json>\n\
 Prints a redacted summary (no names, no Steam ids, no paths) of one Darkest Dungeon save file.\n\
-Read-only. Paths through profile_0 are refused unless --allow-profile-0 is given.";
+Read-only. Paths through profile_0 are always refused.";
 
 /// Set while the vendored decoder runs. It can panic on a damaged file; that
 /// panic is caught and reported as a normal error, so the default hook's
@@ -41,11 +41,9 @@ fn install_panic_hook() {
 
 fn main() -> ExitCode {
     install_panic_hook();
-    let mut allow_profile_0 = false;
     let mut file: Option<PathBuf> = None;
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {
-            Some("--allow-profile-0") => allow_profile_0 = true,
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -65,11 +63,8 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    if !allow_profile_0 && points_at_profile_zero(&path) {
-        eprintln!(
-            "refusing: the path goes through profile_0 (normally the real campaign).\n\
-             Copy the file elsewhere, or pass --allow-profile-0 to read it anyway (read-only)."
-        );
+    if points_at_profile_zero(&path) {
+        eprintln!("refusing: the path goes through profile_0 (the real campaign is never read).");
         return ExitCode::from(3);
     }
     match run(&path) {

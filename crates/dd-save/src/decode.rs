@@ -137,9 +137,22 @@ impl Document {
     /// Like [`Document::read`], retrying when the failure looks like a torn
     /// read (the game was writing while we read).
     pub fn read_with_retry(path: &Path, policy: RetryPolicy) -> Result<Document, DecodeError> {
+        Document::read_with_retry_opts(path, policy, false)
+    }
+
+    /// [`Document::read_with_retry`] with an explicit `profile_0` opt-in
+    /// for the handle's final-path check (see [`fsio::read_file_with`]).
+    pub fn read_with_retry_opts(
+        path: &Path,
+        policy: RetryPolicy,
+        allow_profile_0: bool,
+    ) -> Result<Document, DecodeError> {
         let mut attempt = 0;
         loop {
-            match Document::read(path) {
+            let read = fsio::read_file_with(path, allow_profile_0)
+                .map_err(DecodeError::Io)
+                .and_then(|b| Document::from_bytes(&b));
+            match read {
                 Ok(doc) => return Ok(doc),
                 Err(e) if e.is_retryable() && attempt < policy.retries => {
                     attempt += 1;

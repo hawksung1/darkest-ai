@@ -328,7 +328,8 @@ fn the_cli_prints_a_summary_without_the_path_and_guards_profile_zero() {
     assert!(!text.contains(scratch.to_str().unwrap()), "path leaked");
     assert!(!text.contains("Reynauld"), "hero name leaked");
 
-    // profile_0: refused with exit code 3 and no output unless explicitly allowed.
+    // profile_0: always refused with exit code 3 and no output; the former
+    // opt-in flag no longer exists (D-052).
     let out = Command::new(exe)
         .arg(zero_dir.join("persist.roster.json"))
         .output()
@@ -340,7 +341,8 @@ fn the_cli_prints_a_summary_without_the_path_and_guards_profile_zero() {
         .arg(zero_dir.join("persist.roster.json"))
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert_eq!(out.status.code(), Some(2), "unknown option");
+    assert!(out.stdout.is_empty());
 
     // Errors never echo the path; a missing file and a non-save file are failures.
     let missing = ok_dir.join("persist.nothing.json");
