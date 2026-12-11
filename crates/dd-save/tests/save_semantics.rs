@@ -355,6 +355,20 @@ fn snapshot_of_a_live_battle_joins_raid_and_roster() {
             .all(|h| h.stress.is_some() && h.in_roster)
     );
     assert_eq!(snap.heroes[0].class_id.as_deref(), Some("leper"));
+    // Equipment ranks and equipped skills (with their levels) for the Brain.
+    assert!(
+        snap.heroes
+            .iter()
+            .all(|h| h.weapon_rank.is_some() && h.armour_rank.is_some())
+    );
+    assert!(snap.heroes.iter().all(|h| {
+        !h.combat_skills.is_empty()
+            && h.combat_skills
+                .iter()
+                .all(|(id, lvl)| !id.is_empty() && lvl.is_some())
+    }));
+    // The abomination lists its beast-form skills too (7 here).
+    assert_eq!(snap.heroes[2].combat_skills.len(), 7);
     assert!(snap.heroes.iter().all(|h| h.initiative.is_some()));
 
     // Enemies: ids, hp, ranks, guids matching the initiative list.

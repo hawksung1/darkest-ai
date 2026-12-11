@@ -27,6 +27,7 @@ pub mod palette {
     pub const BADGE_BG: Rgba = Rgba(206, 118, 36, 235);
     pub const BADGE_TEXT: Rgba = Rgba(24, 16, 8, 255);
     pub const SECOND: Rgba = Rgba(205, 205, 215, 210);
+    pub const THIRD: Rgba = Rgba(196, 128, 76, 220);
     pub const DIVIDER: Rgba = Rgba(176, 138, 74, 90);
 }
 
@@ -164,7 +165,7 @@ impl Default for LayoutOptions {
             max_rows: 8,
             max_panel_width_frac: 0.42,
             min_scale: 0.85,
-            highlight_ranks: 2,
+            highlight_ranks: 3,
             draw_untrusted_anchors: false,
         }
     }
@@ -262,9 +263,10 @@ pub fn score_message(p: f32) -> Message {
     Message::new("hud-score").arg("value", format!("{p:.2}"))
 }
 
-fn row_value(kind: ScoreKind, p: f32) -> Message {
+fn row_value(kind: ScoreKind, p: f32, ci: Option<(f32, f32)>) -> Message {
     match kind {
         ScoreKind::Probability => pct_message(p),
+        ScoreKind::WinIfChosen => estimate_message(p, ci),
         ScoreKind::RuleScore | ScoreKind::RankOnly => score_message(p),
     }
 }
@@ -448,30 +450,59 @@ pub fn layout(
     let mut highlights = Vec::new();
     if anchors.trusted || opts.draw_untrusted_anchors {
         let t = FrameTransform::for_client(wf, hf, anchors.aspect);
-        for h in model.highlights(opts.highlight_ranks) {
+        let hl = model
+            .badges
+            .clone()
+            .unwrap_or_else(|| model.highlights(opts.highlight_ranks));
+        for h in hl {
+            // Unconfirmed positions are never drawn (review M-3).
+            if anchors.unverified.contains(&h.anchor) {
+                continue;
+            }
             let Some(nr) = anchors.get(h.anchor) else {
                 continue;
             };
             let r = t.rect(nr);
-            let (color, sw) = if h.rank == 1 {
-                (palette::GOLD, 3.0 * s)
-            } else {
-                (palette::SECOND, 2.0 * s)
+            let (color, sw) = match h.rank {
+                1 => (palette::GOLD, 3.0 * s),
+                2 => (palette::SECOND, 2.0 * s),
+                _ => (palette::THIRD, 2.0 * s),
             };
             b.rect(r, 6.0 * s, None, Some((color, sw.max(1.0))));
-            // Only a policy probability is shown as a percentage.
+            if !h.badge {
+                highlights.push(r);
+                continue;
+            }
+            // "rank · score", the score in the box's own unit: a percentage
+            // only for policy probabilities, a two-decimal number for rule
+            // scores (the box header says "rule score"), the rank alone
+            // when the Brain gives no score.
             let label = match (model.score_kind, h.prob.and_then(sane_unit)) {
                 (ScoreKind::Probability, Some(p)) => {
                     format!("{} · {}", h.rank, cat.tr(&pct_message(p)))
+                }
+                (ScoreKind::WinIfChosen, Some(p)) => {
+                    format!("{} · {}", h.rank, cat.tr(&estimate_message(p, h.ci95)))
+                }
+                (ScoreKind::RuleScore, Some(p)) => {
+                    format!("{} · {}", h.rank, cat.tr(&score_message(p)))
                 }
                 _ => h.rank.to_string(),
             };
             let bh = (18.0 * s).round();
             let tw = fonts.measure(&label, (SMALL_PX * s).round().max(6.0), Weight::SemiBold);
-            // Above the target; below it when that would leave the screen.
+            // Above the target; below it when that would leave the screen;
+            // inside the target's top when the panel would cover it there
+            // (play-test: the panel hid the badges of enemy ranks 3-4).
             let mut by = (r.y - bh - 2.0 * s).round();
             if by < 0.0 {
                 by = (r.bottom() + 2.0 * s).round();
+            }
+            let under_panel = |y: f32| {
+                r.x < panel.right() && r.right() > panel.x && y < panel.bottom() && y + bh > panel.y
+            };
+            if under_panel(by) {
+                by = (r.y + 2.0 * s).round().max(panel.bottom() + 2.0 * s);
             }
             let badge = PxRect::new(
                 r.x.round().clamp(0.0, (wf - tw - 12.0 * s).max(0.0)),
@@ -629,6 +660,7 @@ pub fn layout(
     let hint_key = match model.score_kind {
         ScoreKind::Probability => "hud-actions-hint",
         ScoreKind::RuleScore => "hud-actions-hint-rule",
+        ScoreKind::WinIfChosen => "hud-actions-hint-win",
         ScoreKind::RankOnly => "hud-actions-hint-rank",
     };
     let hint = b.text_right(
@@ -712,7 +744,7 @@ pub fn layout(
             num_w,
         );
         let pct = match prob {
-            Some(p) => cat.tr(&row_value(model.score_kind, p)),
+            Some(p) => cat.tr(&row_value(model.score_kind, p, a.ci95)),
             None => cat.tr(&"win-na".into()),
         };
         b.text_right(&pct, right, y, band, BODY_PX, weight, color, pct_w);
@@ -1122,11 +1154,11 @@ mod tests {
         assert!(!t.contains(&"46%".to_owned()));
         assert!(t.iter().any(|s| s.starts_with("heuristic +0.42")), "{t:?}");
         assert!(t.iter().all(|s| !s.starts_with("value ")));
-        // Highlight badges show the rank only.
-        assert!(
-            t.iter()
-                .all(|s| !s.contains(" · 0.") && !s.contains(" · 46"))
-        );
+        // Badges carry the rule score as a plain number, never as a
+        // percentage (user requirement 2026-12-11: every highlighted
+        // clickable shows its number; review M-2: no "%" for rule scores).
+        assert!(t.contains(&"1 · 0.46".to_owned()), "{t:?}");
+        assert!(t.iter().all(|s| !s.contains(" · 46")));
         // Win probabilities are unaffected (separate, uncalibrated).
         assert!(t.contains(&"83%".to_owned()));
         assert!(t.contains(&"uncalibrated".to_owned()));

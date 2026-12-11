@@ -11,7 +11,15 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - Windows CI job builds `dd-advisor`, `dd-hud-demo`, `dd-data-check`, `dd-save-dump` and uploads the `windows-tools` artifact.
 - Git flow (`main`/`develop`/`feature/*`), PR template, `CHANGELOG.md`, release workflow and docs (`docs/git-workflow.md`, `docs/releasing.md`; D-045).
 
+### Added (advice mode, PR #8)
+- `dd-advisor advise`: read-only advice from a spare save slot (never `profile_0`), `--overlay` HUD over the game window, `--once` for save copies, per-decision `advice.jsonl` and PNG frames (D-052).
+- Screen reader as the fast live source (GDI capture + pixel probes, no memory reading) fused with the save, screen-vs-save validation log (D-056, proposed).
+- HUD: badges on the top-3 clickables per click step (choose skill / choose target), plan line, clickable registry per screen context, measured 1280x720 layout (D-055); every number is P(win | action), headline = best badge.
+- CI prints SHA-256 of the Windows tools.
+
 ### Changed
+- CLAUDE.md rule 1: live read-only reads of spare slots and local play logs allowed (D-052).
+- Overlay stays over the game when it loses focus; hides only when minimized/closed.
 - Harness moved from Python to Rust/cargo (D-044); working language is English (D-040).
 - `dd-data` parser fixed against 400 real game files (101 errors to 0; `--strict` passes).
 - HUD review fixes (QA M-1..M-8); hotkey design D-039 revised (proposed, pending user).

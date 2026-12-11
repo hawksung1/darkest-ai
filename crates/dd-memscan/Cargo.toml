@@ -1,0 +1,39 @@
+[package]
+name = "dd-memscan"
+description = "Read-only memory reader for the running game (value scan, signature scan, invariant checks); no writes, no injection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Type-check the Win32 reader on a non-Windows host (check/clippy only).
+win32-typecheck = ["dep:windows-sys"]
+
+[dependencies]
+# Spare-slot saves (read-only; profile_0 refused) as the reference values.
+dd-save.workspace = true
+windows-sys = { workspace = true, optional = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[[bin]]
+name = "dd-memscan"
+path = "src/bin/dd-memscan.rs"
+
+[lints]
+workspace = true

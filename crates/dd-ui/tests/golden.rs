@@ -238,3 +238,54 @@ fn hud_occupies_the_same_share_of_screen_at_each_resolution() {
         "{a} {b}"
     );
 }
+
+/// The measured DD1 layout (`AnchorSet::dd1_16x9`) with the sample model:
+/// top-3 actions outlined (gold, silver, bronze), exactly one "rank · score"
+/// badge per action on the clickable the player ends on, nothing else
+/// labeled. Scene snapshots at 1280x720 (the measured size) and 1920x1080
+/// (same relative spots), compared exactly; `DD_UI_BLESS=1` regenerates.
+#[test]
+fn dd1_layout_badges_match_goldens() {
+    for (name, w, h) in [
+        ("dd1_1280x720", 1280u32, 720u32),
+        ("dd1_1920x1080", 1920, 1080),
+    ] {
+        let sc = layout(
+            &HudModel::sample(),
+            &Catalog::english(),
+            &FontSet::embedded(),
+            &AnchorSet::dd1_for_client(w, h),
+            w,
+            h,
+            &LayoutOptions::default(),
+        );
+        let badges = sc
+            .snapshot()
+            .lines()
+            .filter(|l| l.starts_with("text") && l.contains("#181008ff") && l.contains(" · "))
+            .count();
+        assert!(badges <= 3, "{name}: {badges} badges");
+        // Only the measured size draws (review M-3); 1080p draws nothing.
+        assert_eq!(!sc.highlights.is_empty(), w == 1280, "{name}");
+        let path = golden_dir().join(format!("{name}.scene.txt"));
+        let snap = sc.snapshot();
+        if std::env::var_os("DD_UI_BLESS").is_some() {
+            std::fs::write(&path, &snap).expect("write golden");
+        }
+        let want = std::fs::read_to_string(&path)
+            .expect("golden missing; run with DD_UI_BLESS=1")
+            .replace("\r\n", "\n");
+        assert_eq!(snap, want, "{name}");
+    }
+    // A non-16:9 client gets no highlights at all (no calibration).
+    let sc = layout(
+        &HudModel::sample(),
+        &Catalog::english(),
+        &FontSet::embedded(),
+        &AnchorSet::dd1_for_client(2560, 1080),
+        2560,
+        1080,
+        &LayoutOptions::default(),
+    );
+    assert!(sc.highlights.is_empty());
+}
