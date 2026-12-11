@@ -1,0 +1,400 @@
+//! [`BattleSnapshot`]: an owned, self-contained picture of the battle as the
+//! game last wrote it, built for the HUD and for Brain input.
+//!
+//! It joins `persist.raid` (enemies, initiative, round, turn, party order) with
+//! `persist.roster` (hero hit points and stress) and copies everything out of the
+//! documents, so it can be sent to another thread and compared with `==`
+//! (consecutive writes that changed nothing compare equal).
+//!
+//! # What it is not (read before relying on it)
+//!
+//! * **Write timing is unverified.** Nobody has yet measured when the game
+//!   rewrites `persist.raid.json` and `persist.roster.json` during a battle
+//!   (experiments E3/E4 in `docs/phase0-recon.md`). The snapshot is whatever the
+//!   files held when read, which may lag the screen by an action or a round, and
+//!   the two files may come from different write instants. Orak waits a fixed
+//!   0.7 s after an action before reading, and calls turn order unreliable
+//!   (`docs/research/orak-dd1-state.md`). Use [`BattleSnapshot::status`],
+//!   [`BattleSnapshot::before_turn_save`] and the watcher's change times, and do
+//!   not present the result as "live" without checking them.
+//! * **No current actor.** `currentturn` is returned as stored
+//!   ([`BattleSnapshot::current_turn`]); which unit it designates is unverified,
+//!   so no unit is marked as acting.
+//! * **Positions are list positions.** Hero `rank` is the 1-based place in
+//!   `party.heroes`, enemy `rank` the 1-based place in `battle.enemies`, front
+//!   first. That order is taken from Orak and the community editors and has
+//!   not been checked against the screen; after a death or a summon the game may
+//!   leave gaps or reorder (unverified). Ranks above 4 are `None`.
+//! * **No maximum hit points** (the save does not store them; they follow from
+//!   class, level, armour and quirks, which is the data crate's job) and no
+//!   player text: hero and monster display names are not copied.
+//! * Initiative values are floats read from integer bits (see
+//!   [`InitiativeEntry`]); whether the game orders turns by descending value is
+//!   unverified, so [`BattleSnapshot::initiative_by_value`] is a convenience
+//!   sort, not the game's order.
+//!
+//! Anything unreadable is `None` or listed in [`BattleSnapshot::issues`]; nothing
+//! is defaulted.
+
+use super::raid::BuffView;
+use super::{BattleView, RaidView, RosterView, SkillCooldown};
+
+/// How far the snapshot can be trusted to describe a running battle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotStatus {
+    /// `inbattle` is true and a `battle` block exists.
+    Live,
+    /// `inbattle` is true but there is no `battle` block (inconsistent file,
+    /// perhaps caught mid-write): treat as unreadable.
+    InBattleWithoutBlock,
+    /// `inbattle` is false and a `battle` block remains from an earlier fight.
+    /// The units listed are **stale**; do not advise on them.
+    StaleBlock,
+    /// `inbattle` is false and there is no `battle` block.
+    NotInBattle,
+    /// `inbattle` could not be read.
+    Unknown,
+}
+
+/// A unit in an initiative list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UnitKey {
+    /// A hero by roster guid.
+    Hero(i32),
+    /// A monster by battle guid.
+    Enemy(i32),
+}
+
+/// Why part of the snapshot is missing or doubtful.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapshotIssue {
+    /// No roster was supplied: hero hp and stress are unknown.
+    RosterMissing,
+    /// A party guid has no roster entry.
+    HeroNotInRoster(i32),
+    /// `party.heroes` could not be read.
+    PartyUnreadable,
+    /// An enemy has no readable `battle_guid`, so it cannot be matched to the
+    /// initiative list.
+    EnemyWithoutGuid {
+        /// Index of the enemy in `snapshot.enemies`.
+        index: usize,
+    },
+    /// An initiative entry names a unit the party or the enemies do not contain.
+    InitiativeUnitUnknown(UnitKey),
+    /// A hero or monster appears in the initiative list more than once.
+    InitiativeDuplicate(UnitKey),
+}
+
+/// A buff or debuff, copied out of an actor's `buff_group`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnapshotBuff {
+    /// `id` (often empty for skill-applied buffs).
+    pub id: Option<String>,
+    /// `stat_type` as stored.
+    pub stat_type: Option<i32>,
+    /// `stat_sub_type`.
+    pub stat_sub_type: Option<String>,
+    /// `amount`.
+    pub amount: Option<f32>,
+    /// `duration` (-1 for none).
+    pub duration: Option<i32>,
+    /// `duration_type`.
+    pub duration_type: Option<String>,
+    /// `source_guid`.
+    pub source_guid: Option<i32>,
+}
+
+impl SnapshotBuff {
+    fn from_view(b: &BuffView<'_>) -> Self {
+        SnapshotBuff {
+            id: b.id().map(str::to_owned),
+            stat_type: b.stat_type(),
+            stat_sub_type: b.stat_sub_type().map(str::to_owned),
+            amount: b.amount(),
+            duration: b.duration(),
+            duration_type: b.duration_type().map(str::to_owned),
+            source_guid: b.source_guid(),
+        }
+    }
+}
+
+/// One hero of the party.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnapshotHero {
+    /// 0-based place in `party.heroes`.
+    pub index: usize,
+    /// 1-based rank (1 = front) for the first four places, else `None`. See the
+    /// module docs on positions.
+    pub rank: Option<u8>,
+    /// Roster guid.
+    pub guid: i32,
+    /// Class id (`crusader`, ...) from the roster; `None` if the roster has no
+    /// such hero.
+    pub class_id: Option<String>,
+    /// Absolute current hit points from the roster.
+    pub hp: Option<f32>,
+    /// Stress from the roster.
+    pub stress: Option<f32>,
+    /// `actor.stunned` as stored.
+    pub stunned: Option<i32>,
+    /// `actor.performing_turn` as stored (meaning unverified).
+    pub performing_turn: Option<i32>,
+    /// Active buffs and debuffs from the roster actor.
+    pub buffs: Vec<SnapshotBuff>,
+    /// Initiative value from `battle.initiative.heroes`, if listed.
+    pub initiative: Option<f32>,
+    /// `is_bonus` of the initiative entry, if listed.
+    pub initiative_is_bonus: Option<bool>,
+    /// Whether the roster had an entry for this guid.
+    pub in_roster: bool,
+}
+
+/// One monster of `battle.enemies`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnapshotEnemy {
+    /// 0-based place in `battle.enemies` (file order).
+    pub index: usize,
+    /// 1-based rank (1 = front) for the first four places, else `None`. See the
+    /// module docs on positions.
+    pub rank: Option<u8>,
+    /// The key of the entry in `enemies`.
+    pub slot: u64,
+    /// `battle_guid`: matches the initiative list.
+    pub battle_guid: Option<i32>,
+    /// Monster id (`cultist_acolyte_D`, ...).
+    pub monster_class: Option<String>,
+    /// Absolute current hit points.
+    pub hp: Option<f32>,
+    /// `actor.stunned` as stored.
+    pub stunned: Option<i32>,
+    /// `actor.performing_turn` as stored (meaning unverified).
+    pub performing_turn: Option<i32>,
+    /// Active buffs and debuffs.
+    pub buffs: Vec<SnapshotBuff>,
+    /// Skills on cooldown (`None` if the arrays are missing or disagree).
+    pub cooldowns: Option<Vec<SkillCooldown>>,
+    /// Initiative value from `battle.initiative.monsters`, if listed.
+    pub initiative: Option<f32>,
+    /// `is_bonus` of the initiative entry, if listed.
+    pub initiative_is_bonus: Option<bool>,
+}
+
+/// One entry of the initiative lists, with the unit it refers to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InitiativeSlot {
+    /// Who.
+    pub unit: UnitKey,
+    /// The value, read from integer bits as a float.
+    pub value: Option<f32>,
+    /// `is_bonus`.
+    pub is_bonus: Option<bool>,
+}
+
+/// The battle as last written (see the module docs for every caveat).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BattleSnapshot {
+    /// Whether this describes a running battle.
+    pub status: SnapshotStatus,
+    /// `battle.round`.
+    pub round: Option<i32>,
+    /// `battle.currentturn` as stored (meaning unverified).
+    pub current_turn: Option<i32>,
+    /// `battle.before_turn_save`.
+    pub before_turn_save: Option<bool>,
+    /// `battle.party_surprised`.
+    pub party_surprised: Option<bool>,
+    /// `battle.monsters_surprised`.
+    pub monsters_surprised: Option<bool>,
+    /// `battle.retreatattempts`.
+    pub retreat_attempts: Option<i32>,
+    /// `battle.round_stall_count`.
+    pub round_stall_count: Option<i32>,
+    /// `torchlight`.
+    pub torchlight: Option<f32>,
+    /// The party, in `party.heroes` order.
+    pub heroes: Vec<SnapshotHero>,
+    /// The monsters, in `battle.enemies` order.
+    pub enemies: Vec<SnapshotEnemy>,
+    /// Initiative entries as stored: the heroes' list, then the monsters' list.
+    pub initiative: Vec<InitiativeSlot>,
+    /// Game build that wrote `persist.raid.json`.
+    pub raid_build: Option<u16>,
+    /// Game build that wrote `persist.roster.json` (`None` without a roster).
+    pub roster_build: Option<u16>,
+    /// What could not be joined or looked inconsistent.
+    pub issues: Vec<SnapshotIssue>,
+}
+
+impl BattleSnapshot {
+    /// Build a snapshot from a raid and, for hero hp/stress, a roster. Pass the
+    /// builds ([`Document::build`](crate::Document::build)) of the two documents
+    /// through [`BattleSnapshot::with_builds`] if you want them recorded.
+    pub fn new(raid: &RaidView<'_>, roster: Option<&RosterView<'_>>) -> BattleSnapshot {
+        let battle = raid.battle();
+        let status = match (raid.in_battle(), battle.is_some()) {
+            (Some(true), true) => SnapshotStatus::Live,
+            (Some(true), false) => SnapshotStatus::InBattleWithoutBlock,
+            (Some(false), true) => SnapshotStatus::StaleBlock,
+            (Some(false), false) => SnapshotStatus::NotInBattle,
+            (None, _) => SnapshotStatus::Unknown,
+        };
+        let mut issues = Vec::new();
+        if roster.is_none() {
+            issues.push(SnapshotIssue::RosterMissing);
+        }
+        let initiative_heroes = battle
+            .as_ref()
+            .map(BattleView::initiative_heroes)
+            .unwrap_or_default();
+        let initiative_monsters = battle
+            .as_ref()
+            .map(BattleView::initiative_monsters)
+            .unwrap_or_default();
+
+        let mut heroes = Vec::new();
+        match raid.party_roster_guids() {
+            None => issues.push(SnapshotIssue::PartyUnreadable),
+            Some(guids) => {
+                for (index, &guid) in guids.iter().enumerate() {
+                    let hero = roster.and_then(|r| r.hero(guid));
+                    if roster.is_some() && hero.is_none() {
+                        issues.push(SnapshotIssue::HeroNotInRoster(guid));
+                    }
+                    let init = initiative_heroes.iter().find(|e| e.guid == Some(guid));
+                    heroes.push(SnapshotHero {
+                        index,
+                        rank: rank_of(index),
+                        guid,
+                        class_id: hero.and_then(|h| h.class_id()).map(str::to_owned),
+                        hp: hero.and_then(|h| h.current_hp()),
+                        stress: hero.and_then(|h| h.stress()),
+                        stunned: hero.and_then(|h| h.stunned()),
+                        performing_turn: hero.and_then(|h| h.performing_turn()),
+                        buffs: hero
+                            .map(|h| h.buffs().iter().map(SnapshotBuff::from_view).collect())
+                            .unwrap_or_default(),
+                        initiative: init.and_then(|e| e.initiative),
+                        initiative_is_bonus: init.and_then(|e| e.is_bonus),
+                        in_roster: hero.is_some(),
+                    });
+                }
+            }
+        }
+
+        let mut enemies = Vec::new();
+        if let Some(battle) = &battle {
+            for (index, e) in battle.enemies().iter().enumerate() {
+                let guid = e.battle_guid();
+                if guid.is_none() {
+                    issues.push(SnapshotIssue::EnemyWithoutGuid { index });
+                }
+                let init =
+                    guid.and_then(|g| initiative_monsters.iter().find(|i| i.guid == Some(g)));
+                enemies.push(SnapshotEnemy {
+                    index,
+                    rank: rank_of(index),
+                    slot: e.slot(),
+                    battle_guid: guid,
+                    monster_class: e.monster_class().map(str::to_owned),
+                    hp: e.current_hp(),
+                    stunned: e.stunned(),
+                    performing_turn: e.performing_turn(),
+                    buffs: e.buffs().iter().map(SnapshotBuff::from_view).collect(),
+                    cooldowns: e.skill_cooldowns(),
+                    initiative: init.and_then(|i| i.initiative),
+                    initiative_is_bonus: init.and_then(|i| i.is_bonus),
+                });
+            }
+        }
+
+        let mut initiative = Vec::new();
+        for (entries, hero_side) in [(&initiative_heroes, true), (&initiative_monsters, false)] {
+            for entry in entries {
+                let Some(guid) = entry.guid else { continue };
+                let unit = if hero_side {
+                    UnitKey::Hero(guid)
+                } else {
+                    UnitKey::Enemy(guid)
+                };
+                let known = if hero_side {
+                    heroes.iter().any(|h| h.guid == guid)
+                } else {
+                    enemies.iter().any(|e| e.battle_guid == Some(guid))
+                };
+                if !known {
+                    issues.push(SnapshotIssue::InitiativeUnitUnknown(unit));
+                }
+                if initiative.iter().any(|s: &InitiativeSlot| s.unit == unit) {
+                    issues.push(SnapshotIssue::InitiativeDuplicate(unit));
+                }
+                initiative.push(InitiativeSlot {
+                    unit,
+                    value: entry.initiative,
+                    is_bonus: entry.is_bonus,
+                });
+            }
+        }
+
+        BattleSnapshot {
+            status,
+            round: battle.as_ref().and_then(BattleView::round),
+            current_turn: battle.as_ref().and_then(BattleView::current_turn),
+            before_turn_save: battle.as_ref().and_then(BattleView::before_turn_save),
+            party_surprised: battle.as_ref().and_then(BattleView::party_surprised),
+            monsters_surprised: battle.as_ref().and_then(BattleView::monsters_surprised),
+            retreat_attempts: battle.as_ref().and_then(BattleView::retreat_attempts),
+            round_stall_count: battle.as_ref().and_then(BattleView::round_stall_count),
+            torchlight: raid.torchlight(),
+            heroes,
+            enemies,
+            initiative,
+            raid_build: None,
+            roster_build: None,
+            issues,
+        }
+    }
+
+    /// Record the builds of the documents the views were made from.
+    #[must_use]
+    pub fn with_builds(mut self, raid_build: Option<u16>, roster_build: Option<u16>) -> Self {
+        self.raid_build = raid_build;
+        self.roster_build = roster_build;
+        self
+    }
+
+    /// Whether the files say a battle is running ([`SnapshotStatus::Live`]).
+    /// This is a statement about the file contents, **not** a guarantee that the
+    /// numbers match the screen (see the module docs on write timing).
+    pub fn is_live(&self) -> bool {
+        self.status == SnapshotStatus::Live
+    }
+
+    /// The initiative entries sorted by value, highest first; entries without a
+    /// readable value go last, equal values keep their stored order. A
+    /// convenience view only: that the game acts in this order is unverified.
+    pub fn initiative_by_value(&self) -> Vec<InitiativeSlot> {
+        let mut slots = self.initiative.clone();
+        slots.sort_by(|a, b| match (a.value, b.value) {
+            (Some(x), Some(y)) => y.total_cmp(&x),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        });
+        slots
+    }
+
+    /// Enemies still listed with positive hit points, in list order. Dead
+    /// monsters may linger in the file until the game removes them (unverified),
+    /// so this filters on hp only; an enemy with unreadable hp is **not**
+    /// included.
+    pub fn enemies_with_positive_hp(&self) -> impl Iterator<Item = &SnapshotEnemy> {
+        self.enemies
+            .iter()
+            .filter(|e| e.hp.is_some_and(|hp| hp > 0.0))
+    }
+}
+
+fn rank_of(index: usize) -> Option<u8> {
+    (index < 4).then(|| index as u8 + 1)
+}

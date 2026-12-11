@@ -31,12 +31,69 @@ impl<'a> MapView<'a> {
         self.root
     }
 
-    /// `map.bounds`: `[min_x, max_x, min_y, max_y]` in map-grid units.
+    /// `map.bounds` **exactly as decoded**: `[min_x, max_x, min_y, max_y]` in
+    /// map-grid units when the game wrote real bounds.
+    ///
+    /// Do not use these numbers without checking them: the tutorial map of build
+    /// 28385 stores 16 bytes of ASCII text here (the decoder reads them
+    /// faithfully as four meaningless floats such as `6.8e-33`; the bytes look
+    /// like leftover memory, not a different format). Use
+    /// [`MapView::grid_bounds`] for validated bounds, or
+    /// [`MapView::tile_extent`] for the extent computed from the tiles.
     pub fn bounds(&self) -> Option<&'a [f32]> {
         match self.map()?.get("bounds")? {
             Value::FloatVec(v) => Some(v),
             _ => None,
         }
+    }
+
+    /// How to read the stored `map.bounds`; see [`BoundsReading`].
+    pub fn bounds_reading(&self) -> BoundsReading {
+        match self.bounds() {
+            None => BoundsReading::Missing,
+            Some(v) => match GridBounds::from_floats(v) {
+                Some(b) => BoundsReading::Valid(b),
+                None => BoundsReading::Implausible,
+            },
+        }
+    }
+
+    /// The stored `map.bounds` if they are plausible grid bounds (four finite
+    /// whole numbers, `min <= max`, each at most 512 in magnitude), else `None`.
+    /// Real maps store whole numbers such as `[-9, 9, -6, 7]` [confirmed on the
+    /// one upstream fixture]; garbage like the tutorial's fails the check
+    /// instead of being returned.
+    pub fn grid_bounds(&self) -> Option<GridBounds> {
+        match self.bounds_reading() {
+            BoundsReading::Valid(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// The extent of all static tile positions (`mappos`) over all areas, as
+    /// bounds. In the one fixture with valid stored bounds this equals them
+    /// exactly (`[-9, 9, -6, 7]`), so it is a derived substitute when the stored
+    /// bounds are [`BoundsReading::Implausible`]; it is **derived, not stored**.
+    /// `None` when no tile has a plausible position.
+    pub fn tile_extent(&self) -> Option<GridBounds> {
+        let mut extent: Option<[f32; 4]> = None;
+        for area in self.areas() {
+            for tile in area.tiles() {
+                let Some(&[x, y]) = tile.map_position() else {
+                    continue;
+                };
+                if !x.is_finite() || !y.is_finite() {
+                    continue;
+                }
+                extent = Some(match extent {
+                    None => [x, x, y, y],
+                    Some([min_x, max_x, min_y, max_y]) => {
+                        [min_x.min(x), max_x.max(x), min_y.min(y), max_y.max(y)]
+                    }
+                });
+            }
+        }
+        GridBounds::from_floats(&extent?)
     }
 
     /// `map.populated`.
@@ -105,6 +162,64 @@ impl<'a> MapView<'a> {
             .as_embedded()?
             .root_object()
     }
+}
+
+/// Bounds of the map on the grid, in map-grid units (tile `mappos` units).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridBounds {
+    /// Smallest x.
+    pub min_x: i32,
+    /// Largest x.
+    pub max_x: i32,
+    /// Smallest y.
+    pub min_y: i32,
+    /// Largest y.
+    pub max_y: i32,
+}
+
+/// Largest coordinate magnitude accepted as plausible (real maps span about 20).
+const MAX_GRID_COORD: f32 = 512.0;
+
+impl GridBounds {
+    /// Interpret `[min_x, max_x, min_y, max_y]`; `None` unless every value is a
+    /// finite whole number within range and each min is at most its max.
+    fn from_floats(v: &[f32]) -> Option<GridBounds> {
+        let &[min_x, max_x, min_y, max_y] = v else {
+            return None;
+        };
+        let whole = |x: f32| {
+            (x.is_finite() && x.fract() == 0.0 && x.abs() <= MAX_GRID_COORD).then_some(x as i32)
+        };
+        let b = GridBounds {
+            min_x: whole(min_x)?,
+            max_x: whole(max_x)?,
+            min_y: whole(min_y)?,
+            max_y: whole(max_y)?,
+        };
+        (b.min_x <= b.max_x && b.min_y <= b.max_y).then_some(b)
+    }
+
+    /// Width in tiles (`max_x - min_x + 1`).
+    pub fn width(&self) -> i32 {
+        self.max_x - self.min_x + 1
+    }
+
+    /// Height in tiles (`max_y - min_y + 1`).
+    pub fn height(&self) -> i32 {
+        self.max_y - self.min_y + 1
+    }
+}
+
+/// What the stored `map.bounds` field holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundsReading {
+    /// Plausible bounds.
+    Valid(GridBounds),
+    /// Present but not plausible grid bounds (the tutorial map of build 28385):
+    /// the values are not to be used or printed.
+    Implausible,
+    /// No `map.bounds` float array.
+    Missing,
 }
 
 /// A room or hallway.

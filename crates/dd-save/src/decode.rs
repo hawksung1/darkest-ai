@@ -17,14 +17,22 @@ use std::time::Duration;
 use ddsavelib::err::FromBinError;
 use ddsavelib::{TreeError, Value as RawValue};
 
-use crate::dson::{Document, Node, Object, Value};
+use crate::dson::{Document, Node, Object, SaveFormat, Value};
 use crate::fsio;
+use crate::textjson::{self, TextJsonError};
+
+/// The DSON magic number at the start of every binary save.
+const DSON_MAGIC: [u8; 4] = [0x01, 0xB1, 0x00, 0x00];
 
 /// Why a save could not be decoded.
 #[derive(Debug)]
 pub enum DecodeError {
-    /// The bytes do not start with the DSON magic number (empty, text, torn).
+    /// The bytes are neither a DSON file (magic number) nor a plain-text JSON
+    /// object (empty, other text, torn).
     NotDson,
+    /// The file is plain-text JSON (build 28385 writes some saves that way) but
+    /// could not be read; the error carries a reason and offset, never content.
+    TextJson(TextJsonError),
     /// A field's type could not be identified (a field newer than the decoder's
     /// built-in table). The name is a game identifier, never player text.
     UnknownField(String),
@@ -44,6 +52,7 @@ impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DecodeError::NotDson => f.write_str("not a DSON save file"),
+            DecodeError::TextJson(e) => e.fmt(f),
             DecodeError::UnknownField(name) => {
                 write!(f, "cannot identify the type of field `{name}`")
             }
@@ -63,6 +72,7 @@ impl DecodeError {
     pub fn is_retryable(&self) -> bool {
         match self {
             DecodeError::NotDson | DecodeError::Truncated(_) | DecodeError::DecoderPanic => true,
+            DecodeError::TextJson(e) => e.is_retryable(),
             DecodeError::Io(e) => !matches!(e.kind(), std::io::ErrorKind::NotFound),
             DecodeError::UnknownField(_) | DecodeError::Tree(_) => false,
         }
@@ -81,8 +91,22 @@ impl From<FromBinError> for DecodeError {
 }
 
 impl Document {
-    /// Decode a binary DSON save from memory.
+    /// Decode a save from memory, detecting the format from the content: the
+    /// DSON magic number selects the binary decoder, a leading `{` the
+    /// plain-text JSON reader ([`crate::textjson`]); anything else is
+    /// [`DecodeError::NotDson`]. Check [`Document::format`] to see which was used.
     pub fn from_bytes(bytes: &[u8]) -> Result<Document, DecodeError> {
+        if bytes.starts_with(&DSON_MAGIC) {
+            Document::from_dson_bytes(bytes)
+        } else if textjson::looks_like_text_json(bytes) {
+            textjson::parse(bytes).map_err(DecodeError::TextJson)
+        } else {
+            Err(DecodeError::NotDson)
+        }
+    }
+
+    /// Decode a binary DSON save from memory (no plain-text fallback).
+    pub fn from_dson_bytes(bytes: &[u8]) -> Result<Document, DecodeError> {
         // The vendored decoder verifies most offsets and sizes but was not written
         // against hostile input: a few paths can still index out of range. A torn
         // or damaged copy of a save must never take the process down, so panics
@@ -144,10 +168,7 @@ impl Default for RetryPolicy {
 }
 
 fn convert_tree(tree: ddsavelib::Tree) -> Document {
-    Document {
-        revision: tree.revision,
-        root: convert_node(tree.root),
-    }
+    Document::new(tree.revision, SaveFormat::Dson, convert_node(tree.root))
 }
 
 fn convert_node(node: ddsavelib::Node) -> Node {
@@ -179,11 +200,33 @@ mod tests {
 
     #[test]
     fn garbage_is_not_dson_and_retryable() {
-        for bytes in [&b""[..], b"{\"json\": true}", &[0u8, 50, 145, 2]] {
+        for bytes in [&b""[..], b"not json", b"[1, 2]", &[0u8, 50, 145, 2]] {
             let err = Document::from_bytes(bytes).unwrap_err();
             assert!(matches!(err, DecodeError::NotDson), "{err}");
             assert!(err.is_retryable());
         }
+    }
+
+    #[test]
+    fn plain_text_json_is_detected_and_dson_is_not_confused_with_it() {
+        let doc = Document::from_bytes(b"{\"version\": 1, \"data\": {}}").unwrap();
+        assert_eq!(doc.format(), SaveFormat::TextJson);
+        // The DSON magic wins over everything after it.
+        let mut dson_like = DSON_MAGIC.to_vec();
+        dson_like.extend_from_slice(b"{\"version\": 1}");
+        assert!(!matches!(
+            Document::from_bytes(&dson_like),
+            Ok(d) if d.format() == SaveFormat::TextJson
+        ));
+        // Torn text JSON is a retryable text error, not NotDson.
+        let err = Document::from_bytes(b"{\"version\": 1, \"da").unwrap_err();
+        assert!(matches!(err, DecodeError::TextJson(_)), "{err}");
+        assert!(err.is_retryable());
+        // The explicit DSON entry point refuses text.
+        assert!(matches!(
+            Document::from_dson_bytes(b"{}"),
+            Err(DecodeError::NotDson)
+        ));
     }
 
     #[test]

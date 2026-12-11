@@ -1,7 +1,8 @@
 //! Read-only reader for Darkest Dungeon 1 save files.
 //!
-//! `dd-save` turns the game's binary `persist.*.json` files (DSON despite the
-//! extension) into a dynamic tree and typed views, finds the Steam save folders,
+//! `dd-save` turns the game's `persist.*.json` files (binary DSON despite the
+//! extension; a few files of build 28385 are plain-text JSON, detected from the
+//! content) into a dynamic tree and typed views, finds the Steam save folders,
 //! and watches them for changes. It is **read-only by construction**: see
 //! [Read-only guarantee](#read-only-guarantee).
 //!
@@ -10,9 +11,10 @@
 //! | Module | What it does |
 //! |---|---|
 //! | [`dson`] | [`Document`], [`Node`], [`Value`], [`Object`]: the decoded tree. Every field is kept, in file order, duplicates included, so unknown fields are preserved. |
-//! | [`decode`] | `Document::from_bytes`, `Document::read`, `Document::read_with_retry` (torn-read retry). |
+//! | [`decode`] | `Document::from_bytes` (detects DSON or text JSON), `Document::read`, `Document::read_with_retry` (torn-read retry). |
+//! | [`textjson`] | The plain-text JSON reader into the same tree, with its mapping rules. |
 //! | [`names`] | [`name_hash`] and [`NameTable`]: turn the 32-bit name hashes in saves back into names, only when the name is known. |
-//! | [`views`] | Typed views: [`views::RaidView`] (in battle, round, turn, initiative, enemies), [`views::RosterView`] (hero hp, stress, quirks), [`views::MapView`], [`views::EstateView`], [`views::GameView`]. |
+//! | [`views`] | Typed views: [`views::RaidView`] (in battle, round, turn, initiative, enemies, run fields), [`views::RosterView`] (hero hp, stress, quirks), [`views::MapView`] (validated bounds), [`views::EstateView`], [`views::GameView`], [`views::UpgradesView`], [`views::LoadingScreenView`], [`views::RunContext`] (dungeon identity and tutorial flag), [`views::BattleSnapshot`] (owned HUD/Brain input). |
 //! | [`steam`] | Our own Steam detection (registry + `libraryfolders.vdf`), app 262060, `userdata/<id>/262060/remote/profile_N`. |
 //! | [`folder`] | [`ProfileSelector`] and [`SaveFolder`]: explicit profile choice, `profile_0` guard. |
 //! | [`watch`] | [`SaveWatcher`] and [`Debouncer`]: which files changed and when (monotonic), with debounce. |
@@ -61,6 +63,16 @@
 //! those fixtures, Steam detection logic on faked file systems and registries,
 //! the VDF parser, the debouncer, and a real inotify watcher on Linux.
 //!
+//! Build 28385 findings (from copies of one experiment profile; nothing from it
+//! is in the repository, tests use shape-derived inputs): plain-text JSON saves
+//! are read ([`textjson`]); the tutorial map stores text bytes in `map.bounds`
+//! ([`views::MapView::grid_bounds`]); the tutorial raid names its dungeon `weald`
+//! while `persist.game` says `tutorial` ([`views::RunContext`]); every top-level
+//! raid field is modelled or listed ([`views::RaidView::UNMODELLED_TOP_LEVEL_FIELDS`]).
+//! Battle-time writes of `persist.raid.json` were never observed (the real raid
+//! copy has no `battle` block), so [`views::BattleSnapshot`] is verified against
+//! upstream fixtures only.
+//!
 //! Not verified yet: any Windows build (the registry reader in
 //! `steam::registry` was only type-checked on Linux), the user's current save
 //! build 25688 (needs a run of `dd-save-dump` on the user's PC), and when the
@@ -73,11 +85,12 @@ pub mod fsio;
 pub mod names;
 pub mod redact;
 pub mod steam;
+pub mod textjson;
 pub mod views;
 pub mod watch;
 
 pub use decode::{DecodeError, RetryPolicy};
-pub use dson::{Document, Node, Object, TreeStats, Value};
+pub use dson::{Document, Node, Object, SaveFormat, TreeStats, Value};
 pub use folder::{
     FolderError, LoadError, ProfileDir, ProfileId, ProfileSelector, SaveFileInfo, SaveFolder,
     SaveKind,

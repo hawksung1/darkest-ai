@@ -379,8 +379,11 @@ pub enum SaveKind {
     Town,
     /// `persist.quest.json`.
     Quest,
-    /// `persist.upgrades.json`.
+    /// `persist.upgrades.json` (binary DSON before build 28385, plain-text JSON
+    /// in it).
     Upgrades,
+    /// `persist.loading_screen.json` (plain-text JSON in build 28385).
+    LoadingScreen,
     /// Any other `persist.<name>.json`; holds `<name>`.
     Other(String),
 }
@@ -401,6 +404,7 @@ impl SaveKind {
             "town" => SaveKind::Town,
             "quest" => SaveKind::Quest,
             "upgrades" => SaveKind::Upgrades,
+            "loading_screen" => SaveKind::LoadingScreen,
             other => SaveKind::Other(other.to_owned()),
         }
     }
@@ -421,6 +425,7 @@ impl SaveKind {
             SaveKind::Town => "town",
             SaveKind::Quest => "quest",
             SaveKind::Upgrades => "upgrades",
+            SaveKind::LoadingScreen => "loading_screen",
             SaveKind::Other(s) => s,
         }
     }

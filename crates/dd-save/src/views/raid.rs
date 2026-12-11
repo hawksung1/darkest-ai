@@ -32,9 +32,33 @@ impl<'a> RaidView<'a> {
         self.root.bool("inbattle")
     }
 
-    /// `raid_instance.dungeon`: the dungeon id (`crypts`, `warrens`, ...).
+    /// `raid_instance.dungeon`: the dungeon id (`crypts`, `warrens`, ...). This is
+    /// the **environment** the run takes place in (it selects monsters and
+    /// art). It is not always the same word as [`GameView::raid_dungeon`](super::GameView::raid_dungeon):
+    /// the tutorial run reports `weald` here and `tutorial` there. See
+    /// [`RunContext`](super::RunContext) for both side by side.
     pub fn dungeon(&self) -> Option<&'a str> {
         self.instance()?.str("dungeon")
+    }
+
+    /// `raid_instance.id`: the quest id (`tutorial`, `plot_darkest_dungeon_1`,
+    /// `generated_3`, ...).
+    pub fn quest_id(&self) -> Option<&'a str> {
+        self.instance()?.str("id")
+    }
+
+    /// `raid_instance.is_plot_quest`: true for story quests (the tutorial, the
+    /// Darkest Dungeon quests, the Color of Madness quests).
+    pub fn is_plot_quest(&self) -> Option<bool> {
+        self.instance()?.bool("is_plot_quest")
+    }
+
+    /// Whether this run is the tutorial: `Some(true)` when the quest id is
+    /// `tutorial`. Derived from [`RaidView::quest_id`] (observed once, in a
+    /// build 28385 save: id `tutorial`, plot quest, dungeon `weald`); `None`
+    /// when the quest id is unreadable.
+    pub fn is_tutorial(&self) -> Option<bool> {
+        Some(self.quest_id()? == "tutorial")
     }
 
     /// `raid_instance.type`: the quest type (`explore`, `kill_monster`, ...).
@@ -77,6 +101,149 @@ impl<'a> RaidView<'a> {
         self.root.i32("areatile")
     }
 
+    /// `version`: the save format version of this file (a counter; a value such
+    /// as 40993 appears in build 28385).
+    pub fn version(&self) -> Option<i32> {
+        self.root.i32("version")
+    }
+
+    /// `start_elapsed_time` as stored (an integer; unit and reference clock are
+    /// **unverified**, 0 at the start of a run).
+    pub fn start_elapsed_time(&self) -> Option<i32> {
+        self.root.i32("start_elapsed_time")
+    }
+
+    /// `teleported`: as stored (meaning unverified; `false` in every sample).
+    pub fn teleported(&self) -> Option<bool> {
+        self.root.bool("teleported")
+    }
+
+    /// `ambush_start_torchlight`. Stored like `torchlight` (integer bits of a
+    /// float); 0.0 in every sample, so it is read as a float but the meaning is
+    /// **unverified**.
+    pub fn ambush_start_torchlight(&self) -> Option<f32> {
+        self.root.f32_lenient("ambush_start_torchlight")
+    }
+
+    /// `shard_consume_percent`: a float; absent in older builds (`None`).
+    pub fn shard_consume_percent(&self) -> Option<f32> {
+        self.root.f32("shard_consume_percent")
+    }
+
+    /// `last_room_id`: id of the last room the party entered (a hash that matches
+    /// [`AreaView::id`](super::AreaView::id)).
+    pub fn last_room_id(&self) -> Option<i32> {
+        self.root.i32("last_room_id")
+    }
+
+    /// `in_doorway`: the door the party is standing in, as stored (the sentinel
+    /// target is written when there is none).
+    pub fn in_doorway(&self) -> Option<DoorwayView> {
+        let o = self.root.object("in_doorway")?;
+        Some(DoorwayView {
+            area_to: o.i32("area_to"),
+            tile_to: o.i32("tile_to"),
+            implied: o.bool("implied"),
+        })
+    }
+
+    /// `has_mash_data`: whether `mash` holds the dungeon's monster-group
+    /// ("mash") data.
+    pub fn has_mash_data(&self) -> Option<bool> {
+        self.root.bool("has_mash_data")
+    }
+
+    /// `mash.valid_additional_mash_entry_indexes`: indexes as stored.
+    pub fn mash_valid_additional_entry_indexes(&self) -> Option<&'a [i32]> {
+        self.root
+            .object("mash")?
+            .get("valid_additional_mash_entry_indexes")?
+            .as_int_vec()
+    }
+
+    /// `boss_last_blow_hero_guid`: roster guid of the hero who landed the last
+    /// blow on a boss, 0 when none (as stored).
+    pub fn boss_last_blow_hero_guid(&self) -> Option<i32> {
+        self.root.i32("boss_last_blow_hero_guid")
+    }
+
+    /// `ancestor_narration_index`: as stored.
+    pub fn ancestor_narration_index(&self) -> Option<i32> {
+        self.root.i32("ancestor_narration_index")
+    }
+
+    /// `number_of_flashbacks`: as stored.
+    pub fn number_of_flashbacks(&self) -> Option<i32> {
+        self.root.i32("number_of_flashbacks")
+    }
+
+    /// `raid_finish_quirk_monster_class_ids`: monster-class name hashes (see
+    /// [`NameTable`](crate::NameTable)); `None` if missing or not an int array.
+    pub fn raid_finish_quirk_monster_class_ids(&self) -> Option<&'a [i32]> {
+        self.root
+            .get("raid_finish_quirk_monster_class_ids")?
+            .as_int_vec()
+    }
+
+    /// `camp`: camp state of the run.
+    pub fn camp(&self) -> Option<CampView<'a>> {
+        self.root.object("camp").map(|raw| CampView { raw })
+    }
+
+    /// Top-level fields this view reads through a typed accessor.
+    pub const MODELLED_TOP_LEVEL_FIELDS: &'static [&'static str] = &[
+        "version",
+        "raid_instance",
+        "in_area",
+        "start_elapsed_time",
+        "teleported",
+        "torchlight",
+        "ambush_start_torchlight",
+        "shard_consume_percent",
+        "areatile",
+        "last_room_id",
+        "in_doorway",
+        "party",
+        "camp",
+        "inbattle",
+        "has_mash_data",
+        "mash",
+        "boss_last_blow_hero_guid",
+        "ancestor_narration_index",
+        "raid_finish_quirk_monster_class_ids",
+        "number_of_flashbacks",
+        "battle",
+    ];
+
+    /// Top-level fields that have been **seen** in saves and are deliberately not
+    /// modelled: they stay reachable through [`RaidView::raw`]. `stat_database`
+    /// (per-run statistics with event parameters), `loot` (pending loot queue and
+    /// owned items), `combat_start_turn_act_out_counts` (empty in every sample)
+    /// and `wave_logic` (wave dungeons only) have no consumer yet and their
+    /// semantics are unverified.
+    pub const UNMODELLED_TOP_LEVEL_FIELDS: &'static [&'static str] = &[
+        "stat_database",
+        "loot",
+        "combat_start_turn_act_out_counts",
+        "wave_logic",
+    ];
+
+    /// Names of the top-level fields present in this file that are in neither
+    /// [`RaidView::MODELLED_TOP_LEVEL_FIELDS`] nor
+    /// [`RaidView::UNMODELLED_TOP_LEVEL_FIELDS`]: fields a newer game build may
+    /// have added. Empty for every file seen so far.
+    pub fn unlisted_top_level_fields(&self) -> Vec<&'a str> {
+        self.root
+            .nodes()
+            .iter()
+            .map(|n| n.name.as_str())
+            .filter(|n| {
+                !Self::MODELLED_TOP_LEVEL_FIELDS.contains(n)
+                    && !Self::UNMODELLED_TOP_LEVEL_FIELDS.contains(n)
+            })
+            .collect()
+    }
+
     /// `party.heroes`: roster guids of the party, front rank first.
     pub fn party_roster_guids(&self) -> Option<&'a [i32]> {
         self.root.object("party")?.get("heroes")?.as_int_vec()
@@ -109,6 +276,46 @@ impl<'a> RaidView<'a> {
 
     fn instance(&self) -> Option<&'a Object> {
         self.root.object("raid_instance")
+    }
+}
+
+/// `in_doorway`: a door, as stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoorwayView {
+    /// Target area id (a hash; a sentinel when the party is not in a doorway).
+    pub area_to: Option<i32>,
+    /// Target tile index.
+    pub tile_to: Option<i32>,
+    /// `implied`.
+    pub implied: Option<bool>,
+}
+
+/// The `camp` block.
+#[derive(Clone, Copy, Debug)]
+pub struct CampView<'a> {
+    raw: &'a Object,
+}
+
+impl<'a> CampView<'a> {
+    /// The raw block, including fields this view does not model (`skill_log`,
+    /// `party_skill_log`).
+    pub fn raw(&self) -> &'a Object {
+        self.raw
+    }
+
+    /// `phase`: as stored (0 outside a camp; other values unverified).
+    pub fn phase(&self) -> Option<i32> {
+        self.raw.i32("phase")
+    }
+
+    /// `camping_skill_points`: as stored.
+    pub fn camping_skill_points(&self) -> Option<i32> {
+        self.raw.i32("camping_skill_points")
+    }
+
+    /// `camp_finish_flashback_class_id`: a class-id hash, 0 when none.
+    pub fn camp_finish_flashback_class_id(&self) -> Option<i32> {
+        self.raw.i32("camp_finish_flashback_class_id")
     }
 }
 
@@ -179,6 +386,75 @@ impl<'a> BattleView<'a> {
     /// `monsters_surprised`.
     pub fn monsters_surprised(&self) -> Option<bool> {
         self.raw.bool("monsters_surprised")
+    }
+
+    /// `monster_actor_guid_offset`: as stored (meaning unverified).
+    pub fn monster_actor_guid_offset(&self) -> Option<i32> {
+        self.raw.i32("monster_actor_guid_offset")
+    }
+
+    /// `previous_stall_accelerated`: as stored.
+    pub fn previous_stall_accelerated(&self) -> Option<bool> {
+        self.raw.bool("previous_stall_accelerated")
+    }
+
+    /// `flashback_class_id`: a class-id hash, as stored.
+    pub fn flashback_class_id(&self) -> Option<i32> {
+        self.raw.i32("flashback_class_id")
+    }
+
+    /// `consecutive_monster_crits`: as stored.
+    pub fn consecutive_monster_crits(&self) -> Option<i32> {
+        self.raw.i32("consecutive_monster_crits")
+    }
+
+    /// `consecutive_monster_dodges`: as stored.
+    pub fn consecutive_monster_dodges(&self) -> Option<i32> {
+        self.raw.i32("consecutive_monster_dodges")
+    }
+
+    /// `current_hero_consecutive_miss_acc_buff`: as stored.
+    pub fn current_hero_consecutive_miss_acc_buff(&self) -> Option<i32> {
+        self.raw.i32("current_hero_consecutive_miss_acc_buff")
+    }
+
+    /// `battle` fields read through a typed accessor (the lists `enemies` and
+    /// `initiative` through [`BattleView::enemies`] and the initiative methods).
+    pub const MODELLED_FIELDS: &'static [&'static str] = &[
+        "round",
+        "currentturn",
+        "before_turn_save",
+        "seed",
+        "round_stall_count",
+        "retreatattempts",
+        "party_surprised",
+        "monsters_surprised",
+        "monster_actor_guid_offset",
+        "previous_stall_accelerated",
+        "flashback_class_id",
+        "consecutive_monster_crits",
+        "consecutive_monster_dodges",
+        "current_hero_consecutive_miss_acc_buff",
+        "enemies",
+        "initiative",
+    ];
+
+    /// `battle` fields seen and deliberately not modelled
+    /// (`consecutive_hero_stun_counts`, `consecutive_monster_stun_counts`: stun
+    /// streak maps, semantics unverified); reachable through [`BattleView::raw`].
+    pub const UNMODELLED_FIELDS: &'static [&'static str] = &[
+        "consecutive_hero_stun_counts",
+        "consecutive_monster_stun_counts",
+    ];
+
+    /// Fields of this block in neither list (a newer build may add some).
+    pub fn unlisted_fields(&self) -> Vec<&'a str> {
+        self.raw
+            .nodes()
+            .iter()
+            .map(|n| n.name.as_str())
+            .filter(|n| !Self::MODELLED_FIELDS.contains(n) && !Self::UNMODELLED_FIELDS.contains(n))
+            .collect()
     }
 
     /// `enemies`: the monsters, in the order the game stores them.

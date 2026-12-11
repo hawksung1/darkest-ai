@@ -40,12 +40,21 @@ impl<'a> GameView<'a> {
         self.root.bool("inraid")
     }
 
-    /// `raiddungeon`: the dungeon id while in a raid (`none` in town).
+    /// `raiddungeon`: the game's name for the dungeon while in a raid (`none`
+    /// in town). In the tutorial this is `tutorial` while `persist.raid` reports
+    /// the environment (`weald`); see [`RunContext`](super::RunContext).
     pub fn raid_dungeon(&self) -> Option<&'a str> {
         self.root.str("raiddungeon")
     }
 
-    /// `game_mode`: `radiant`, `darkest`, ... as stored.
+    /// Whether `raiddungeon` is `tutorial` (`None` if unreadable).
+    pub fn raid_is_tutorial(&self) -> Option<bool> {
+        Some(self.raid_dungeon()? == "tutorial")
+    }
+
+    /// `game_mode`: the **profile's** campaign mode (`radiant`, `darkest`,
+    /// `bloodmoon`, ... as stored). It is not a property of the current dungeon:
+    /// a tutorial run on a `bloodmoon` profile reads `bloodmoon`.
     pub fn game_mode(&self) -> Option<&'a str> {
         self.root.str("game_mode")
     }

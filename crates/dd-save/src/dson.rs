@@ -18,14 +18,55 @@
 
 use std::fmt;
 
-/// A decoded DSON file.
+/// Which on-disk format a [`Document`] was decoded from.
+///
+/// Both formats end up in the same tree, so typed views and `Document::get`
+/// work on either; only the schema of the file differs (see the module docs of
+/// [`crate::textjson`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SaveFormat {
+    /// The binary DSON container (magic `01 B1 00 00`): almost every
+    /// `persist.*.json` file, despite the extension.
+    #[default]
+    Dson,
+    /// Plain-text JSON. Seen in build 28385 for `persist.upgrades.json` and
+    /// `persist.loading_screen.json`. Numbers and arrays are mapped as
+    /// described in [`crate::textjson`].
+    TextJson,
+}
+
+impl SaveFormat {
+    /// Short stable label (`dson`, `text_json`) used in the redacted dump.
+    pub fn label(self) -> &'static str {
+        match self {
+            SaveFormat::Dson => "dson",
+            SaveFormat::TextJson => "text_json",
+        }
+    }
+}
+
+/// A decoded save file (binary DSON or plain-text JSON, see [`SaveFormat`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Document {
     pub(crate) revision: u32,
+    pub(crate) format: SaveFormat,
     pub(crate) root: Node,
 }
 
 impl Document {
+    pub(crate) fn new(revision: u32, format: SaveFormat, root: Node) -> Document {
+        Document {
+            revision,
+            format,
+            root,
+        }
+    }
+
+    /// The on-disk format the file was decoded from.
+    pub fn format(&self) -> SaveFormat {
+        self.format
+    }
+
     /// The raw header revision word. The game build is in its upper 16 bits;
     /// see [`Document::build`]. Embedded files carry 0.
     pub fn revision(&self) -> u32 {
@@ -33,7 +74,8 @@ impl Document {
     }
 
     /// The game build that wrote the file (`None` for embedded files, which
-    /// store 0). Example: build 25688 is stored as bytes `00 00 58 64`.
+    /// store 0, and for plain-text JSON files, which carry no build). Example:
+    /// build 25688 is stored as bytes `00 00 58 64`.
     pub fn build(&self) -> Option<u16> {
         let build = (self.revision >> 16) as u16;
         (build != 0).then_some(build)
@@ -351,9 +393,10 @@ mod tests {
     }
 
     fn sample() -> Document {
-        Document {
-            revision: 0x6458_0000,
-            root: leaf(
+        Document::new(
+            0x6458_0000,
+            SaveFormat::Dson,
+            leaf(
                 "base_root",
                 Value::Object(Object {
                     nodes: vec![
@@ -373,7 +416,7 @@ mod tests {
                     ],
                 }),
             ),
-        }
+        )
     }
 
     #[test]

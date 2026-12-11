@@ -58,6 +58,27 @@ const FIXED_LABELS: &[&str] = &[
     "depth",
     "difficulty",
     "dismissed",
+    "entries",
+    "format",
+    "is_plot_quest",
+    "is_tutorial",
+    "modelled",
+    "neither",
+    "purchased",
+    "quest_id",
+    "tile_extent",
+    "unmodelled",
+    "listed",
+    "as",
+    "has_background",
+    "has_title",
+    "has_tip",
+    "loading_screen",
+    "upgrades",
+    "valid",
+    "implausible",
+    "dson",
+    "text_json",
     "dlc",
     "dungeon",
     "embedded",
@@ -151,6 +172,7 @@ fn printable_ids(doc: &Document) -> BTreeSet<String> {
     if let Ok(raid) = RaidView::new(doc) {
         add(raid.dungeon());
         add(raid.quest_type());
+        add(raid.quest_id());
         if let Some(battle) = raid.battle() {
             for e in battle.enemies() {
                 add(e.monster_class());
@@ -325,7 +347,7 @@ fn the_cli_prints_a_summary_without_the_path_and_guards_profile_zero() {
     let out = Command::new(exe).arg(&missing).output().unwrap();
     assert_eq!(out.status.code(), Some(1));
     assert!(!String::from_utf8_lossy(&out.stderr).contains(scratch.to_str().unwrap()));
-    std::fs::write(ok_dir.join("persist.junk.json"), b"{\"not\": \"dson\"}").unwrap();
+    std::fs::write(ok_dir.join("persist.junk.json"), b"neither dson nor json").unwrap();
     let out = Command::new(exe)
         .arg(ok_dir.join("persist.junk.json"))
         .output()

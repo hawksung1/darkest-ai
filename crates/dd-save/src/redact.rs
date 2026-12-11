@@ -28,7 +28,10 @@ use std::fmt::Write as _;
 
 use crate::dson::{Document, Node, Value};
 use crate::folder::SaveKind;
-use crate::views::{EstateView, GameView, MapView, RaidView, RosterView};
+use crate::views::{
+    BoundsReading, EstateView, GameView, LoadingScreenView, MapView, RaidView, RosterView,
+    UpgradesView,
+};
 
 /// Longest run of ASCII digits allowed in a printed id. Steam account ids have
 /// up to 10 digits and Steam ids 17, and nothing the game names has more than a
@@ -72,7 +75,12 @@ fn flt(value: Option<f32>) -> String {
 /// does not say).
 pub fn sniff_kind(doc: &Document) -> Option<SaveKind> {
     let root = doc.root_object()?;
-    if root.get("raid_instance").is_some() || root.get("battle").is_some() {
+    let payload = root.object("data").unwrap_or(root);
+    if payload.get("purchases").is_some() {
+        Some(SaveKind::Upgrades)
+    } else if payload.get("background_texture_path").is_some() {
+        Some(SaveKind::LoadingScreen)
+    } else if root.get("raid_instance").is_some() || root.get("battle").is_some() {
         Some(SaveKind::Raid)
     } else if root.get("heroes").is_some() && root.get("nextGuid").is_some() {
         Some(SaveKind::Roster)
@@ -116,6 +124,7 @@ pub fn redacted_summary(doc: &Document, kind: Option<&SaveKind>, byte_len: usize
         kind.map_or("unknown".to_owned(), |k| id(Some(k.stem())))
     );
     let _ = writeln!(out, "bytes: {byte_len}");
+    let _ = writeln!(out, "format: {}", doc.format().label());
     let _ = writeln!(out, "game build in header: {}", num(doc.build()));
     let stats = doc.stats();
     let _ = writeln!(
@@ -136,6 +145,8 @@ pub fn redacted_summary(doc: &Document, kind: Option<&SaveKind>, byte_len: usize
         Some(SaveKind::Map) => map_section(&mut out, doc),
         Some(SaveKind::Estate) => estate_section(&mut out, doc),
         Some(SaveKind::Game) => game_section(&mut out, doc),
+        Some(SaveKind::Upgrades) => upgrades_section(&mut out, doc),
+        Some(SaveKind::LoadingScreen) => loading_screen_section(&mut out, doc),
         _ => {}
     }
     out
@@ -175,6 +186,19 @@ fn raid_section(out: &mut String, doc: &Document) {
         num(raid.difficulty()),
         num(raid.length()),
         flt(raid.torchlight()),
+    );
+    let _ = writeln!(
+        out,
+        "quest_id={} is_plot_quest={} is_tutorial={}",
+        id(raid.quest_id()),
+        num(raid.is_plot_quest()),
+        num(raid.is_tutorial()),
+    );
+    let unlisted = raid.unlisted_top_level_fields();
+    let _ = writeln!(
+        out,
+        "top-level fields neither modelled nor listed as unmodelled: {}",
+        unlisted.len()
     );
     let _ = writeln!(out, "party roster guids: {:?}", raid.party_roster_guids());
     let _ = writeln!(out, "inventory stacks: {}", raid.inventory().len());
@@ -259,10 +283,23 @@ fn map_section(out: &mut String, doc: &Document) {
     let Ok(map) = MapView::new(doc) else { return };
     let areas = map.areas();
     let _ = writeln!(out, "-- map --");
+    // The stored bounds are only printed when they are plausible grid numbers:
+    // the tutorial map holds leftover text bytes there, which must never reach
+    // a shared summary.
+    let bounds = match map.bounds_reading() {
+        BoundsReading::Valid(b) => {
+            format!("valid[{}, {}, {}, {}]", b.min_x, b.max_x, b.min_y, b.max_y)
+        }
+        BoundsReading::Implausible => "implausible(not printed)".to_owned(),
+        BoundsReading::Missing => "-".to_owned(),
+    };
+    let tile_extent = map.tile_extent().map_or_else(
+        || "-".to_owned(),
+        |b| format!("[{}, {}, {}, {}]", b.min_x, b.max_x, b.min_y, b.max_y),
+    );
     let _ = writeln!(
         out,
-        "bounds={:?} populated={} areas={} entrance_id_known={} final_room_id_known={}",
-        map.bounds(),
+        "bounds={bounds} tile_extent={tile_extent} populated={} areas={} entrance_id_known={} final_room_id_known={}",
         num(map.populated()),
         areas.len(),
         map.entrance_id()
@@ -282,6 +319,36 @@ fn map_section(out: &mut String, doc: &Document) {
             num(knowledge)
         );
     }
+}
+
+fn upgrades_section(out: &mut String, doc: &Document) {
+    let Ok(upgrades) = UpgradesView::new(doc) else {
+        return;
+    };
+    let entries = upgrades.entries();
+    let _ = writeln!(out, "-- upgrades --");
+    let _ = writeln!(
+        out,
+        "version={} entries={} purchased={}",
+        num(upgrades.version()),
+        entries.len(),
+        upgrades.purchased_count(),
+    );
+}
+
+fn loading_screen_section(out: &mut String, doc: &Document) {
+    let Ok(screen) = LoadingScreenView::new(doc) else {
+        return;
+    };
+    let _ = writeln!(out, "-- loading_screen --");
+    let _ = writeln!(
+        out,
+        "version={} has_background={} has_title={} has_tip={}",
+        num(screen.version()),
+        screen.background_texture_path().is_some(),
+        screen.title_id().is_some(),
+        screen.tip_id().is_some(),
+    );
 }
 
 fn estate_section(out: &mut String, doc: &Document) {
@@ -393,13 +460,14 @@ mod tests {
 
     #[test]
     fn the_banner_does_not_claim_more_than_it_does() {
-        let doc = Document {
-            revision: 0,
-            root: Node {
+        let doc = Document::new(
+            0,
+            crate::dson::SaveFormat::Dson,
+            Node {
                 name: "base_root".into(),
                 value: Value::Object(crate::dson::Object { nodes: vec![] }),
             },
-        };
+        );
         let summary = redacted_summary(&doc, None, 0);
         let first = summary.lines().next().unwrap();
         // Guids are printed, so "no ids" would be wrong; the banner names what
@@ -411,13 +479,14 @@ mod tests {
 
     #[test]
     fn a_steam_id_as_the_kind_is_redacted() {
-        let doc = Document {
-            revision: 0,
-            root: Node {
+        let doc = Document::new(
+            0,
+            crate::dson::SaveFormat::Dson,
+            Node {
                 name: "base_root".into(),
                 value: Value::Object(crate::dson::Object { nodes: vec![] }),
             },
-        };
+        );
         let kind = SaveKind::Other("76561198000000000".into());
         let summary = redacted_summary(&doc, Some(&kind), 0);
         assert!(!summary.contains("7656119"), "{summary}");
@@ -453,15 +522,16 @@ mod tests {
                 }],
             }),
         };
-        let doc = Document {
-            revision: 0,
-            root: Node {
+        let doc = Document::new(
+            0,
+            crate::dson::SaveFormat::Dson,
+            Node {
                 name: "base_root".into(),
                 value: Value::Object(Object {
                     nodes: vec![battle],
                 }),
             },
-        };
+        );
         let summary = redacted_summary(&doc, Some(&SaveKind::Raid), 0);
         assert!(!summary.contains("Bobbington"), "{summary}");
         assert!(summary.contains("class=<redacted>"), "{summary}");

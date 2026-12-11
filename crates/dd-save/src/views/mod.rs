@@ -21,23 +21,33 @@
 //! (experiments E3/E4), so a battle view is a snapshot of whatever the game last
 //! wrote, not necessarily the screen.
 
+mod context;
 mod estate;
 mod game;
 mod map;
 mod raid;
 mod roster;
+mod snapshot;
+mod upgrades;
 
 use std::fmt;
 
 use crate::dson::{Document, Object};
 
+pub use context::RunContext;
 pub use estate::{EstateView, WalletEntry};
 pub use game::{GameView, OptionFlags};
-pub use map::{AreaView, DoorView, MapView, TileView};
+pub use map::{AreaView, BoundsReading, DoorView, GridBounds, MapView, TileView};
 pub use raid::{
-    BattleView, BuffView, EnemyView, InitiativeEntry, InventoryItem, RaidView, SkillCooldown,
+    BattleView, BuffView, CampView, DoorwayView, EnemyView, InitiativeEntry, InventoryItem,
+    RaidView, SkillCooldown,
 };
 pub use roster::{HeroView, PartyMember, QuirkView, RosterView, party_heroes};
+pub use snapshot::{
+    BattleSnapshot, InitiativeSlot, SnapshotBuff, SnapshotEnemy, SnapshotHero, SnapshotIssue,
+    SnapshotStatus, UnitKey,
+};
+pub use upgrades::{LoadingScreenView, UpgradeEntry, UpgradesView};
 
 /// The document is not the file kind the view expects.
 #[derive(Clone, Debug, PartialEq, Eq)]
