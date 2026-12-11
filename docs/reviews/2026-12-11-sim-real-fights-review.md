@@ -93,3 +93,32 @@ Leaving the band modifiers unmodelled is acceptable for this PR. But the text mu
 
 ## 6. Verdict
 **Merge after fixes.** The mechanics mostly follow the data faithfully, the new switches are honest and reported, and determinism and no-allocation hold. But B-1 silently disables every guard in fights that strict mode calls supported, and B-2 lets an unfaithful boss fight into the 169. Fix B-1 and B-2, correct the torch statements (M-2) and gate performer/global effects on hit/miss (M-3), then re-run `real_compile` and update 11.1, HANDOFF and D-051. M-1 can go to the next batch if it is recorded in the ledger and listed per fight as approximated now.
+
+## Fix status (2026-12-11, dd-sim owner; code commit dcf5d0f on `feature/sim-real-fights`)
+Not an independent re-review: the fixes below need a fresh qa-reviewer pass before merge. Same tags as above.
+
+| Finding | Status | What changed | Evidence |
+|---|---|---|---|
+| B-1 guard no-op | Fixed | Effects apply in data order with `.queue true` last [data: every guard skill lists clear performer, clear target, guard, then a queued self buff; S18; wiki Guard page: a new guard overrides the old one, https://darkestdungeon.wiki.gg/wiki/Guard]. `ClearGuarding`/`ClearGuarded` are separate ops. A stun ends the stunned unit's guard (same wiki page). | `tests/review_fixes.rs` guard tests (real shape, invented names). Real install copy, scratch probe (not committed): `octo_guard` octotank -> fishman: `guard_by` = octotank, 3 rounds, a hero attack aimed at the fishman hits the octotank; Houndmaster `guard_dog` and Man-at-Arms `defender` set `guard_by`; re-guarding moves the guard [code] |
+| B-1 merged clear op | Fixed | `clearguarded` alone ends only the guard received | `clear_guarded_only_ends_the_guard_received` |
+| B-2 boss with unmodelled records | Fixed | Record / battle-modifier / death-class policy (design 5.1): modelled, benign with reason, approximated, or strict reason. Formless Flesh rejected (`shared_health`, `shape_shifter`). Necromancer rejected (summons into corpse ranks, `can_be_summon_rank`; summoned skeletons with `wave_spawning .prefers_front`). | `unmodelled_monster_records_are_strict_reasons`, `summons_with_corpses_...`; `real_compile`: no boss fight compiles |
+| M-1 corpses | Fixed (modelled) | Corpse classes pass the record checks; never missed, no crit or kill relief, not a random or friendly target, not guardable, removed at the 3rd round start [timing unverified]; no corpse after a crit kill when `.is_valid_on_crit False`; absent DoT flags = no corpse [unverified, data pattern + S21], reported per monster | corpse tests in `review_fixes.rs`; probe on `fishman_harpoon_A`: hit kill -> `corpse_A` with 3 rounds; crit and DoT kills -> no corpse |
+| M-2 torch data | Fixed | `rules.json` `darkness.range_table` read (dd-data keeps `lowest_excluded`); with a known torch the combat columns apply as percent points [units unverified except hero crit, S19]; `stress_chance_increase` reported as not modelled; known torch without a table = strict reason. Wrong "no data" text fixed in design 5.1, ledger, report string, `state.rs`, HANDOFF and D-051 | `light_bands_come_from_the_darkness_table` |
+| M-3 on-miss performer/global | Fixed | Gated on whether any target was hit (non-attack = hit; area: any target [unverified]) | `performer_and_global_effects_follow_hit_or_miss` |
+| M-4 tags and leads | Fixed | 5.1 no longer says every number is from the data; `TORCH_MAX` and `stress_above >` tagged [unverified]; `disease_hero_disease_resist_weight`, `effect_crit_disease_resist_roll_mod`, `effect_crit_roll_mod` named; 11.1 says which bosses compile (none) | design 5.1, ledger |
+| m-1 virtue clamp | Fixed | `SimRules::virtue_chance_range` 1-95% | statistical test |
+| m-2 `stress_above` | Fixed | tagged, threshold case tested | `a_disease_is_caught_once_and_stress_above_is_strict` |
+| m-3 same disease twice | Fixed | per-hero disease bitset; `quirks_max_diseases` still not modelled | same test |
+| m-4 hero disease resistance | Fixed | missing key = unsupported | `long_or_nan_summon_tables_...` |
+| m-5 permanent buffs full | Fixed | new buff dropped and counted (`buffs_dropped`) | `a_buff_on_twelve_battle_long_buffs_...` |
+| m-6 disease HP scaling | Open | still [unverified] in the ledger | - |
+| m-7 summon table limits, NaN | Fixed | > 8 entries or non-finite weights = unsupported | test |
+| m-8 RNG wording | Fixed | design 3 rules 5 and 7 | - |
+| m-9 `targets` sentence | Fixed | design 9 | - |
+| m-10 HANDOFF date | Fixed | - | - |
+| m-11 unrelated dd-data test | Noted | kept in the PR; mentioned here | - |
+| Test notes | Done | marked-bonus test uses a high-dodge target; forced-hit damage range check for the conditional bonus; life-link counter needs the base to die in the step; the determinism test also requires a guard | - |
+
+New strict-compile table (`real_compile`, level 1, starter party, torch unknown, commit dcf5d0f): crypts 45/48, weald 34/45, warrens 41/44, cove 41/44, **161 of 181** (was 169). The 20 rejected fights: all 9 `boss:` rows, the 4 Shambler rows, `named:crow_1` and 6 Weald ectoplasm fights (summon placement against corpse ranks). Reasons per fight: design 11.1.
+
+Found while fixing (reported, not fixed): hero `crit: .effects` (crit-triggered buffs such as `on_crit_prot`) were dropped silently; now listed per fight as not applied (ledger X). Buff-library `duration` fields (96 buffs) are still ignored in favour of the effect's `.duration`, unreported [unverified which wins]. `BasicEncoder` does not encode the torch. Still [unverified]: `personality .prefskill 1` meaning (approximated, 69 lines), corpse decay timing, DoT-kill corpse default, light-band units, area-skill hit rule for performer effects, aura reading. The Google Docs modding guide export failed again (redirect to googleusercontent returned a client error).
