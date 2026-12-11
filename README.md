@@ -58,7 +58,7 @@ Antivirus note: a program that reads another program's memory can be flagged by 
 ### 4. Finding the game and saves (planned)
 On first start, the tool looks for the game automatically:
 1. It reads the Steam install path from the Windows registry.
-2. It reads Steam's library list (`steamapps\libraryfolders.vdf`) to find the library that contains app `262060`. This covers games installed on another drive, for example `F:\steam\steamapps\common\DarkestDungeon`.
+2. It reads Steam's library list (`steamapps\libraryfolders.vdf`) to find the library that contains app `262060`. This covers games installed on another drive, for example `D:\SteamLibrary\steamapps\common\DarkestDungeon`.
 3. It finds your save folder under `<Steam folder>\userdata\<ID>\262060\remote\`. If there is more than one Steam account or save slot, it asks which one to use.
 
 If detection fails, or picks the wrong folder, set the paths by hand in the config file:
@@ -66,8 +66,8 @@ If detection fails, or picks the wrong folder, set the paths by hand in the conf
 ```toml
 # config.toml  (planned format, keys may change)
 [paths]
-game_dir = 'F:\steam\steamapps\common\DarkestDungeon'
-save_dir = 'C:\Program Files (x86)\Steam\userdata\12345678\262060\remote\profile_0'
+game_dir = 'D:\SteamLibrary\steamapps\common\DarkestDungeon'
+save_dir = 'C:\Program Files (x86)\Steam\userdata\12345678\262060\remote\profile_1'   # a spare slot; profile_0 is always refused
 ```
 
 ### 5. Config and data locations (planned)

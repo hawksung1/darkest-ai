@@ -18,19 +18,16 @@ use crate::quirks::{self, Quirk};
 use crate::rules::{self, Rules};
 use crate::traits::{self, Trait};
 
-/// Where Steam puts the game on the user's PC (from the install survey).
-pub const DEFAULT_INSTALL_DIR: &str = r"F:\steam\steamapps\common\DarkestDungeon";
-
-/// Environment variable that overrides [`DEFAULT_INSTALL_DIR`].
+/// Environment variable naming the install directory.
 pub const INSTALL_DIR_ENV: &str = "DD_GAME_DIR";
 
-/// The install directory to use when the caller has none: `DD_GAME_DIR` if
-/// set, else [`DEFAULT_INSTALL_DIR`]. Steam library detection is a separate
-/// concern and not done here.
-pub fn default_install_dir() -> PathBuf {
+/// The install directory from `DD_GAME_DIR`, if set. There is no built-in
+/// default path (no user's drive layout in the code); callers fall back to
+/// Steam detection (`dd_save::steam::detect_system`).
+pub fn default_install_dir() -> Option<PathBuf> {
     std::env::var_os(INSTALL_DIR_ENV)
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_INSTALL_DIR))
 }
 
 /// Options for [`load_dir_with`].
@@ -546,7 +543,9 @@ mod tests {
     }
 
     #[test]
-    fn default_dir_has_a_value() {
-        assert!(!default_install_dir().as_os_str().is_empty());
+    fn default_dir_is_only_from_the_environment() {
+        if std::env::var_os(INSTALL_DIR_ENV).is_none() {
+            assert_eq!(default_install_dir(), None);
+        }
     }
 }
