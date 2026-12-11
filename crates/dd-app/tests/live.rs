@@ -411,3 +411,178 @@ fn save_watch_refuses_profile_0() {
     assert!(read_snapshot(&dir).is_err());
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
+
+// ------------------------------------------------- screen + click flow ----
+
+use dd_app::live::{advise_live, screen_vs_save};
+use dd_app::screen::{Context, ScreenRead};
+
+fn screen_read(actor: u8, selected: Option<u8>) -> ScreenRead {
+    ScreenRead {
+        context: Context::Combat,
+        hero_hp: [Some(0.5), Some(1.0), Some(1.0), Some(1.0)],
+        enemy_hp: [Some(1.0), Some(0.25), Some(1.0), Some(1.0)],
+        acting_hero_rank: Some(actor),
+        selected_slot: selected,
+    }
+}
+
+#[test]
+fn screen_actor_and_hp_override_the_lagging_save() {
+    let c = synthetic::content();
+    let snap = snapshot(); // the save says the rogue (rank 2) is next
+    let r = screen_read(3, None); // the screen already shows the archer
+    let (model, rec) = advise_live(&RuleBrain::default(), &c, &snap, Some(&r), opts());
+    assert_eq!(rec.status, AdviceStatus::Advised);
+    assert_eq!(rec.source, "screen+save");
+    assert_eq!(rec.actor, Some((2, "syn_archer".into())));
+    let obs = rec.observation.as_ref().unwrap();
+    // Hero 1 at half of its maximum, enemy 2 at a quarter (rounded).
+    assert_eq!(
+        obs.heroes[0].hp,
+        (obs.heroes[0].max_hp as f32 * 0.5).round() as i32
+    );
+    assert_eq!(
+        obs.enemies[1].hp,
+        (obs.enemies[1].max_hp as f32 * 0.25).round() as i32
+    );
+    // Step A: badges on commands only, at most three, the best first.
+    assert_eq!(rec.step, "choose_command");
+    assert!(!rec.badges.is_empty() && rec.badges.len() <= 3);
+    assert!(
+        rec.badges.iter().all(|(n, _, _)| n.starts_with("skill_")
+            || n == "move"
+            || n == "pass"
+            || n == "retreat")
+    );
+    assert_eq!(rec.badges[0].1, 1);
+    assert!(model.badges.is_some());
+    // The registry of the combat screen is logged in full.
+    assert!(rec.registry.len() >= 15);
+    assert!(
+        rec.registry
+            .iter()
+            .any(|(n, scored, _)| *n == "inventory_1" && !scored)
+    );
+    assert!(
+        rec.registry
+            .iter()
+            .any(|(n, scored, _)| *n == "skill_1" && *scored)
+    );
+    let v: serde_json::Value = serde_json::from_str(&rec.to_json()).unwrap();
+    assert_eq!(v["source"], "screen+save");
+    assert_eq!(v["screen"]["acting_hero_rank"], 3);
+    assert!(v["registry"].as_array().unwrap().len() >= 15);
+}
+
+#[test]
+fn step_b_badges_targets_of_the_selected_skill() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    // Find the slot of the best action first (step A), then select it.
+    let (_, a) = advise_live(
+        &RuleBrain::default(),
+        &c,
+        &snap,
+        Some(&screen_read(2, None)),
+        opts(),
+    );
+    let best_slot: u8 = a.badges[0].0.trim_start_matches("skill_").parse().unwrap();
+    let (_, b) = advise_live(
+        &RuleBrain::default(),
+        &c,
+        &snap,
+        Some(&screen_read(2, Some(best_slot))),
+        opts(),
+    );
+    assert_eq!(b.step, format!("choose_target:{best_slot}"));
+    assert!(b.badges.len() <= 3);
+    // The best badge is now a target (enemy or hero), and matches the
+    // best ranked action's target.
+    let top = &b.ranked[0];
+    let want = format!(
+        "{}_{}",
+        if top.side.as_deref() == Some("ally") {
+            "hero"
+        } else {
+            "enemy"
+        },
+        top.target.unwrap()
+    );
+    assert_eq!(b.badges[0].0, want);
+}
+
+#[test]
+fn screen_vs_save_reports_actor_and_hp_agreement() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    let ok = ScreenRead {
+        context: Context::Combat,
+        hero_hp: [None; 4],
+        enemy_hp: [None; 4],
+        acting_hero_rank: Some(2),
+        selected_slot: None,
+    };
+    let chk = screen_vs_save(&c, &snap, &ok);
+    assert_eq!(chk.actor_screen, Some(2));
+    assert_eq!(chk.actor_save, Some(2));
+    assert_eq!(chk.hp_mismatches, 0);
+    let bad = screen_read(1, None);
+    let chk = screen_vs_save(&c, &snap, &bad);
+    assert!(chk.hp_mismatches > 0);
+    let v: serde_json::Value = serde_json::from_str(&chk.to_json(1, Some(5))).unwrap();
+    assert_eq!(v["kind"], "screen_vs_save");
+}
+
+/// Goldens of the two click steps on the measured 1280x720 layout: scene
+/// snapshots, exact. `DD_APP_BLESS=1` rewrites them.
+#[test]
+fn golden_click_steps_a_and_b() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    let (_, a) = advise_live(
+        &RuleBrain::default(),
+        &c,
+        &snap,
+        Some(&screen_read(2, None)),
+        opts(),
+    );
+    let best_slot: u8 = a.badges[0].0.trim_start_matches("skill_").parse().unwrap();
+    for (name, sel) in [("step_a", None), ("step_b", Some(best_slot))] {
+        let (mut model, _) = advise_live(
+            &RuleBrain::default(),
+            &c,
+            &snap,
+            Some(&screen_read(2, sel)),
+            opts(),
+        );
+        model.latency_ms = Some(0.1); // timing varies; fixed for the snapshot
+        let sc = dd_ui::layout(
+            &model,
+            &dd_ui::Catalog::english(),
+            &dd_ui::FontSet::embedded(),
+            &dd_ui::AnchorSet::dd1_for_client(1280, 720),
+            1280,
+            720,
+            &dd_ui::LayoutOptions {
+                max_rows: 5,
+                ..Default::default()
+            },
+        );
+        let snapshot = sc.snapshot();
+        let badges = snapshot
+            .lines()
+            .filter(|l| l.starts_with("text") && l.contains("#181008ff") && l.contains(" · "))
+            .count();
+        assert!((1..=3).contains(&badges), "{name}: {badges}");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/golden/{name}_1280x720.scene.txt"));
+        if std::env::var_os("DD_APP_BLESS").is_some() {
+            std::fs::write(&path, &snapshot).unwrap();
+        }
+        let want = std::fs::read_to_string(&path)
+            .expect("golden missing; run with DD_APP_BLESS=1")
+            .replace("\r\n", "\n");
+        assert_eq!(snapshot, want, "{name}");
+    }
+}

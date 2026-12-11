@@ -157,7 +157,8 @@ fn anchors_for(c: &Content, s: &BattleState, a: u8) -> Vec<AnchorId> {
         }
         Some(SimAction::Move { rank }) => vec![AnchorId::MoveButton, AnchorId::HeroRank(rank)],
         Some(SimAction::Pass) => vec![AnchorId::PassButton],
-        Some(SimAction::Retreat) | None => Vec::new(),
+        Some(SimAction::Retreat) => vec![AnchorId::RetreatButton],
+        None => Vec::new(),
     }
 }
 

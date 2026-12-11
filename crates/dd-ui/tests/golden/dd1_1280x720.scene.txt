@@ -1,16 +1,16 @@
 scene 1280x720 scale 0.8500 panel 943.0,14.0 323.0x374.0
-highlight 349.0,505.0 44.0x44.0
-highlight 725.0,250.0 90.0x200.0
-highlight 399.0,505.0 44.0x44.0
-highlight 835.0,250.0 90.0x200.0
-rect 349.0,505.0 44.0x44.0 r5.1 fill - stroke #deb25cff@2.6
-rect 725.0,250.0 90.0x200.0 r5.1 fill - stroke #deb25cff@2.6
-rect 725.0,233.0 46.0x15.0 r7.5 fill #deb25cff stroke -
-text 730.0,244.0 10.0px SemiBold #181008ff w35.6 "1 · 46%"
-rect 399.0,505.0 44.0x44.0 r5.1 fill - stroke #cdcdd7d2@1.7
-rect 835.0,250.0 90.0x200.0 r5.1 fill - stroke #cdcdd7d2@1.7
-rect 835.0,233.0 47.0x15.0 r7.5 fill #cdcdd7d2 stroke -
-text 840.0,244.0 10.0px SemiBold #181008ff w36.5 "2 · 27%"
+highlight 342.5,497.5 56.0x58.0
+highlight 715.5,250.0 90.0x200.0
+highlight 393.0,497.5 56.0x58.0
+highlight 819.5,250.0 90.0x200.0
+rect 342.5,497.5 56.0x58.0 r5.1 fill - stroke #deb25cff@2.6
+rect 715.5,250.0 90.0x200.0 r5.1 fill - stroke #deb25cff@2.6
+rect 716.0,233.0 46.0x15.0 r7.5 fill #deb25cff stroke -
+text 721.0,244.0 10.0px SemiBold #181008ff w35.6 "1 · 46%"
+rect 393.0,497.5 56.0x58.0 r5.1 fill - stroke #cdcdd7d2@1.7
+rect 819.5,250.0 90.0x200.0 r5.1 fill - stroke #cdcdd7d2@1.7
+rect 820.0,233.0 47.0x15.0 r7.5 fill #cdcdd7d2 stroke -
+text 825.0,244.0 10.0px SemiBold #181008ff w36.5 "2 · 27%"
 rect 943.0,14.0 323.0x374.0 r6.8 fill #100d0bd6 stroke #b08a4ae6@1.3
 rect 1210.0,30.0 44.0x18.0 r9.0 fill #deb25cff stroke -
 text 1215.0,43.0 10.0px SemiBold #181008ff w33.7 "Advice"

@@ -449,7 +449,11 @@ pub fn layout(
     let mut highlights = Vec::new();
     if anchors.trusted || opts.draw_untrusted_anchors {
         let t = FrameTransform::for_client(wf, hf, anchors.aspect);
-        for h in model.highlights(opts.highlight_ranks) {
+        let hl = model
+            .badges
+            .clone()
+            .unwrap_or_else(|| model.highlights(opts.highlight_ranks));
+        for h in hl {
             let Some(nr) = anchors.get(h.anchor) else {
                 continue;
             };
@@ -479,10 +483,18 @@ pub fn layout(
             };
             let bh = (18.0 * s).round();
             let tw = fonts.measure(&label, (SMALL_PX * s).round().max(6.0), Weight::SemiBold);
-            // Above the target; below it when that would leave the screen.
+            // Above the target; below it when that would leave the screen;
+            // inside the target's top when the panel would cover it there
+            // (play-test: the panel hid the badges of enemy ranks 3-4).
             let mut by = (r.y - bh - 2.0 * s).round();
             if by < 0.0 {
                 by = (r.bottom() + 2.0 * s).round();
+            }
+            let under_panel = |y: f32| {
+                r.x < panel.right() && r.right() > panel.x && y < panel.bottom() && y + bh > panel.y
+            };
+            if under_panel(by) {
+                by = (r.y + 2.0 * s).round().max(panel.bottom() + 2.0 * s);
             }
             let badge = PxRect::new(
                 r.x.round().clamp(0.0, (wf - tw - 12.0 * s).max(0.0)),

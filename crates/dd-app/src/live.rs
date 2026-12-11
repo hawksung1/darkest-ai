@@ -39,6 +39,9 @@ use dd_sim::{BattleState, Content, HeroSpec, Outcome, Scenario, compile};
 use dd_ui::{HudModel, Message};
 
 use crate::advice::{AdviceOptions, combat_model};
+use crate::clickflow::{self, ClickStep};
+use crate::screen::{self, ScreenRead};
+use dd_ui::clickables::{self, ScreenContext};
 
 /// Who acts next, according to the save.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,6 +171,18 @@ pub fn battle_state(
     snap: &BattleSnapshot,
     party_index: usize,
 ) -> Result<LiveState, String> {
+    battle_state_with(c, snap, party_index, false)
+}
+
+/// [`battle_state`]; with `allow_screen_actor` the acting hero may differ
+/// from the save's next actor (it was read from the screen, and the save
+/// has not caught up yet).
+pub fn battle_state_with(
+    c: &Content,
+    snap: &BattleSnapshot,
+    party_index: usize,
+    allow_screen_actor: bool,
+) -> Result<LiveState, String> {
     if snap.heroes.is_empty() || snap.heroes.len() > SIDE {
         return Err(format!("{} heroes in the party", snap.heroes.len()));
     }
@@ -272,11 +287,23 @@ pub fn battle_state(
     let before = snap.before_turn_save.ok_or("before_turn_save unreadable")?;
     let next = if before { turn } else { turn + 1 } as usize;
     let actor_guid = snap.heroes[party_index].guid;
-    if order.get(next).map(|o| o.unit) != Some(UnitKey::Hero(actor_guid)) {
+    let actor_key = UnitKey::Hero(actor_guid);
+    // Where the rest of the round starts: after the actor. With the actor
+    // from the save that is `next`; with an actor from the screen (the save
+    // lags by one action) it is the actor's place in the sorted order, or
+    // the save's `next` when the actor is not found there.
+    let after = if order.get(next).map(|o| o.unit) == Some(actor_key) {
+        next + 1
+    } else if !allow_screen_actor {
         return Err("the given hero is not the next actor".into());
-    }
+    } else {
+        order
+            .iter()
+            .position(|o| o.unit == actor_key)
+            .map_or(next, |j| j + 1)
+    };
     let mut queue = Vec::new();
-    for o in order.iter().skip(next + 1) {
+    for o in order.iter().skip(after).filter(|o| o.unit != actor_key) {
         let slot = match o.unit {
             UnitKey::Hero(g) => snap.heroes.iter().position(|h| h.guid == g),
             UnitKey::Enemy(g) => enemies
@@ -310,6 +337,56 @@ pub fn battle_state(
         unsupported: compiled.report.unsupported,
         approximated: compiled.report.approximated,
     })
+}
+
+/// Overwrites hit points with the screen's HP bar fills (ratio x maximum
+/// hp from the data). Returns notes on units the screen and the state do
+/// not agree on (a bar missing where the save has a unit, or the reverse);
+/// those units keep the save's value.
+pub fn apply_screen_hp(s: &mut BattleState, screen: &ScreenRead) -> Vec<String> {
+    let mut notes = Vec::new();
+    for side in 0..2 {
+        let bars = if side == 0 {
+            &screen.hero_hp
+        } else {
+            &screen.enemy_hp
+        };
+        let line: Vec<usize> = s.line[side][..s.line_len[side] as usize]
+            .iter()
+            .map(|&x| x as usize)
+            .collect();
+        for (r, bar) in bars.iter().enumerate() {
+            // Rank r+1 is the unit at list position r (size-1 units).
+            let slot = line.get(r).copied().filter(|&sl| s.occupied(sl));
+            match (slot, bar) {
+                (Some(sl), Some(ratio)) => {
+                    let max = f32::from(s.max_hp[sl]);
+                    let hp = (ratio * max).round().clamp(0.0, max) as i16;
+                    if side == 0 {
+                        s.hp[sl] = hp;
+                        if hp == 0 {
+                            s.flags[sl] |= flag::DEATHS_DOOR;
+                        }
+                    } else {
+                        // A visible bar is a living unit: at least 1 hp.
+                        s.hp[sl] = hp.max(1);
+                    }
+                }
+                (Some(_), None) => notes.push(format!(
+                    "{} rank {}: no bar on screen, save value kept",
+                    if side == 0 { "hero" } else { "enemy" },
+                    r + 1
+                )),
+                (None, Some(_)) => notes.push(format!(
+                    "{} rank {}: bar on screen, no unit in the save",
+                    if side == 0 { "hero" } else { "enemy" },
+                    r + 1
+                )),
+                (None, None) => {}
+            }
+        }
+    }
+    notes
 }
 
 /// The `dd-core` observation of a decision state (unit ids are internal
@@ -449,6 +526,24 @@ pub struct AdviceRecord {
     pub unsupported: usize,
     pub approximated: usize,
     pub observation: Option<Observation>,
+    /// `save` (save files only) or `screen+save` (acting hero and HP bars
+    /// from the screen, the rest from the last save).
+    pub source: &'static str,
+    /// The screen reading used, if any.
+    pub screen: Option<ScreenRead>,
+    /// Click step of the badges (`choose_command` / `choose_target:N`).
+    pub step: String,
+    /// Badges shown: (clickable, rank, value).
+    pub badges: Vec<(String, u8, Option<f32>)>,
+    /// Screen context and its full clickable registry: (name, scored by the
+    /// advice, position verified).
+    pub context: &'static str,
+    pub registry: Vec<(&'static str, bool, bool)>,
+    /// Screen notes where the screen and the save state disagree.
+    pub screen_notes: Vec<String>,
+    /// Named latencies in ms, filled by the caller (capture, read, advise,
+    /// present).
+    pub latency: Vec<(&'static str, f32)>,
 }
 
 fn json_str(s: &str) -> String {
@@ -538,7 +633,62 @@ impl AdviceRecord {
             ),
             None => "null".into(),
         };
-        format!(
+        let screen = match &self.screen {
+            Some(r) => {
+                let bars = |v: &[Option<f32>; 4]| {
+                    let items: Vec<String> = v.iter().map(|x| json_f32(*x)).collect();
+                    format!("[{}]", items.join(","))
+                };
+                format!(
+                    "{{\"context\":{},\"hero_hp\":{},\"enemy_hp\":{},\"acting_hero_rank\":{},\"selected_slot\":{}}}",
+                    json_str(r.context.name()),
+                    bars(&r.hero_hp),
+                    bars(&r.enemy_hp),
+                    json_opt(r.acting_hero_rank),
+                    json_opt(r.selected_slot)
+                )
+            }
+            None => "null".into(),
+        };
+        let badges: Vec<String> = self
+            .badges
+            .iter()
+            .map(|(a, r, v)| {
+                format!(
+                    "{{\"clickable\":{},\"rank\":{r},\"value\":{}}}",
+                    json_str(a),
+                    json_f32(*v)
+                )
+            })
+            .collect();
+        let registry: Vec<String> = self
+            .registry
+            .iter()
+            .map(|(n, scored, verified)| {
+                format!(
+                    "{{\"name\":{},\"scored\":{scored},\"verified\":{verified}}}",
+                    json_str(n)
+                )
+            })
+            .collect();
+        let snotes: Vec<String> = self.screen_notes.iter().map(|n| json_str(n)).collect();
+        let lat: Vec<String> = self
+            .latency
+            .iter()
+            .map(|(k, v)| format!("{}:{}", json_str(k), json_f32(Some(*v))))
+            .collect();
+        let extra = format!(
+            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"latency_ms\":{{{}}}",
+            json_str(self.source),
+            screen,
+            json_str(&self.step),
+            badges.join(","),
+            json_str(self.context),
+            registry.join(","),
+            snotes.join(","),
+            lat.join(",")
+        );
+        let base = format!(
             "{{\"decision_id\":{},\"unix_ms\":{},\"raid_mtime_ms\":{},\"state_hash\":\"{:016x}\",\"status\":{},\"reason\":{},\"round\":{},\"current_turn\":{},\"before_turn_save\":{},\"actor\":{},\"ranked\":[{}],\"win_p\":{},\"win_ci95\":{},\"rollouts\":{},\"rollouts_valid\":{},\"brain_ms\":{},\"advise_ms\":{},\"omitted\":[{}],\"sim_unsupported\":{},\"sim_approximated\":{},\"observation\":{}}}",
             self.decision_id,
             self.unix_ms,
@@ -561,7 +711,8 @@ impl AdviceRecord {
             self.unsupported,
             self.approximated,
             obs,
-        )
+        );
+        format!("{}{}}}", &base[..base.len() - 1], extra)
     }
 }
 
@@ -574,7 +725,29 @@ pub fn advise<B: Brain + ?Sized>(
     snap: &BattleSnapshot,
     opts: AdviceOptions,
 ) -> (HudModel, AdviceRecord) {
+    advise_live(brain, c, snap, None, opts)
+}
+
+fn anchor_name(a: dd_ui::AnchorId) -> String {
+    clickables::all()
+        .iter()
+        .find(|k| k.id == a)
+        .map_or_else(|| format!("{a:?}"), |k| k.name.to_owned())
+}
+
+/// Advice from the last save plus, when given, the current screen reading:
+/// the acting hero and HP bars come from the screen (fast, ~0.1-0.3 s
+/// after the game shows them), everything else from the save. Badges
+/// follow the click step seen on screen ([`crate::clickflow`]).
+pub fn advise_live<B: Brain + ?Sized>(
+    brain: &B,
+    c: &Content,
+    snap: &BattleSnapshot,
+    screen: Option<&ScreenRead>,
+    opts: AdviceOptions,
+) -> (HudModel, AdviceRecord) {
     let t0 = Instant::now();
+    let screen = screen.filter(|r| r.context == screen::Context::Combat);
     let mut rec = AdviceRecord {
         decision_id: 0,
         unix_ms: 0,
@@ -596,6 +769,22 @@ pub fn advise<B: Brain + ?Sized>(
         unsupported: 0,
         approximated: 0,
         observation: None,
+        source: if screen.is_some() {
+            "screen+save"
+        } else {
+            "save"
+        },
+        screen: screen.copied(),
+        step: "none".into(),
+        badges: Vec::new(),
+        context: if screen.is_some() {
+            "combat"
+        } else {
+            "unknown"
+        },
+        registry: Vec::new(),
+        screen_notes: Vec::new(),
+        latency: Vec::new(),
     };
     let status_model = |key: &'static str| {
         let mut m = HudModel::empty();
@@ -619,16 +808,23 @@ pub fn advise<B: Brain + ?Sized>(
         rec.status = AdviceStatus::Unreadable("party or roster unreadable".into());
         return finish(rec, status_model("live-unreadable"));
     }
-    let party_index = match next_actor(snap) {
-        Err(e) => {
+    // The acting hero: from the screen when it shows one (the save lags by
+    // an action), else from the save's turn order.
+    let screen_actor = screen
+        .and_then(|r| r.acting_hero_rank)
+        .map(|r| usize::from(r) - 1)
+        .filter(|&i| i < snap.heroes.len());
+    let party_index = match (screen_actor, next_actor(snap)) {
+        (Some(i), _) => i,
+        (None, Err(e)) => {
             rec.status = AdviceStatus::Unreadable(e);
             return finish(rec, status_model("live-unreadable"));
         }
-        Ok(NextActor::Monster { .. } | NextActor::RoundEnd) => {
+        (None, Ok(NextActor::Monster { .. } | NextActor::RoundEnd)) => {
             rec.status = AdviceStatus::Waiting;
             return finish(rec, status_model("live-waiting"));
         }
-        Ok(NextActor::Hero { party_index, .. }) => party_index,
+        (None, Ok(NextActor::Hero { party_index, .. })) => party_index,
     };
     let hero = &snap.heroes[party_index];
     rec.actor = Some((party_index, hero.class_id.clone().unwrap_or_default()));
@@ -636,13 +832,16 @@ pub fn advise<B: Brain + ?Sized>(
         rec.status = AdviceStatus::HeroStunned;
         return finish(rec, status_model("live-hero-stunned"));
     }
-    let live = match battle_state(c, snap, party_index) {
+    let mut live = match battle_state_with(c, snap, party_index, screen_actor.is_some()) {
         Ok(l) => l,
         Err(e) => {
             rec.status = AdviceStatus::Unreadable(e);
             return finish(rec, status_model("live-unreadable"));
         }
     };
+    if let Some(r) = screen {
+        rec.screen_notes = apply_screen_hp(&mut live.state, r);
+    }
     rec.observation = Some(observation(c, &live.state));
     rec.omitted = live.omitted.clone();
     rec.unsupported = live.unsupported.len();
@@ -691,14 +890,48 @@ pub fn advise<B: Brain + ?Sized>(
         rec.rollouts_valid = valid;
     }
     rec.status = AdviceStatus::Advised;
+    // Click flow: badges for the step seen on screen (no screen: the first
+    // click), at most three, the best always among them.
+    let step = match screen.and_then(|r| r.selected_slot) {
+        Some(k @ 1..=4) => ClickStep::ChooseTarget { slot: k },
+        _ => ClickStep::ChooseCommand,
+    };
+    rec.step = match step {
+        ClickStep::ChooseCommand => "choose_command".into(),
+        ClickStep::ChooseTarget { slot } => format!("choose_target:{slot}"),
+    };
+    let badges = clickflow::badges(&model.actions, step, 3);
+    rec.badges = badges
+        .iter()
+        .filter(|h| h.badge)
+        .map(|h| (anchor_name(h.anchor), h.rank, h.prob))
+        .collect();
+    let scored: Vec<dd_ui::AnchorId> = model
+        .actions
+        .iter()
+        .flat_map(|a| a.highlights.iter().copied())
+        .collect();
+    rec.context = "combat";
+    rec.registry = clickables::registry(ScreenContext::Combat)
+        .iter()
+        .map(|k| (k.name, scored.contains(&k.id), k.verified))
+        .collect();
+    model.badges = Some(badges);
+    let plan = clickflow::plan(&model.actions);
     // Two short notes keep the panel low enough not to cover the back
     // enemy ranks at 720p (play-test finding); the rest is in the log.
     model.notes = vec![
         Message::new("live-actor")
             .arg("class", hero.class_id.as_deref().unwrap_or("?"))
             .arg("rank", party_index + 1),
-        Message::new("live-simplified-short"),
     ];
+    // Live mode shows the fight estimate only: expedition and campaign
+    // are always "n/a" today and the rows pushed the panel over the back
+    // enemy ranks (play-test).
+    model.win.truncate(1);
+    if let Some(p) = plan {
+        model.notes.insert(0, p);
+    }
     finish(rec, model)
 }
 
@@ -788,5 +1021,95 @@ impl SaveWatch {
                 Some(Err(e))
             }
         }
+    }
+}
+
+/// How a screen reading compares with the save written after it (the save
+/// is the ground truth, ~2.6 s later).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenCheck {
+    /// Acting hero rank read on screen / next hero rank by the save.
+    pub actor_screen: Option<u8>,
+    pub actor_save: Option<u8>,
+    /// (unit, screen fill, save fill) for every unit compared.
+    pub hp: Vec<(String, f32, f32)>,
+    /// Units whose fill differs by more than [`HP_TOLERANCE`].
+    pub hp_mismatches: usize,
+}
+
+/// Bar fill tolerance: one bar pixel is 1.5 % of the width; the game
+/// rounds hp for display.
+pub const HP_TOLERANCE: f32 = 0.08;
+
+fn hero_max_hp(c: &Content, h: &dd_save::views::SnapshotHero) -> Option<f32> {
+    let class = c.hero(h.class_id.as_deref()?)?;
+    let lvl = usize::try_from(h.armour_rank?).ok()?;
+    let a = c.heroes[class as usize]
+        .armours
+        .get(lvl)
+        .copied()
+        .flatten()?;
+    Some(f32::from(a.hp))
+}
+
+/// Compares a screen reading with a save snapshot.
+pub fn screen_vs_save(c: &Content, snap: &BattleSnapshot, r: &ScreenRead) -> ScreenCheck {
+    let mut out = ScreenCheck {
+        actor_screen: r.acting_hero_rank,
+        actor_save: match next_actor(snap) {
+            Ok(NextActor::Hero { party_index, .. }) => u8::try_from(party_index + 1).ok(),
+            _ => None,
+        },
+        hp: Vec::new(),
+        hp_mismatches: 0,
+    };
+    for (i, h) in snap.heroes.iter().enumerate().take(4) {
+        if let (Some(fill), Some(hp), Some(max)) = (r.hero_hp[i], h.hp, hero_max_hp(c, h)) {
+            let save = (hp / max).clamp(0.0, 1.0);
+            out.hp.push((format!("hero_{}", i + 1), fill, save));
+        }
+    }
+    for (i, e) in snap.enemies_with_positive_hp().enumerate().take(4) {
+        let max = e
+            .monster_class
+            .as_deref()
+            .and_then(|m| c.monster(m))
+            .and_then(|m| c.monsters[m as usize].hp);
+        if let (Some(fill), Some(hp), Some(max)) = (r.enemy_hp[i], e.hp, max) {
+            let save = (hp / f32::from(max)).clamp(0.0, 1.0);
+            out.hp.push((format!("enemy_{}", i + 1), fill, save));
+        }
+    }
+    out.hp_mismatches = out
+        .hp
+        .iter()
+        .filter(|(_, a, b)| (a - b).abs() > HP_TOLERANCE)
+        .count();
+    out
+}
+
+impl ScreenCheck {
+    /// One JSON line (`kind: screen_vs_save`).
+    pub fn to_json(&self, unix_ms: u128, screen_age_ms: Option<u128>) -> String {
+        let hp: Vec<String> = self
+            .hp
+            .iter()
+            .map(|(u, a, b)| {
+                format!(
+                    "{{\"unit\":{},\"screen\":{},\"save\":{}}}",
+                    json_str(u),
+                    json_f32(Some(*a)),
+                    json_f32(Some(*b))
+                )
+            })
+            .collect();
+        format!(
+            "{{\"kind\":\"screen_vs_save\",\"unix_ms\":{unix_ms},\"screen_age_ms\":{},\"actor_screen\":{},\"actor_save\":{},\"hp\":[{}],\"hp_mismatches\":{}}}",
+            json_opt(screen_age_ms),
+            json_opt(self.actor_screen),
+            json_opt(self.actor_save),
+            hp.join(","),
+            self.hp_mismatches
+        )
     }
 }

@@ -56,6 +56,8 @@ live-not-in-battle = Not in battle: waiting for a fight
 live-waiting = Monster turn: waiting for the next save
 live-hero-stunned = Acting hero is stunned: no choice this turn
 live-unreadable = Save state not readable for advice (see log)
+live-plan-two = Plan: { $first } → { $second }
+live-plan-one = Plan: { $first }
 live-simplified-short = Simplified sim: buffs, cooldowns, DoTs not read
 note-emergency-stop = Emergency stop: all automation halted
 

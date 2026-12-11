@@ -38,10 +38,11 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen,
-    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC,
-    GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
-    MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
+    ClientToScreen, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+    GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
+    MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SRCCOPY,
+    SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
@@ -606,6 +607,71 @@ impl Drop for Overlay {
             DeleteDC(self.mem_dc);
             DestroyWindow(self.hwnd);
         }
+    }
+}
+
+/// Copies the screen pixels of `r` (read-only; a plain `BitBlt` from the
+/// screen DC, nothing is sent to any window). Returns BGRA rows top to
+/// bottom, `width * height * 4` bytes. What is on screen is what is read:
+/// callers check that the game is in front first. Layered windows on top
+/// (our own overlay) may be included; the screen reader's probes avoid the
+/// HUD's drawing positions (design 5.3).
+pub fn capture_screen_rect(r: ScreenRect) -> Result<Vec<u8>, Win32Error> {
+    let (w, h) = (r.width(), r.height());
+    if w <= 0 || h <= 0 || w > 16384 || h > 16384 {
+        return Err(Win32Error {
+            call: "capture_screen_rect(size)",
+            code: 0,
+        });
+    }
+    // SAFETY: every handle is created and released here; the DIB's bits
+    // buffer (w*h*4 bytes, owned by the bitmap) is copied out before the
+    // bitmap is deleted.
+    unsafe {
+        let screen = GetDC(null_mut());
+        if screen.is_null() {
+            return Err(last_error("GetDC"));
+        }
+        let mem = CreateCompatibleDC(screen);
+        if mem.is_null() {
+            let e = last_error("CreateCompatibleDC");
+            ReleaseDC(null_mut(), screen);
+            return Err(e);
+        }
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let mut bits: *mut c_void = null_mut();
+        let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if bmp.is_null() || bits.is_null() {
+            let e = last_error("CreateDIBSection");
+            if !bmp.is_null() {
+                DeleteObject(bmp);
+            }
+            DeleteDC(mem);
+            ReleaseDC(null_mut(), screen);
+            return Err(e);
+        }
+        let old = SelectObject(mem, bmp);
+        let ok = BitBlt(mem, 0, 0, w, h, screen, r.left, r.top, SRCCOPY);
+        let result = if ok == 0 {
+            Err(last_error("BitBlt"))
+        } else {
+            let n = (w as usize) * (h as usize) * 4;
+            Ok(std::slice::from_raw_parts(bits.cast::<u8>(), n).to_vec())
+        };
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        ReleaseDC(null_mut(), screen);
+        result
     }
 }
 

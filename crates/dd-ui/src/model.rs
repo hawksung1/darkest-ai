@@ -138,6 +138,10 @@ pub struct HudModel {
     pub latency_ms: Option<f32>,
     /// Extra status lines (save-only advice, demo markers, last safety stop).
     pub notes: Vec<Message>,
+    /// Explicit badges for the current click step (design 5.2), drawn
+    /// instead of [`HudModel::highlights`] when set. `prob` is the badge
+    /// value, `rank` its order (1 = best, gold).
+    pub badges: Option<Vec<Highlight>>,
 }
 
 /// A highlight to draw: an anchor and the rank of the action it belongs to.
@@ -257,6 +261,7 @@ impl HudModel {
             value_kind: ValueKind::ValueHead,
             latency_ms: None,
             notes: Vec::new(),
+            badges: None,
         }
     }
 
@@ -352,6 +357,7 @@ impl HudModel {
             value_kind: ValueKind::ValueHead,
             latency_ms: Some(3.4),
             notes: vec!["note-demo-anchors".into()],
+            badges: None,
         }
     }
 }

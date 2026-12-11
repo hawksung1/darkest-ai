@@ -17,6 +17,21 @@ pub enum AnchorId {
     MoveButton,
     /// The pass button of the skill bar.
     PassButton,
+    /// The retreat (flee) button of the combat screen.
+    RetreatButton,
+    /// Inventory slot 1-16 (row-major, top row first).
+    InventorySlot(u8),
+    /// Trinket slot 1-2 of the selected hero.
+    TrinketSlot(u8),
+    /// Close button of a modal popup (tips, curios, dialogs).
+    PopupClose,
+    /// "Take all" of the loot window.
+    LootTakeAll,
+    /// The bottom-center button of result/transition screens (next, return
+    /// to town, embark).
+    BottomCenterButton,
+    /// The dungeon map panel (rooms are clicked on it).
+    MapPanel,
 }
 
 /// A set of anchors for one display setup (aspect class + game UI scale).
@@ -88,37 +103,52 @@ impl AnchorSet {
 /// set is used for 16:9 clients of any size; other aspects need their own
 /// calibration ([`AnchorSet::dd1_for_client`]).
 pub const DD1_1280X720: &[(AnchorId, f32, f32, f32, f32)] = &[
-    (AnchorId::SkillSlot(1), 371.0, 527.0, 44.0, 44.0),
-    (AnchorId::SkillSlot(2), 421.0, 527.0, 44.0, 44.0),
-    (AnchorId::SkillSlot(3), 471.0, 527.0, 44.0, 44.0),
-    (AnchorId::SkillSlot(4), 522.0, 527.0, 44.0, 44.0),
-    (AnchorId::MoveButton, 573.0, 527.0, 44.0, 44.0),
+    // Skill bar: slot 1 gold frame measured at x 348-393, y 504-549;
+    // pitch 50.5 px. The rects are drawn 5 px larger than the button on
+    // every side so the HUD outline never lands on the rows where the
+    // screen reader looks for the game's own gold "selected" frame.
+    (AnchorId::SkillSlot(1), 370.5, 526.5, 56.0, 58.0),
+    (AnchorId::SkillSlot(2), 421.0, 526.5, 56.0, 58.0),
+    (AnchorId::SkillSlot(3), 471.5, 526.5, 56.0, 58.0),
+    (AnchorId::SkillSlot(4), 522.0, 526.5, 56.0, 58.0),
+    (AnchorId::MoveButton, 572.5, 526.5, 56.0, 58.0),
     (AnchorId::PassButton, 606.0, 527.0, 16.0, 44.0),
-    (AnchorId::HeroRank(1), 515.0, 350.0, 90.0, 200.0),
-    (AnchorId::HeroRank(2), 410.0, 350.0, 90.0, 200.0),
-    (AnchorId::HeroRank(3), 300.0, 350.0, 90.0, 200.0),
-    (AnchorId::HeroRank(4), 190.0, 350.0, 90.0, 200.0),
-    (AnchorId::EnemyRank(1), 770.0, 350.0, 90.0, 200.0),
-    (AnchorId::EnemyRank(2), 880.0, 350.0, 90.0, 200.0),
-    (AnchorId::EnemyRank(3), 990.0, 350.0, 90.0, 200.0),
-    (AnchorId::EnemyRank(4), 1100.0, 350.0, 90.0, 200.0),
+    // Not yet hover-verified (see the clickable registry for status).
+    (AnchorId::RetreatButton, 1105.0, 515.0, 30.0, 30.0),
+    // Units: centered on their HP bar (measured x ranges at y = 466:
+    // heroes 486-551, 382-447, 279-344, 175-240; enemies 728-793, 832-897;
+    // enemy ranks 3/4 extrapolated at the same 104 px pitch).
+    (AnchorId::HeroRank(1), 518.5, 350.0, 90.0, 200.0),
+    (AnchorId::HeroRank(2), 414.5, 350.0, 90.0, 200.0),
+    (AnchorId::HeroRank(3), 311.5, 350.0, 90.0, 200.0),
+    (AnchorId::HeroRank(4), 207.5, 350.0, 90.0, 200.0),
+    (AnchorId::EnemyRank(1), 760.5, 350.0, 90.0, 200.0),
+    (AnchorId::EnemyRank(2), 864.5, 350.0, 90.0, 200.0),
+    (AnchorId::EnemyRank(3), 968.5, 350.0, 90.0, 200.0),
+    (AnchorId::EnemyRank(4), 1072.5, 350.0, 90.0, 200.0),
 ];
 
 impl AnchorSet {
-    /// The measured DD1 combat layout ([`DD1_1280X720`]) as a trusted set
-    /// relative to a 16:9 frame.
+    /// The measured DD1 layout (every clickable of
+    /// [`crate::clickables::all`], combat table [`DD1_1280X720`]) as a
+    /// trusted set relative to a 16:9 frame.
     pub fn dd1_16x9() -> Self {
         let (fw, fh) = (1280.0f32, 720.0f32);
         AnchorSet {
             name: "dd1-16x9-measured-1280x720".into(),
             trusted: true,
             aspect: AspectPolicy::Fit(16.0 / 9.0),
-            entries: DD1_1280X720
+            entries: crate::clickables::all()
                 .iter()
-                .map(|&(id, cx, cy, w, h)| {
+                .map(|k| {
                     (
-                        id,
-                        NRect::new((cx - w / 2.0) / fw, (cy - h / 2.0) / fh, w / fw, h / fh),
+                        k.id,
+                        NRect::new(
+                            (k.cx - k.w / 2.0) / fw,
+                            (k.cy - k.h / 2.0) / fh,
+                            k.w / fw,
+                            k.h / fh,
+                        ),
                     )
                 })
                 .collect(),
@@ -185,9 +215,9 @@ mod tests {
         // same relative spot at 1920x1080.
         let r = s.get(AnchorId::SkillSlot(1)).unwrap();
         let a = FrameTransform::for_client(1280.0, 720.0, s.aspect).rect(r);
-        assert!((a.x + a.w / 2.0 - 371.0).abs() < 0.5 && (a.y + a.h / 2.0 - 527.0).abs() < 0.5);
+        assert!((a.x + a.w / 2.0 - 370.5).abs() < 0.5 && (a.y + a.h / 2.0 - 526.5).abs() < 0.5);
         let b = FrameTransform::for_client(1920.0, 1080.0, s.aspect).rect(r);
-        assert!((b.x + b.w / 2.0 - 371.0 * 1.5).abs() < 0.5);
+        assert!((b.x + b.w / 2.0 - 370.5 * 1.5).abs() < 0.5);
         // Ranks are ordered on screen: heroes right to left, enemies left
         // to right from the middle.
         let cx = |id| {
@@ -197,6 +227,11 @@ mod tests {
         assert!(cx(AnchorId::HeroRank(1)) > cx(AnchorId::HeroRank(4)));
         assert!(cx(AnchorId::EnemyRank(1)) < cx(AnchorId::EnemyRank(4)));
         assert!(cx(AnchorId::HeroRank(1)) < 0.5 && cx(AnchorId::EnemyRank(1)) > 0.5);
+        // HUD outlines of skill slots stay off the screen reader's probe
+        // rows (505 and 548 at 720p).
+        let slot = s.get(AnchorId::SkillSlot(1)).unwrap();
+        let (top, bottom) = (slot.y * 720.0, (slot.y + slot.h) * 720.0);
+        assert!(top + 3.0 < 505.0 && bottom - 3.0 > 548.0, "{top} {bottom}");
         // Only 16:9 clients get the set.
         assert!(AnchorSet::dd1_for_client(1280, 720).trusted);
         assert!(AnchorSet::dd1_for_client(3840, 2160).trusted);

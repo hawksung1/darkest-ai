@@ -18,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dd_app::advice::AdviceOptions;
 use dd_app::live::{self, AdviceRecord, SaveWatch};
+use dd_app::screen::{self, ScreenRead};
 use dd_brain::RuleBrain;
 use dd_sim::{Content, SimRules};
 use dd_ui::{AnchorSet, Catalog, FontSet, HudModel, LayoutOptions, Renderer, render_hud};
@@ -37,7 +38,8 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
   --overlay          Windows: show the HUD over the game window (click-through)
   --title TITLE      window title to follow with --overlay (default \"Darkest Dungeon\")
   --show-in-background  keep the overlay visible when the game is not in front
-  --locale TAG       catalog locale (default en)";
+  --locale TAG       catalog locale (default en)
+  --no-screen        with --overlay: do not read the game screen (saves only)";
 
 #[derive(Debug)]
 struct Args {
@@ -54,6 +56,8 @@ struct Args {
     title: String,
     show_in_background: bool,
     locale: String,
+    /// Read the game screen (overlay mode) as the fast live source.
+    screen: bool,
 }
 
 fn default_game_dir() -> PathBuf {
@@ -77,6 +81,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         title: "Darkest Dungeon".into(),
         show_in_background: false,
         locale: "en".into(),
+        screen: true,
     };
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -107,6 +112,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--title" => a.title = val("--title")?,
             "--show-in-background" => a.show_in_background = true,
             "--locale" => a.locale = val("--locale")?,
+            "--no-screen" => a.screen = false,
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -141,6 +147,15 @@ struct Session {
     next_id: u64,
     last_hash: Option<u64>,
     model: HudModel,
+    /// Last save snapshot (structure and ground truth).
+    save: Option<live::WatchedSnapshot>,
+    /// Last screen reading, its coarse key and when it was taken.
+    screen: Option<(ScreenRead, Instant)>,
+    screen_key: Option<screen::ScreenKey>,
+    /// A record waiting for the render time of its frame (overlay path).
+    pending: Option<(AdviceRecord, Instant)>,
+    /// Write the record at the next rendered frame instead of at once.
+    defer_log: bool,
 }
 
 impl Session {
@@ -194,25 +209,91 @@ impl Session {
             next_id: 1,
             last_hash: None,
             model,
+            save: None,
+            screen: None,
+            screen_key: None,
+            pending: None,
+            defer_log: false,
         })
     }
 
-    /// Advises on a snapshot unless it is the same state as last time.
-    /// Returns true when the HUD changed.
+    /// A new save: logs how the last screen reading compares with it
+    /// (ground truth), then advises from it (with the last screen reading,
+    /// if any). Returns true when the HUD changed.
     fn on_snapshot(&mut self, w: live::WatchedSnapshot) -> bool {
         let hash = live::state_hash(&w.snapshot);
         if self.last_hash == Some(hash) {
             return false;
         }
         self.last_hash = Some(hash);
-        let (model, mut rec) = live::advise(&self.brain, &self.content, &w.snapshot, self.opts);
+        if let Some((r, at)) = &self.screen
+            && w.snapshot.is_live()
+            && r.context == screen::Context::Combat
+        {
+            let check = live::screen_vs_save(&self.content, &w.snapshot, r);
+            let line = check.to_json(unix_ms(), Some(at.elapsed().as_millis()));
+            if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
+                eprintln!("warning: advice log: {e}");
+            }
+        }
+        self.save = Some(w);
+        self.advise(Vec::new(), Instant::now())
+    }
+
+    /// A new screen reading (only kept when its coarse key changed).
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn on_screen(
+        &mut self,
+        r: ScreenRead,
+        started: Instant,
+        timings: Vec<(&'static str, f32)>,
+    ) -> bool {
+        let key = r.key();
+        if self.screen_key == Some(key) {
+            if let Some(s) = &mut self.screen {
+                s.1 = started;
+            }
+            return false;
+        }
+        self.screen_key = Some(key);
+        self.screen = Some((r, started));
+        if self.save.is_none() || r.context != screen::Context::Combat {
+            return false;
+        }
+        self.advise(timings, started)
+    }
+
+    fn advise(&mut self, timings: Vec<(&'static str, f32)>, started: Instant) -> bool {
+        let Some(w) = &self.save else {
+            return false;
+        };
+        let screen = self
+            .screen
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+            .map(|(r, _)| *r);
+        let t = Instant::now();
+        let (model, mut rec) = live::advise_live(
+            &self.brain,
+            &self.content,
+            &w.snapshot,
+            screen.as_ref(),
+            self.opts,
+        );
         rec.decision_id = self.next_id;
         self.next_id += 1;
         rec.unix_ms = unix_ms();
         rec.raid_mtime_ms = w.raid_mtime_ms;
+        rec.latency = timings;
+        rec.latency
+            .push(("advise", t.elapsed().as_secs_f32() * 1000.0));
         self.visible = rec.status.shows_panel();
         self.model = model;
-        self.write(&rec);
+        if self.defer_log {
+            self.pending = Some((rec, started));
+        } else {
+            self.write(&rec);
+        }
         true
     }
 
@@ -272,6 +353,18 @@ impl Session {
 
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn frame(&mut self, w: u32, h: u32, dpi: u32) -> Vec<u8> {
+        let out = self.frame_inner(w, h, dpi);
+        if let Some((mut rec, started)) = self.pending.take() {
+            // From the start of the capture (or of the save read) to the
+            // finished overlay frame; the present follows in the same poll.
+            rec.latency
+                .push(("capture_to_frame", started.elapsed().as_secs_f32() * 1000.0));
+            self.write(&rec);
+        }
+        out
+    }
+
+    fn frame_inner(&mut self, w: u32, h: u32, dpi: u32) -> Vec<u8> {
         if !self.visible {
             // An empty frame hides the overlay (run_until).
             return Vec::new();
@@ -375,13 +468,50 @@ fn run_watch(args: &Args, dir: &Path) -> ExitCode {
 fn overlay(
     args: &Args,
     session: Rc<RefCell<Session>>,
-    tick: impl FnMut() -> Option<bool>,
+    mut save_tick: impl FnMut() -> Option<bool>,
 ) -> ExitCode {
     use dd_ui::win32::{self, GameWindow, OverlayOptions, Target};
     let dpi_set = win32::enable_per_monitor_dpi_awareness();
     let Some(gw) = GameWindow::find_by_title(&args.title) else {
         eprintln!("error: no window titled {:?}", args.title);
         return ExitCode::FAILURE;
+    };
+    session.borrow_mut().defer_log = true;
+    let use_screen = args.screen;
+    let tick_session = Rc::clone(&session);
+    // Each poll: the save watcher, then (game in front only) one read-only
+    // capture of the client area through the screen reader.
+    let tick = move || -> Option<bool> {
+        let mut dirty = save_tick()?;
+        if !use_screen {
+            return Some(dirty);
+        }
+        let Some(g) = gw.geometry() else {
+            return Some(dirty);
+        };
+        if g.minimized || !g.state.foreground_is_game || !g.state.visible {
+            return Some(dirty);
+        }
+        let t0 = Instant::now();
+        let Ok(px) = win32::capture_screen_rect(g.client) else {
+            return Some(dirty);
+        };
+        let capture_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        let t1 = Instant::now();
+        let frame = screen::Frame {
+            width: g.client.width() as u32,
+            height: g.client.height() as u32,
+            order: screen::PixelOrder::Bgra,
+            pixels: &px,
+        };
+        let read = screen::read(&frame);
+        let read_ms = t1.elapsed().as_secs_f32() * 1000.0;
+        dirty |= tick_session.borrow_mut().on_screen(
+            read,
+            t0,
+            vec![("capture", capture_ms), ("read", read_ms)],
+        );
+        Some(dirty)
     };
     let opts = OverlayOptions {
         exclude_from_capture: false,
@@ -423,6 +553,7 @@ fn overlay(
     _session: Rc<RefCell<Session>>,
     mut tick: impl FnMut() -> Option<bool>,
 ) -> ExitCode {
+    let _ = screen::read; // the screen reader needs the Windows capture
     eprintln!("(the overlay is Windows-only; writing PNG frames and the log instead)");
     while tick().is_some() {
         std::thread::sleep(Duration::from_millis(100));
