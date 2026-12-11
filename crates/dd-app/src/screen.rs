@@ -261,8 +261,8 @@ pub(crate) mod tests {
     impl Painter {
         pub(crate) fn new(w: u32, h: u32) -> Self {
             let mut px = vec![0u8; (w * h * 4) as usize];
-            for p in px.chunks_exact_mut(4) {
-                p.copy_from_slice(&[20, 18, 16, 255]);
+            for p in px.as_chunks_mut::<4>().0 {
+                *p = [20, 18, 16, 255];
             }
             Painter { w, h, px }
         }
