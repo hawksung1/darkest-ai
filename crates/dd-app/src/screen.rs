@@ -289,38 +289,110 @@ impl BarRun {
     }
 }
 
-/// Every HP bar on the bar row: a run of red and bar-gray pixels about one
-/// bar long. Up to
-/// three other pixels inside the run are tolerated (the game blends one
-/// pixel between the red and the gray part; real frames showed 1-px gaps).
+/// The uniform gray of a bar's empty part (23,23,23 measured; the dark
+/// floor around the bars spreads over 17-34, play-test 2026-12-12).
+fn is_bar_gray_tight((r, g, b): (u8, u8, u8)) -> bool {
+    (22..=24).contains(&r) && r.abs_diff(g) <= 2 && r.abs_diff(b) <= 2
+}
+
+/// The pixel the game blends between the red and the gray part.
+fn is_bar_blend((r, g, b): (u8, u8, u8)) -> bool {
+    (40..=150).contains(&r) && g < 60 && b < 60
+}
+
+/// Every HP bar on the bar row.
+///
+/// * A living unit's bar starts with red at its left edge (HP fills from
+///   the left), so it is anchored at the first red pixel and has the
+///   fixed bar length; the gray part is not followed to its end, because
+///   the dark floor next to a bar has the same gray and used to make the
+///   bar too long to count (play-test 2026-12-12, ambush layout: the
+///   vestal's bar read 104-113 px and was dropped).
+/// * A bar with no red (a corpse, or a unit at 0 HP) is a run of bar gray
+///   about one bar long that is almost all the exact bar gray; a stretch
+///   of floor is mixed grays and is refused (the same play-test read a
+///   55-60 px floor patch as an empty bar in front of the heroes, which
+///   shifted every hero rank by one).
 fn find_bars(f: &Frame, s: &Scale) -> Vec<BarRun> {
     let y = s.y(BAR_ROW);
-    let want = BAR_W * s.sx;
-    let (lo, hi) = ((want * 0.85).floor() as u32, (want * 1.15).ceil() as u32);
+    let want_f = BAR_W * s.sx;
+    let want = want_f.round() as u32;
+    let (lo, hi) = (
+        (want_f * 0.85).floor() as u32,
+        (want_f * 1.15).ceil() as u32,
+    );
     let max_gap = (3.0 * s.sx).ceil() as u32;
+    let px = |x: u32| f.rgb(x, y);
     let mut out = Vec::new();
     let mut x = 0u32;
     while x < f.width {
-        let Some(px) = f.rgb(x, y) else { break };
-        // A bar starts red (a living unit) or bar-gray (a corpse or a unit
-        // at 0 hp: play-test, the corpse's bar has no red).
-        if !is_red(px) && !is_bar_empty(px) {
+        let Some(p) = px(x) else { break };
+        if is_red(p) {
+            let x0 = x;
+            // Red extent from the left edge (small gaps tolerated).
+            let mut last_red = x0;
+            let mut gap = 0u32;
+            let mut xx = x0 + 1;
+            while xx < f.width {
+                match px(xx) {
+                    Some(q) if is_red(q) => {
+                        last_red = xx;
+                        gap = 0;
+                    }
+                    _ => {
+                        gap += 1;
+                        if gap > max_gap {
+                            break;
+                        }
+                    }
+                }
+                xx += 1;
+            }
+            let red_len = last_red + 1 - x0;
+            let end = (x0 + want).min(f.width);
+            if red_len > hi {
+                // A long red thing (decoration, text), not a bar.
+                x = last_red + 1;
+                continue;
+            }
+            let (mut red, mut barlike) = (0u32, 0u32);
+            for k in x0..end {
+                if let Some(q) = px(k) {
+                    if is_red(q) {
+                        red += 1;
+                        barlike += 1;
+                    } else if is_bar_empty(q) || is_bar_blend(q) {
+                        barlike += 1;
+                    }
+                }
+            }
+            if end - x0 == want && barlike * 100 >= want * 85 {
+                out.push(BarRun { x0, len: want, red });
+                x = end;
+            } else {
+                x = last_red + 1;
+            }
+            continue;
+        }
+        if !is_bar_empty(p) {
             x += 1;
             continue;
         }
+        // Gray run: stops at red (a gray stretch before a living bar is
+        // floor) and at more than `max_gap` other pixels.
         let x0 = x;
-        let mut red = 0u32;
         let mut last_bar = x;
+        let mut tight = 0u32;
         let mut gap = 0u32;
         while x < f.width {
-            let Some(p) = f.rgb(x, y) else { break };
-            if is_red(p) {
-                red += 1;
+            let Some(q) = px(x) else { break };
+            if is_red(q) {
+                break;
+            }
+            if is_bar_empty(q) {
                 last_bar = x;
                 gap = 0;
-            } else if is_bar_empty(p) {
-                last_bar = x;
-                gap = 0;
+                tight += u32::from(is_bar_gray_tight(q));
             } else {
                 gap += 1;
                 if gap > max_gap {
@@ -330,8 +402,8 @@ fn find_bars(f: &Frame, s: &Scale) -> Vec<BarRun> {
             x += 1;
         }
         let len = last_bar + 1 - x0;
-        if (lo..=hi).contains(&len) {
-            out.push(BarRun { x0, len, red });
+        if (lo..=hi).contains(&len) && tight * 100 >= len * 85 {
+            out.push(BarRun { x0, len, red: 0 });
         }
         x = last_bar + 1;
     }
@@ -489,6 +561,17 @@ pub(crate) mod tests {
                 }
             }
         }
+        /// Dark floor next to the bars: mixed neutral grays as measured in
+        /// the ambush frames (19-28 on the bar row).
+        pub(crate) fn floor(&mut self, x0: f32, len: usize) {
+            const GRAYS: [u8; 9] = [21, 22, 25, 19, 23, 24, 28, 20, 22];
+            for y in [465.0, 466.0, 467.0] {
+                for i in 0..len {
+                    let g = GRAYS[i % GRAYS.len()];
+                    self.put(x0 + i as f32, y, (g, g, g));
+                }
+            }
+        }
         pub(crate) fn hero(&mut self, rank: usize, fill: f32) {
             self.bar(HERO_BAR_X[rank - 1] + self.shift, fill);
         }
@@ -569,6 +652,36 @@ pub(crate) mod tests {
                 assert!(
                     r.hero_hp[k].is_some_and(|v| (v - want).abs() < 0.04),
                     "{:?}",
+                    r.hero_hp
+                );
+            }
+        }
+    }
+
+    /// Play-test 2026-12-12 (ambush layout): the dark floor around the
+    /// hero bars has the bars' gray. A 60 px floor patch in front of the
+    /// heroes was read as an empty bar (every rank shifted by one: the
+    /// acting plague doctor showed as rank 2 and at 0 HP), and floor
+    /// running into a bar's gray part made that bar too long to count.
+    #[test]
+    fn floor_gray_next_to_the_bars_is_not_a_bar() {
+        for (w, h) in [(1280, 720), (1920, 1080)] {
+            let mut p = Painter::new(w, h);
+            // Floor everywhere on the heroes' side first, bars on top.
+            p.floor(100.0, 530);
+            for r in 1..=4 {
+                p.hero(r, [0.68, 0.92, 1.0, 0.83][r - 1]);
+            }
+            p.enemy(1, 1.0);
+            p.acting(1);
+            let r = read(&p.frame());
+            assert_eq!(r.context, Context::Combat, "{w}x{h}");
+            assert_eq!(r.acting_hero_rank, Some(1), "{w}x{h} {:?}", r.hero_hp);
+            for (k, want) in [0.68, 0.92, 1.0, 0.83].into_iter().enumerate() {
+                assert!(
+                    r.hero_hp[k].is_some_and(|v| (v - want).abs() < 0.04),
+                    "{w}x{h} rank {} {:?}",
+                    k + 1,
                     r.hero_hp
                 );
             }
