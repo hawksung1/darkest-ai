@@ -60,7 +60,10 @@ fn mechanics_fixture_compiles_in_strict_mode() {
     for sc in synthetic::mechanics_scenarios() {
         let cs = compile(&c, &sc, true).expect("strict compile");
         let a = &cs.report.approximated;
-        assert!(a.iter().any(|x| x.contains("torchlight band")), "{a:?}");
+        assert!(
+            a.iter().any(|x| x.contains("darkness.range_table")),
+            "{a:?}"
+        );
         assert!(a.iter().any(|x| x.contains("buff lasts 3 rounds")), "{a:?}");
     }
     // The lord is in fight 0, so the imp's life link is reported there.
@@ -91,6 +94,23 @@ fn conditional_damage_bonus_applies_only_against_the_named_type() {
     let mut s2 = s;
     sim::use_skill(&c, &mut s2, 1, skill_of(&c, &s, 1, "hallow").0, 4);
     assert_eq!(s2.buff_sum(1, StatKind::DmgLow), 0.0);
+    // Forced non-crit hits on the ghost (PROT 10%): the HP loss lies in the
+    // bonus range (8-14 rolled, x0.9, rounded: 7-13) and goes above the
+    // 5-9 range's maximum of 8 for some seed (review test note).
+    let mut c2 = c.clone();
+    c2.skills[hallow as usize].crit_valid = false;
+    let mut above = false;
+    for seed in 0..60 {
+        let mut t = s;
+        t.rng = dd_sim::rng::Streams::from_seed(Seed::single(seed));
+        t.stats[4].dodge = -10.0;
+        t.hp[4] = 999;
+        sim::use_skill(&c2, &mut t, 1, skill_of(&c2, &s, 1, "hallow").0, 4);
+        let loss = 999 - t.hp[4];
+        assert!((7..=13).contains(&loss), "seed {seed}: {loss}");
+        above |= loss > 8;
+    }
+    assert!(above);
 }
 
 #[test]
@@ -98,12 +118,16 @@ fn marked_bonus_changes_hit_and_crit_of_that_attack() {
     let c = content();
     let mut s = state(&c, &["syn_imp", "syn_lord"]);
     let (_, pin) = skill_of(&c, &s, 1, "pin");
+    // A high dodge keeps both chances clear of the ceiling, so the +10
+    // accuracy shows (review test note).
+    s.stats[4].dodge = 0.5;
     let hit0 = sim::hit_chance(&c, &s, 1, pin, 4);
     let crit0 = sim::crit_chance(&c, &s, 1, pin, 4);
     s.mark[4] = 2;
     let hit1 = sim::hit_chance(&c, &s, 1, pin, 4);
     let crit1 = sim::crit_chance(&c, &s, 1, pin, 4);
-    assert!((hit1 - hit0 - 0.10).abs() < 1e-4 || hit1 >= c.rules.hit_ceiling);
+    assert!(hit0 + 0.10 < c.rules.hit_ceiling, "{hit0}");
+    assert!((hit1 - hit0 - 0.10).abs() < 1e-4, "{hit0} {hit1}");
     assert!((crit1 - crit0 - 0.20).abs() < 1e-4);
     // Another unit, not marked: no bonus.
     assert!((sim::crit_chance(&c, &s, 1, pin, 5) - crit0).abs() < 1e-6);
@@ -324,14 +348,14 @@ fn life_link_removes_linked_units_when_the_base_dies() {
     let c = content();
     let mut s = state(&c, &["syn_imp", "syn_lord", "syn_imp"]);
     assert!(s.active(4) && s.active(6));
-    sim::apply_damage(&c, &mut s, 5, 999, 0);
+    sim::apply_damage(&c, &mut s, 5, 999, 0, sim::KillCause::Hit);
     assert!(!s.occupied(5));
     assert!(!s.occupied(4) && !s.occupied(6), "linked imps removed");
     sim::check_end(&mut s);
     assert_eq!(s.outcome, dd_sim::Outcome::Victory);
     // Killing an imp first leaves the lord alone.
     let mut s = state(&c, &["syn_imp", "syn_lord"]);
-    sim::apply_damage(&c, &mut s, 4, 999, 0);
+    sim::apply_damage(&c, &mut s, 4, 999, 0, sim::KillCause::Hit);
     assert!(s.active(5));
     // Switch off: a fight where the link can trigger is rejected ...
     let mut r = SimRules::fallback();

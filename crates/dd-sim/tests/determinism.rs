@@ -61,6 +61,9 @@ fn a_diverging_copy_leaves_the_original_future_intact() {
 fn new_mechanics_are_deterministic_and_actually_happen() {
     let (c, scs) = common::setup_mechanics();
     let (mut torch, mut horror, mut disease, mut summoned, mut linked) = (0, 0, 0, 0, 0);
+    let mut guarded = 0;
+    let lord = c.families.iter().position(|f| f == "syn_lord").unwrap() as u16;
+    let fam = |s: &dd_sim::BattleState, m: usize| c.monsters[s.class[m] as usize].family;
     for sc in &scs {
         for seed in 0..40 {
             let a = common::random_episode(&c, sc, seed);
@@ -73,9 +76,21 @@ fn new_mechanics_are_deterministic_and_actually_happen() {
                 // A max-HP drop only comes from a disease.
                 disease += usize::from((0..4).any(|h| n.max_hp[h] < p.max_hp[h]));
                 summoned += usize::from((4..8).any(|m| !p.occupied(m) && n.occupied(m)));
-                // Several monsters gone in one step with no corpse left.
-                linked +=
-                    usize::from((4..8).filter(|&m| p.active(m) && !n.occupied(m)).count() >= 2);
+                // The last lord died and a unit linked to it vanished in the
+                // same step (review test note: an area kill of two units
+                // does not count).
+                let lord_gone = (4..8).any(|m| p.active(m) && fam(p, m) == lord)
+                    && !(4..8).any(|m| n.active(m) && fam(n, m) == lord);
+                let link_gone = (4..8).any(|m| {
+                    p.active(m)
+                        && c.monsters[p.class[m] as usize].life_link == lord
+                        && !n.occupied(m)
+                });
+                linked += usize::from(lord_gone && link_gone);
+                guarded += usize::from(
+                    (0..8).any(|u| n.guard_by[u] != dd_sim::state::NO_SLOT)
+                        && (0..8).all(|u| p.guard_by[u] == dd_sim::state::NO_SLOT),
+                );
             }
         }
     }
@@ -85,6 +100,7 @@ fn new_mechanics_are_deterministic_and_actually_happen() {
         ("disease", disease),
         ("summon", summoned),
         ("life link", linked),
+        ("guard", guarded),
     ] {
         assert!(n > 0, "{name} never happened in the random episodes");
     }

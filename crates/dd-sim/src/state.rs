@@ -17,8 +17,8 @@ pub const MAX_QUEUE: usize = 16;
 pub const NO_SLOT: u8 = u8::MAX;
 /// Torch level unknown (the scenario gave none).
 pub const TORCH_UNKNOWN: u8 = u8::MAX;
-/// Highest torch level [wiki/community: the meter runs 0-100, light above
-/// 100 is wasted].
+/// Highest torch level [unverified: community guides (S19, S20) describe a
+/// 0-100 meter; the data's `darkness.range_table` top band is open-ended].
 pub const TORCH_MAX: u8 = 100;
 
 /// Unit flags.
@@ -150,6 +150,15 @@ pub struct BattleState {
     pub horror: [[Dot; MAX_DOTS]; SLOTS],
     /// Buffs (`None` = empty).
     pub buffs: [[Option<BuffInst>; MAX_BUFFS]; SLOTS],
+    /// Round starts left before the unit is removed (`life_time`, corpses);
+    /// 0 = no limit.
+    pub life_rounds: [u8; SLOTS],
+    /// Diseases a hero caught in this fight (bit = `Content::diseases`
+    /// index); a disease is never caught twice.
+    pub diseases: [u64; SLOTS],
+    /// Buffs that found the unit's 12 buff slots full of battle-long buffs
+    /// and were dropped (review m-5: counted, never silent).
+    pub buffs_dropped: u16,
     /// Selected skills: hero loadout or monster skill list index (u16::MAX empty).
     pub skills: [[u16; 8]; SLOTS],
     /// Uses this battle per skill entry.
@@ -178,8 +187,9 @@ pub struct BattleState {
     pub retreat_allowed: bool,
     /// Round cap.
     pub max_rounds: u16,
-    /// Torch level 0-100, or [`TORCH_UNKNOWN`]. Skills change it; its band
-    /// modifiers are not modelled (engine numbers, not in the data files).
+    /// Torch level 0-100, or [`TORCH_UNKNOWN`]. Skills change it; a known
+    /// level applies the light-band modifiers of `rules.json`
+    /// `darkness.range_table` (design 5.1).
     pub torch: u8,
     /// Random streams.
     pub rng: Streams,

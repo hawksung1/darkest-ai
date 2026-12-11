@@ -24,6 +24,8 @@ pub const MAX_EFFECT_OPS: usize = 8;
 pub const MAX_MONSTER_SKILLS: usize = 8;
 /// "No index" marker.
 pub const NONE16: u16 = u16::MAX;
+/// Most entries of a weighted summon table.
+pub const MAX_SUMMON_TABLE: usize = 8;
 
 /// Which side a skill targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,9 +167,10 @@ pub enum Op {
     Kill,
     /// Remove the mark (`untag`).
     Untag,
-    /// Remove the guards the unit gives and receives (`clearguarding` /
-    /// `clearguarded`).
-    ClearGuard,
+    /// Remove the guards the unit gives (`clearguarding`).
+    ClearGuarding,
+    /// Remove the guard the unit receives (`clearguarded`).
+    ClearGuarded,
     /// Summon one monster drawn from a weighted table
     /// (`Content::summon_tables` index; `summon_chances`).
     SummonTable(u16),
@@ -232,6 +235,10 @@ pub struct EffectDef {
     /// A global effect (`.target "global"`: torch changes), applied once
     /// per skill use like a performer effect.
     pub global: bool,
+    /// `.queue true`: applied after the skill's other effects (S18). A
+    /// skill's effect list is stored in data order with the queued effects
+    /// moved to the end (stable).
+    pub queue: bool,
     /// A conditional attack bonus (`keyStatus`/`monsterType` on a performer
     /// `combat_stat_buff`): its `Op::Buff` deltas add to the stats of the
     /// attack itself when the attacked unit meets the condition; it is never
@@ -435,10 +442,48 @@ pub struct MonsterDef {
     /// [`NONE16`]: this unit is removed when the last unit of that family
     /// in the fight dies.
     pub life_link: u16,
+    /// Attacks on this unit never miss (`battle_modifier .can_be_missed
+    /// False`; corpses).
+    pub never_missed: bool,
+    /// A hero crit on this unit gives crit stress relief
+    /// (`.can_relieve_stress_from_crit`, default true).
+    pub crit_relief: bool,
+    /// Killing this unit gives killing-blow relief
+    /// (`.can_relieve_stress_from_killing_blow`, default true).
+    pub kill_relief: bool,
+    /// Can be picked as a random extra target (`.can_be_random_target`).
+    pub random_target: bool,
+    /// Ally skills of its own side may target it (`.is_valid_friendly_target`).
+    pub friendly_target: bool,
+    /// Can be guarded (`.can_be_guarded`).
+    pub guardable: bool,
+    /// Summons may take this unit's rank (`.can_be_summon_rank`); only
+    /// reported (a strict reason in fights with summons).
+    pub summon_rank: bool,
+    /// `wave_spawning .prefers_front`; only reported for summoned units.
+    pub prefers_front: bool,
+    /// Rounds this unit stays after it appears (`life_time
+    /// .alive_round_limit`), 0 = no limit.
+    pub life_rounds: u8,
+    /// A kill by a crit leaves the corpse (`death_class .is_valid_on_crit`;
+    /// absent = true [unverified, reported]).
+    pub corpse_on_crit: bool,
+    /// A kill by bleed or blight leaves the corpse (`.is_valid_on_bleed_dot`
+    /// / `.is_valid_on_blight_dot`; absent = false [unverified, reported]).
+    pub corpse_on_dot: bool,
+    /// Stat changes every other living monster of its side gets while this
+    /// unit lives (`battle_modifier .living_other_enemy_buffs`, reading
+    /// [unverified]).
+    pub aura: Vec<BuffDelta>,
     /// Reasons this monster cannot be simulated.
     pub unsupported: Vec<String>,
     /// Simplifications applied to this monster.
     pub approximated: Vec<String>,
+    /// Reasons that also hold when the unit is only a corpse (records,
+    /// battle modifiers; not skills, turns or brain).
+    pub corpse_unsupported: Vec<String>,
+    /// Simplifications that also hold when the unit is only a corpse.
+    pub corpse_approximated: Vec<String>,
 }
 
 /// Notes from compiling content.
@@ -484,6 +529,9 @@ pub struct Content {
     pub summon_tables: Vec<Vec<(u16, f32)>>,
     /// Diseases (quirks with `is_disease`), id order.
     pub diseases: Vec<DiseaseDef>,
+    /// Some monster has an aura (`MonsterDef::aura`); skips the aura scan
+    /// in the stat functions otherwise.
+    pub has_auras: bool,
 }
 
 fn mask(r: RankSet) -> u8 {
@@ -549,6 +597,7 @@ impl Content {
         b.diseases = b.compile_diseases();
         let heroes: Vec<HeroDef> = data.heroes.values().map(|h| b.hero(h)).collect();
         let monsters: Vec<MonsterDef> = data.monsters.values().map(|m| b.monster(m)).collect();
+        let has_auras = monsters.iter().any(|m| !m.aura.is_empty());
         let hero_index = heroes
             .iter()
             .enumerate()
@@ -568,6 +617,7 @@ impl Content {
             families: b.families,
             summon_tables: b.summon_tables,
             diseases: b.diseases,
+            has_auras,
         }
     }
 
@@ -716,6 +766,10 @@ impl Builder<'_> {
                     )),
                 }
             }
+            // `BattleState::diseases` is a 64-bit set.
+            if out.len() >= 64 {
+                why.push("more than 64 diseases".into());
+            }
             out.push(DiseaseDef {
                 id: q.id.clone(),
                 weight: weight.unwrap_or(0.0).max(0.0) as f32,
@@ -806,6 +860,7 @@ impl Builder<'_> {
         };
         let mut ops: Vec<Op> = Vec::new();
         const BENIGN: &[&str] = &[
+            // Read below (`EffectDef::queue`).
             "queue",
             "apply_once",
             "can_apply_on_death",
@@ -885,8 +940,14 @@ impl Builder<'_> {
                 "untag" => ops.push(Op::Untag),
                 "guard" => ops.push(Op::Guard { rounds }),
                 "clearguarding" | "clearguarded" => {
-                    if !ops.contains(&Op::ClearGuard) {
-                        ops.push(Op::ClearGuard);
+                    if p.int(k) == Some(1) {
+                        ops.push(if k == "clearguarding" {
+                            Op::ClearGuarding
+                        } else {
+                            Op::ClearGuarded
+                        });
+                    } else {
+                        why.push(format!("{k} {:?}", p.get(k)));
                     }
                 }
                 "riposte" => ops.push(Op::Riposte { rounds }),
@@ -1063,6 +1124,7 @@ impl Builder<'_> {
             chance,
             on_hit: e.on_hit.unwrap_or(true),
             on_miss: e.on_miss.unwrap_or(false),
+            queue: p.flag("queue") == Some(true),
             ops: arr,
             n_ops: ops.len() as u8,
             resist,
@@ -1122,7 +1184,10 @@ impl Builder<'_> {
                         _ => None,
                     })
                     .collect();
-                if w.len() != vals.len() || w.len() != table.len() || w.iter().any(|x| *x < 0.0) {
+                if w.len() != vals.len()
+                    || w.len() != table.len()
+                    || w.iter().any(|x| !x.is_finite() || *x < 0.0)
+                {
                     why.push(format!("summon_chances {vals:?} do not match the monsters"));
                     return;
                 }
@@ -1143,6 +1208,11 @@ impl Builder<'_> {
         }
         if table.len() == 1 {
             ops.push(Op::Summon(table[0].0));
+        } else if table.len() > MAX_SUMMON_TABLE {
+            why.push(format!(
+                "summon table of {} monsters (max {MAX_SUMMON_TABLE})",
+                table.len()
+            ));
         } else {
             ops.push(Op::SummonTable(self.summon_tables.len() as u16));
             self.summon_tables.push(table);
@@ -1168,7 +1238,20 @@ impl Builder<'_> {
                 }
             }
         }
-        (arr, n as u8)
+        // Data order, `.queue true` effects moved to the end (stable): the
+        // order skill resolution applies them in (design 5, B-1 of the
+        // 2026-12-11 review: guard skills clear old guards first).
+        let mut ordered = [NONE16; MAX_SKILL_EFFECTS];
+        let mut k = 0;
+        for pass_queue in [false, true] {
+            for &i in &arr[..n] {
+                if self.effects[i as usize].queue == pass_queue {
+                    ordered[k] = i;
+                    k += 1;
+                }
+            }
+        }
+        (ordered, n as u8)
     }
 
     fn push_skill(&mut self, s: SkillDef) -> u16 {
@@ -1454,6 +1537,7 @@ impl Builder<'_> {
                 ("bleed", r.bleed),
                 ("debuff", r.debuff),
                 ("move", r.move_),
+                ("disease", r.disease),
             ] {
                 if v.is_none() {
                     why.push(format!("resistance {k} missing"));
@@ -1489,6 +1573,19 @@ impl Builder<'_> {
         why.extend(dd_why.into_iter().map(|w| format!("death's door: {w}")));
         if !h.modes.is_empty() {
             why.push("hero modes".into());
+        }
+        for r in &h.other_records {
+            why.push(format!("record {} not modelled", r.name));
+        }
+        // Crit-triggered hero buffs (`crit: .effects`): not applied, listed
+        // in every fight with the hero (ledger X).
+        if let Some(cr) = &h.crit
+            && !cr.effects.is_empty()
+        {
+            approx.push(format!(
+                "crit effects {:?} not applied (hero crit buffs not modelled)",
+                cr.effects
+            ));
         }
         HeroDef {
             id: h.id.clone(),
@@ -1664,10 +1761,169 @@ impl Builder<'_> {
                 why.push("more than 32 enemy types".into());
             }
         }
-        if let Some(bm) = &m.battle_modifier
-            && (bm.can_be_damaged_directly == Some(false) || bm.can_be_missed == Some(false))
+        // Records, battle modifiers and death-class fields (review B-2/M-1):
+        // each is modelled, benign (no meaning inside one simulated fight,
+        // reason given), approximated (reported per fight) or a strict
+        // reason; nothing is dropped unreported. They also hold when the
+        // unit is only a corpse.
+        let mut rec_why = Vec::new();
+        let mut rec_approx = Vec::new();
+        let mut life_rounds = 0u8;
+        for r in &m.other_records {
+            let p = &r.params;
+            match r.name.as_str() {
+                // Presentation only.
+                "battle_backdrop" | "audio_modifier" => {}
+                // Loot rows without `.code` and dungeon-generation tweaks:
+                // nothing inside a fight.
+                "loot" | "mash_modifier" => {}
+                // `prefskill -1` (or no value) is no preference. Any other
+                // value has no known meaning [unverified]; the brain's
+                // desires still pick skills, so it is reported.
+                "personality" => match p.get("prefskill") {
+                    Some([]) | None => {}
+                    Some(_) if p.int("prefskill") == Some(-1) => {}
+                    Some(v) => rec_approx.push(format!(
+                        "personality .prefskill {v:?}: meaning unknown, not modelled [unverified]"
+                    )),
+                },
+                // Trinket targeting flags: the sim has no trinkets.
+                "additional_effect"
+                    if p.0.iter().all(|f| {
+                        matches!(
+                            f.name.as_str(),
+                            "is_valid_trinket_target" | "is_valid_trinket_attacker"
+                        )
+                    }) => {}
+                "life_time" => {
+                    for f in p.0.iter() {
+                        match f.name.as_str() {
+                            "alive_round_limit" => match p.int("alive_round_limit") {
+                                Some(n) if (1..=254).contains(&n) => life_rounds = n as u8,
+                                _ => rec_why.push(format!(
+                                    "life_time .alive_round_limit {:?}",
+                                    p.get("alive_round_limit")
+                                )),
+                            },
+                            // Loot check on expiry: nothing inside a fight.
+                            "does_check_for_loot" => {}
+                            other => rec_why.push(format!("life_time .{other}")),
+                        }
+                    }
+                }
+                other => rec_why.push(format!("record {other} not modelled")),
+            }
+        }
+        if life_rounds > 0 {
+            rec_approx.push(format!(
+                "removed {life_rounds} round starts after it appears [unverified timing]"
+            ));
+        }
+        let bm = m.battle_modifier.clone().unwrap_or_default();
+        if bm.can_be_damaged_directly == Some(false) {
+            rec_why.push("battle modifier (damage immunity)".into());
+        }
+        let flag = |k: &str| bm.extra.flag(k);
+        let mut aura = Vec::new();
+        for f in bm.extra.0.iter() {
+            match f.name.as_str() {
+                // Modelled below.
+                "can_relieve_stress_from_crit"
+                | "can_relieve_stress_from_killing_blow"
+                | "is_valid_friendly_target"
+                | "can_be_summon_rank" => {
+                    if flag(&f.name).is_none() {
+                        rec_why.push(format!("battle modifier .{} not a flag", f.name));
+                    }
+                }
+                // The sim has no affliction act-outs and no stall penalty
+                // (ledger X), so these change nothing in it.
+                "disabled_act_out_combat_start_turn_types" | "does_count_towards_stall_penalty" => {
+                }
+                // Hints for brain desires the sim does not read.
+                "does_count_as_monster_size_for_monster_brain"
+                | "does_count_as_guardable_for_monster_brain" => rec_approx.push(format!(
+                    "battle modifier .{}: brain hint not modelled",
+                    f.name
+                )),
+                "living_other_enemy_buffs" => {
+                    let ids = bm.extra.words(&f.name).unwrap_or_default();
+                    let mut w = Vec::new();
+                    aura = self.buff_deltas(&ids, &mut w);
+                    rec_why.extend(w.into_iter().map(|x| format!("aura: {x}")));
+                    rec_approx.push(
+                        "living_other_enemy_buffs: buffs every other living monster of its side while it lives [unverified reading]"
+                            .into(),
+                    );
+                }
+                other => rec_why.push(format!("battle modifier .{other} not modelled")),
+            }
+        }
+        let corpse_crit = m
+            .death_class
+            .as_ref()
+            .and_then(|d| d.extra.flag("is_valid_on_crit"));
+        let corpse_dot = m.death_class.as_ref().map(|d| {
+            (
+                d.extra.flag("is_valid_on_bleed_dot"),
+                d.extra.flag("is_valid_on_blight_dot"),
+            )
+        });
+        if let Some(d) = &m.death_class {
+            for f in d.extra.0.iter() {
+                match f.name.as_str() {
+                    // Modelled.
+                    "is_valid_on_crit" | "is_valid_on_bleed_dot" | "is_valid_on_blight_dot" => {
+                        if d.extra.flag(&f.name).is_none() {
+                            rec_why.push(format!("death_class .{} not a flag", f.name));
+                        }
+                    }
+                    // No burn DoT exists in the sim (any burn key is a
+                    // strict reason); labels and presentation.
+                    "is_valid_on_burn_dot" | "type" | "on_change_sfx" | "reset_scale_anim" => {}
+                    other => why.push(format!("death_class .{other} not modelled")),
+                }
+            }
+        }
+        let (dot_bleed, dot_blight) = corpse_dot.unwrap_or((None, None));
+        if dot_bleed.is_some() != dot_blight.is_some() || dot_bleed != dot_blight {
+            why.push("death_class: bleed and blight corpse flags differ".into());
+        }
+        if m.death_class.is_some() {
+            if corpse_crit.is_none() {
+                approx.push(
+                    "death_class without .is_valid_on_crit: a crit kill leaves the corpse [unverified]"
+                        .into(),
+                );
+            }
+            if dot_bleed.is_none() {
+                approx.push(
+                    "death_class without .is_valid_on_*_dot: a bleed/blight kill leaves no corpse [unverified: data pattern, S21]"
+                        .into(),
+                );
+            }
+        }
+        // A crit record changes only crit-triggered effects; the sim applies
+        // none to monsters (`is_valid_effects_target false` is what it does).
+        if let Some(cr) = &m.crit
+            && (!cr.effects.is_empty() || !cr.extra.0.is_empty())
         {
-            why.push("battle modifier (damage/miss immunity)".into());
+            rec_why.push("crit record with effects".into());
+        }
+        if !m.display_extra.0.is_empty() {
+            rec_approx.push("display fields besides .size ignored".into());
+        }
+        if let Some(st) = stats
+            && !st.extra.0.is_empty()
+        {
+            why.push(format!(
+                "stats fields {:?}",
+                st.extra
+                    .0
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>()
+            ));
         }
         let size = m.size.unwrap_or(1);
         if !(1..=2).contains(&size) {
@@ -1681,9 +1937,8 @@ impl Builder<'_> {
             Some(t) if (1..=4).contains(&t) => {}
             other => why.push(format!("turns per round {other:?}")),
         }
-        if !m.other_records.is_empty() {
-            approx.push(format!("{} unmodelled records", m.other_records.len()));
-        }
+        why.extend(rec_why.iter().cloned());
+        approx.extend(rec_approx.iter().cloned());
         MonsterDef {
             id: m.id.clone(),
             size: size.clamp(1, 2),
@@ -1702,8 +1957,22 @@ impl Builder<'_> {
             types,
             family,
             life_link,
+            never_missed: bm.can_be_missed == Some(false),
+            crit_relief: flag("can_relieve_stress_from_crit") != Some(false),
+            kill_relief: flag("can_relieve_stress_from_killing_blow") != Some(false),
+            random_target: bm.can_be_random_target != Some(false),
+            friendly_target: flag("is_valid_friendly_target") != Some(false),
+            guardable: bm.can_be_guarded != Some(false),
+            summon_rank: flag("can_be_summon_rank") == Some(true),
+            prefers_front: m.wave_prefers_front == Some(true),
+            life_rounds,
+            corpse_on_crit: corpse_crit != Some(false),
+            corpse_on_dot: dot_bleed == Some(true),
+            aura,
             unsupported: why,
             approximated: approx,
+            corpse_unsupported: rec_why,
+            corpse_approximated: rec_approx,
         }
     }
 }

@@ -117,6 +117,9 @@ fn empty_state() -> BattleState {
         blight: [[Dot::default(); MAX_DOTS]; SLOTS],
         horror: [[Dot::default(); MAX_DOTS]; SLOTS],
         buffs: [[None::<BuffInst>; MAX_BUFFS]; SLOTS],
+        life_rounds: [0; SLOTS],
+        diseases: [0; SLOTS],
+        buffs_dropped: 0,
         skills: [[NONE16; 8]; SLOTS],
         uses: [[0; 8]; SLOTS],
         ready_round: [[0; 8]; SLOTS],
@@ -326,20 +329,32 @@ pub fn compile(
     }
     s.line_len[1] = sc.monsters.len() as u8;
     // Everything that can enter the fight later: summons (transitively) are
-    // checked like listed monsters; corpse classes only need HP (they never
-    // act).
+    // checked like listed monsters; corpse classes need HP and pass the
+    // record and battle-modifier checks (they never act, so skills, turns
+    // and brain do not matter; review M-1).
     let mut seen = listed.clone();
     let mut todo = listed.clone();
     let mut max_summon_turns = 0u8;
+    let mut corpses: Vec<u16> = Vec::new();
+    let mut any_summon = false;
     while let Some(m) = todo.pop() {
         let def = &c.monsters[m as usize];
         let summons = skill_summons(c, def.skills[..def.n_skills as usize].iter().copied());
         for x in summons {
+            any_summon = true;
             let xd = &c.monsters[x as usize];
             max_summon_turns = max_summon_turns.max(xd.turns_per_round);
             if xd.hp.is_none() {
                 rep.unsupported
                     .push(format!("{}: summons {} without hp", def.id, xd.id));
+            }
+            // Summons are placed at the back; a unit that prefers the front
+            // when it spawns may land elsewhere in the game [unverified].
+            if xd.prefers_front {
+                rep.unsupported.push(format!(
+                    "summoned {}: wave_spawning .prefers_front (summon placement) not modelled",
+                    xd.id
+                ));
             }
             if !seen.contains(&x) {
                 seen.push(x);
@@ -347,11 +362,37 @@ pub fn compile(
                 monster_reasons(c, x, "summoned ", &mut rep);
             }
         }
-        if def.corpse != NONE16 && c.monsters[def.corpse as usize].hp.is_none() {
-            rep.unsupported.push(format!(
-                "{}: corpse {} without hp",
-                def.id, c.monsters[def.corpse as usize].id
-            ));
+        if def.corpse != NONE16 {
+            let cd = &c.monsters[def.corpse as usize];
+            if cd.hp.is_none() {
+                rep.unsupported
+                    .push(format!("{}: corpse {} without hp", def.id, cd.id));
+            }
+            if !corpses.contains(&def.corpse) {
+                corpses.push(def.corpse);
+                rep.unsupported.extend(
+                    cd.corpse_unsupported
+                        .iter()
+                        .map(|u| format!("corpse {}: {u}", cd.id)),
+                );
+                rep.approximated.extend(
+                    cd.corpse_approximated
+                        .iter()
+                        .map(|u| format!("corpse {}: {u}", cd.id)),
+                );
+            }
+        }
+    }
+    // Summons that may take a corpse's rank (`can_be_summon_rank`) are not
+    // modelled: the sim's summons need a free rank at the back.
+    if any_summon {
+        for &k in &corpses {
+            if c.monsters[k as usize].summon_rank {
+                rep.unsupported.push(format!(
+                    "corpse {}: summons may take its rank (can_be_summon_rank), not modelled",
+                    c.monsters[k as usize].id
+                ));
+            }
         }
     }
     // Life links: a link triggers only if a unit of the base family can be
@@ -412,9 +453,27 @@ pub fn compile(
         Some(t) if t <= TORCH_MAX => t,
         Some(t) => return Err(ScenarioError::BadShape(format!("torch {t} > {TORCH_MAX}"))),
     };
-    rep.approximated.push(
-        "torchlight band modifiers not modelled (engine numbers, not in the data files)".into(),
-    );
+    // Light bands (`rules.json` `darkness.range_table`, review M-2).
+    let r = &c.rules;
+    if s.torch == TORCH_UNKNOWN {
+        rep.approximated.push(
+            "torch unknown: light-band modifiers (rules.json darkness.range_table) not applied"
+                .into(),
+        );
+    } else if r.n_light_bands == 0 || r.light_band(s.torch).is_none() {
+        rep.unsupported.push(format!(
+            "torch {} known but rules.json darkness.range_table has no usable band ({:?})",
+            s.torch, r.light_unmodelled
+        ));
+    } else {
+        rep.approximated.push(
+            "light bands from rules.json darkness.range_table: percent-point units [unverified], torch 0-100 [unverified]"
+                .into(),
+        );
+        for u in r.light_unmodelled.iter().filter(|u| !u.is_empty()) {
+            rep.approximated.push(format!("darkness.range_table: {u}"));
+        }
+    }
     rep.unsupported.sort();
     rep.unsupported.dedup();
     rep.approximated.sort();

@@ -67,7 +67,7 @@ fn deaths_door_deathblow_and_recovery() {
     let c = synthetic::content();
     let mut s = fight(&c, &["syn_grunt"]);
     s.hp[1] = 3;
-    sim::apply_damage(&c, &mut s, 1, 5, 4);
+    sim::apply_damage(&c, &mut s, 1, 5, 4, sim::KillCause::Hit);
     assert_eq!(s.hp[1], 0);
     assert!(s.has(1, flag::DEATHS_DOOR));
     // Companions took Death's Door stress (synthetic rule: 6, always).
@@ -83,7 +83,7 @@ fn deaths_door_deathblow_and_recovery() {
     s.hp[1] = 0;
     s.flags[1] |= flag::DEATHS_DOOR;
     for _ in 0..100 {
-        sim::apply_damage(&c, &mut s, 1, 1, 4);
+        sim::apply_damage(&c, &mut s, 1, 1, 4, sim::KillCause::Hit);
     }
     assert!(!s.occupied(1));
     assert_eq!(s.line_len[0], 3);
@@ -94,17 +94,17 @@ fn deaths_door_deathblow_and_recovery() {
 fn monster_death_leaves_corpse_and_victory_ignores_corpses() {
     let c = synthetic::content();
     let mut s = fight(&c, &["syn_grunt", "syn_caster"]);
-    sim::apply_damage(&c, &mut s, 4, 100, 0);
+    sim::apply_damage(&c, &mut s, 4, 100, 0, sim::KillCause::Hit);
     assert!(s.has(4, flag::CORPSE) && s.occupied(4));
     assert_eq!(s.hp[4], 8);
     assert_eq!(s.rank_of(4), 1);
-    sim::apply_damage(&c, &mut s, 5, 100, 0);
+    sim::apply_damage(&c, &mut s, 5, 100, 0, sim::KillCause::Hit);
     sim::check_end(&mut s);
     assert_eq!(s.outcome, Outcome::Victory);
     // Destroying a corpse removes it and shifts the line.
     let mut s = fight(&c, &["syn_grunt", "syn_caster"]);
-    sim::apply_damage(&c, &mut s, 4, 100, 0);
-    sim::apply_damage(&c, &mut s, 4, 100, 0);
+    sim::apply_damage(&c, &mut s, 4, 100, 0, sim::KillCause::Hit);
+    sim::apply_damage(&c, &mut s, 4, 100, 0, sim::KillCause::Hit);
     assert!(!s.occupied(4));
     assert_eq!(s.rank_of(5), 1);
 }
