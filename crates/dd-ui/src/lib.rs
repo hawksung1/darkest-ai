@@ -48,3 +48,8 @@ pub fn render_hud(
 }
 
 pub use tiny_skia::Pixmap;
+
+/// A pixmap size (re-exported so callers need no tiny-skia dependency).
+pub fn tiny_skia_size(w: u32, h: u32) -> Option<tiny_skia::IntSize> {
+    tiny_skia::IntSize::from_wh(w, h)
+}

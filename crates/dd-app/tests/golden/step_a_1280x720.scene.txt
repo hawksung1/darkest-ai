@@ -3,14 +3,14 @@ highlight 342.5,497.5 56.0x58.0
 highlight 443.5,497.5 56.0x58.0
 highlight 494.0,497.5 56.0x58.0
 rect 342.5,497.5 56.0x58.0 r5.1 fill - stroke #deb25cff@2.6
-rect 343.0,481.0 50.0x15.0 r7.5 fill #deb25cff stroke -
-text 348.0,492.0 10.0px SemiBold #181008ff w39.9 "1 · >91%"
+rect 343.0,481.0 60.0x15.0 r7.5 fill #deb25cff stroke -
+text 348.0,492.0 10.0px SemiBold #181008ff w49.9 "1 · -5% HP"
 rect 443.5,497.5 56.0x58.0 r5.1 fill - stroke #cdcdd7d2@1.7
-rect 444.0,481.0 52.0x15.0 r7.5 fill #cdcdd7d2 stroke -
-text 449.0,492.0 10.0px SemiBold #181008ff w41.9 "2 · >91%"
+rect 444.0,481.0 62.0x15.0 r7.5 fill #cdcdd7d2 stroke -
+text 449.0,492.0 10.0px SemiBold #181008ff w52.0 "2 · -6% HP"
 rect 494.0,497.5 56.0x58.0 r5.1 fill - stroke #c4804cdc@1.7
-rect 494.0,481.0 52.0x15.0 r7.5 fill #c4804cdc stroke -
-text 499.0,492.0 10.0px SemiBold #181008ff w42.0 "3 · >91%"
+rect 494.0,481.0 62.0x15.0 r7.5 fill #c4804cdc stroke -
+text 499.0,492.0 10.0px SemiBold #181008ff w52.0 "3 · -5% HP"
 rect 943.0,14.0 323.0x301.0 r6.8 fill #100d0bd6 stroke #b08a4ae6@1.3
 rect 1210.0,30.0 44.0x18.0 r9.0 fill #deb25cff stroke -
 text 1215.0,43.0 10.0px SemiBold #181008ff w33.7 "Advice"
@@ -24,36 +24,36 @@ text 1188.0,83.0 10.0px SemiBold #181008ff w60.7 "uncalibrated"
 text 1128.0,84.0 13.0px SemiBold #ece5d6ff w35.6 ">91%"
 text 1033.0,97.0 9.0px Regular #a89e8eff w191.4 "40 sim rollouts, rule policy · 95% CI 91–100%"
 rect 954.9,107.0 299.2x1.0 r0.0 fill #b08a4a5a stroke -
-text 1179.0,123.0 10.0px Regular #a89e8eff w75.5 "win % if chosen"
+text 1147.0,123.0 10.0px Regular #a89e8eff w107.2 "party HP lost if chosen"
 text 955.0,123.0 10.0px Regular #a89e8eff w108.3 "Recommended actions"
 rect 949.8,128.0 309.4x21.0 r3.4 fill #deb25c24 stroke -
 rect 973.6,145.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
-rect 973.6,145.1 280.5x3.0 r0.0 fill #ba342ac8 stroke -
+rect 973.6,145.1 265.8x3.0 r0.0 fill #ba342ac8 stroke -
 text 955.0,142.0 12.0px SemiBold #a89e8eff w5.1 "1"
-text 1221.0,142.0 12.0px SemiBold #deb25cff w32.9 ">91%"
+text 1229.0,142.0 12.0px SemiBold #deb25cff w25.2 "-5%"
 text 974.0,142.0 12.0px SemiBold #deb25cff w86.0 "cut → enemy 2"
 rect 973.6,167.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
-rect 973.6,167.1 280.5x3.0 r0.0 fill #ba342ac8 stroke -
+rect 973.6,167.1 263.8x3.0 r0.0 fill #ba342ac8 stroke -
 text 955.0,164.0 12.0px SemiBold #a89e8eff w7.5 "2"
-text 1222.0,164.0 12.0px Regular #ece5d6ff w32.0 ">91%"
+text 1229.0,164.0 12.0px Regular #ece5d6ff w24.7 "-6%"
 text 974.0,164.0 12.0px Regular #ece5d6ff w101.6 "shove → enemy 2"
 rect 973.6,189.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
-rect 973.6,189.1 280.5x3.0 r0.0 fill #ba342ac8 stroke -
+rect 973.6,189.1 265.8x3.0 r0.0 fill #ba342ac8 stroke -
 text 955.0,186.0 12.0px SemiBold #a89e8eff w7.6 "3"
-text 1222.0,186.0 12.0px Regular #ece5d6ff w32.0 ">91%"
+text 1230.0,186.0 12.0px Regular #ece5d6ff w24.6 "-5%"
 text 974.0,186.0 12.0px Regular #ece5d6ff w82.7 "cut → enemy 1"
 rect 973.6,211.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
-rect 973.6,211.1 280.5x3.0 r0.0 fill #ba342ac8 stroke -
+rect 973.6,211.1 265.8x3.0 r0.0 fill #ba342ac8 stroke -
 text 955.0,208.0 12.0px SemiBold #a89e8eff w8.0 "4"
-text 1222.0,208.0 12.0px Regular #ece5d6ff w32.0 ">91%"
+text 1230.0,208.0 12.0px Regular #ece5d6ff w24.6 "-5%"
 text 974.0,208.0 12.0px Regular #ece5d6ff w95.4 "hook → enemy 3"
 rect 973.6,233.1 280.5x3.0 r0.0 fill #ffffff1e stroke -
-rect 973.6,233.1 280.5x3.0 r0.0 fill #ba342ac8 stroke -
+rect 973.6,233.1 261.0x3.0 r0.0 fill #ba342ac8 stroke -
 text 955.0,230.0 12.0px SemiBold #a89e8eff w7.5 "5"
-text 1222.0,230.0 12.0px Regular #ece5d6ff w32.0 ">91%"
+text 1230.0,230.0 12.0px Regular #ece5d6ff w24.1 "-7%"
 text 974.0,230.0 12.0px Regular #ece5d6ff w95.7 "hook → enemy 4"
 rect 954.9,243.0 299.2x1.0 r0.0 fill #b08a4a5a stroke -
 text 955.0,258.0 10.0px Regular #a89e8eff w115.8 "heuristic +0.05  ·  0.1 ms"
 text 955.0,272.0 9.0px Regular #a89e8eff w96.3 "Plan: skill 1 → enemy 2"
-text 955.0,286.0 9.0px Regular #a89e8eff w284.3 "Win % saturated: no clear difference; order = Brain, top hp lost 5%"
+text 955.0,286.0 9.0px Regular #a89e8eff w250.9 "Win % saturated (all similar): showing party HP lost instead"
 text 955.0,299.0 9.0px Regular #a89e8eff w104.9 "Turn: syn_rogue (rank 2)"

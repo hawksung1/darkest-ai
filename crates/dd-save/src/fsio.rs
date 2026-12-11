@@ -120,11 +120,11 @@ fn open_no_follow(path: &Path) -> io::Result<std::fs::File> {
 
 /// Handle-level checks: a regular file, exactly one hard link, not a
 /// reparse point, and (Windows) a final path that does not lead into
-/// `profile_0` when the requested path did not name it. A requested path
-/// that names `profile_0` has already passed (or failed) the explicit
-/// opt-in of the folder/CLI layer, so it is not refused here again.
+/// `profile_0` unless `allow_profile_0` was passed explicitly by the caller
+/// (only the test-only `ProfileSelector::allow_profile_0`; never inferred
+/// from the path text).
 #[cfg_attr(not(windows), allow(unused_variables))]
-fn check_handle(file: &std::fs::File, requested: &Path) -> io::Result<()> {
+fn check_handle(file: &std::fs::File, allow_profile_0: bool) -> io::Result<()> {
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(refuse("not a regular file"));
@@ -146,9 +146,7 @@ fn check_handle(file: &std::fs::File, requested: &Path) -> io::Result<()> {
         if links != 1 {
             return Err(refuse("the file has more than one hard link"));
         }
-        if !crate::folder::path_mentions_profile_zero(requested)
-            && crate::folder::path_mentions_profile_zero(Path::new(&final_path))
-        {
+        if !allow_profile_0 && crate::folder::path_mentions_profile_zero(Path::new(&final_path)) {
             return Err(refuse("the file's final path is in profile_0"));
         }
     }
@@ -207,9 +205,16 @@ mod win_handle {
 ///
 /// Errors with `InvalidData` if the file is larger than [`MAX_SAVE_BYTES`].
 pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    read_file_with(path, false)
+}
+
+/// [`read_file`] with an explicit `profile_0` opt-in for the final-path
+/// check (Windows). Links, reparse points and hard links are refused
+/// either way.
+pub fn read_file_with(path: &Path, allow_profile_0: bool) -> io::Result<Vec<u8>> {
     ensure_read_only(FsOp::Read).map_err(io::Error::other)?;
     let file = open_no_follow(path)?;
-    check_handle(&file, path)?;
+    check_handle(&file, allow_profile_0)?;
     read_capped(file)
 }
 

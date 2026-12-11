@@ -696,6 +696,9 @@ fn process_image(pid: u32) -> Option<String> {
 /// Captures the client area of `w` itself with `PrintWindow(PW_CLIENTONLY |
 /// PW_RENDERFULLCONTENT)`: the window's own content, not what covers it on
 /// screen (toasts, other windows, our overlay). BGRA rows top to bottom.
+/// Not passive: the system asks the target window to render into our
+/// bitmap, so this can block while the target is busy or hung; call it off
+/// the UI thread with a timeout (dd-app's `CaptureWorker`).
 /// Returns an error when the call fails or the frame is uniformly black
 /// (some renderers do not support it); the caller then falls back to
 /// [`capture_screen_rect`] only if nothing covers the window
@@ -989,9 +992,10 @@ pub fn run_until(
                 if frame.is_empty() {
                     // Nothing to show (e.g. the advisor has no advice):
                     // hidden on purpose, not a present failure.
-                    if last_rect.is_some() {
-                        ov.hide();
-                    }
+                    // (A re-render resets last_rect just above, so the
+                    // hide must not depend on it: play-test 2026-12-12,
+                    // the panel stayed over the victory window.)
+                    ov.hide();
                     last_rect = None;
                 } else if Some(r) != last_rect {
                     match ov.present(&frame, r) {

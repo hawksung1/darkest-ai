@@ -19,7 +19,7 @@ usage: dd-data-check [--strict] [--deny-unknown] [--max N] [INSTALL_DIR]
        dd-data-check --probe [--summary-only] [--max N] [INSTALL_DIR]
 
 Loads the Darkest Dungeon 1 data files under INSTALL_DIR and prints a summary.
-INSTALL_DIR defaults to $DD_GAME_DIR, else F:\\steam\\steamapps\\common\\DarkestDungeon.
+INSTALL_DIR defaults to $DD_GAME_DIR, else the install found by Steam detection.
 
   --strict         exit 1 as soon as any error-level issue exists (prints the first)
   --deny-unknown   with --strict, unknown fields and records also fail
@@ -73,7 +73,12 @@ fn main() -> ExitCode {
         eprintln!("--summary-only needs --probe\n{USAGE}");
         return ExitCode::from(2);
     }
-    let path = path.unwrap_or_else(default_install_dir);
+    let Some(path) = path.or_else(default_install_dir).or_else(|| {
+        dd_save::steam::detect_system(&dd_save::steam::SteamConfig::default()).game_dir
+    }) else {
+        eprintln!("Darkest Dungeon was not found: pass INSTALL_DIR or set DD_GAME_DIR\n{USAGE}");
+        return ExitCode::from(2);
+    };
     if probe_mode {
         return match load_dir_with(&path, &LoadOptions::default()) {
             Ok(data) => {

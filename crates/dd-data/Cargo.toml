@@ -12,6 +12,8 @@ name = "dd-data-check"
 path = "src/bin/dd-data-check.rs"
 
 [dependencies]
+# Steam detection for dd-data-check's default install folder (read-only).
+dd-save.workspace = true
 # Versions are declared here, not in the workspace table, so this crate does not
 # touch the shared root manifest that other crates edit in parallel. Both are in
 # the reuse inventory (docs/research/language-verification.md section 3).

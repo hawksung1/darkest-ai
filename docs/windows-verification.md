@@ -11,13 +11,13 @@ The Windows build was never run on a real PC. CI builds the tools on `windows-la
 ## 2. Check the game data (read-only)
 ```
 cd C:\dd-tools
-.\dd-data-check.exe "F:\steam\steamapps\common\DarkestDungeon"
+.\dd-data-check.exe "<Steam library>\steamapps\common\DarkestDungeon"
 ```
 
 ### 2b. Probe the guessed semantics (`--probe`, read-only)
 The parser and the simulator rest on guesses about the data files (what the `@`, `~`, `?` target prefixes mean, the order of `.move a b`, what a key without a value means, the crit records, the effect key list, the JSON key names). `--probe` re-reads the install and prints, per guess, the parsed values and a verdict:
 ```
-.\dd-data-check.exe --probe "F:\steam\steamapps\common\DarkestDungeon"
+.\dd-data-check.exe --probe "<Steam library>\steamapps\common\DarkestDungeon"
 ```
 * `PASS`: the files fit the guess and nothing contradicts it (not a proof).
 * `UNKNOWN`: the files cannot settle it (for example the `.move` order needs an in-game tooltip), they contradict it, or there was nothing to check. The details say which.

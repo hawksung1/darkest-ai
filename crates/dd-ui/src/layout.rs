@@ -258,6 +258,11 @@ pub fn ci_message(lo: f32, hi: f32) -> Message {
         .arg("high", (hi * 100.0).ceil().clamp(0.0, 100.0) as u32)
 }
 
+/// An expected share of party hp lost, e.g. "-12% HP".
+pub fn hp_lost_message(p: f32) -> Message {
+    Message::new("hud-hp-lost").arg("value", (p * 100.0).round().clamp(0.0, 100.0) as u32)
+}
+
 /// A rule score (0..=1) as a plain two-decimal number, not a percentage.
 pub fn score_message(p: f32) -> Message {
     Message::new("hud-score").arg("value", format!("{p:.2}"))
@@ -267,6 +272,9 @@ fn row_value(kind: ScoreKind, p: f32, ci: Option<(f32, f32)>) -> Message {
     match kind {
         ScoreKind::Probability => pct_message(p),
         ScoreKind::WinIfChosen => estimate_message(p, ci),
+        ScoreKind::HpLostIfChosen => {
+            Message::new("hud-pct-neg").arg("value", (p * 100.0).round().clamp(0.0, 100.0) as u32)
+        }
         ScoreKind::RuleScore | ScoreKind::RankOnly => score_message(p),
     }
 }
@@ -487,6 +495,9 @@ pub fn layout(
                 (ScoreKind::RuleScore, Some(p)) => {
                     format!("{} · {}", h.rank, cat.tr(&score_message(p)))
                 }
+                (ScoreKind::HpLostIfChosen, Some(p)) => {
+                    format!("{} · {}", h.rank, cat.tr(&hp_lost_message(p)))
+                }
                 _ => h.rank.to_string(),
             };
             let bh = (18.0 * s).round();
@@ -661,6 +672,7 @@ pub fn layout(
         ScoreKind::Probability => "hud-actions-hint",
         ScoreKind::RuleScore => "hud-actions-hint-rule",
         ScoreKind::WinIfChosen => "hud-actions-hint-win",
+        ScoreKind::HpLostIfChosen => "hud-actions-hint-hp",
         ScoreKind::RankOnly => "hud-actions-hint-rank",
     };
     let hint = b.text_right(
@@ -713,7 +725,12 @@ pub fn layout(
         if i == 0 {
             b.rect(row, 4.0 * s, Some(palette::TOP_ROW), None);
         }
-        if let Some(p) = prob {
+        // The bar shows "how good": hp kept for the hp-lost kind.
+        let bar = match model.score_kind {
+            ScoreKind::HpLostIfChosen => prob.map(|p| 1.0 - p),
+            _ => prob,
+        };
+        if let Some(p) = bar {
             let bh = (3.0 * s).round().max(1.0);
             let track = PxRect::new(left + num_w, row.bottom() - bh - s, inner - num_w, bh);
             b.rect(track, 0.0, Some(palette::BAR_BG), None);

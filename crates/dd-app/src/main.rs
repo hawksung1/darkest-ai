@@ -40,7 +40,9 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
                      (default: stays over the game; hidden only when the
                      game is minimized or closed)
   --locale TAG       catalog locale (default en)
-  --no-screen        with --overlay: do not read the game screen (saves only)";
+  --no-screen        with --overlay: do not read the game screen (saves only)
+  --dump-frames N    save every Nth captured game frame as PNG under OUT/capture
+                     (calibration; contains game graphics, local only)";
 
 #[derive(Debug)]
 struct Args {
@@ -58,6 +60,8 @@ struct Args {
     locale: String,
     /// Read the game screen (overlay mode) as the fast live source.
     screen: bool,
+    /// Save every Nth captured frame (calibration; local logs only).
+    dump_frames: u32,
 }
 
 /// The game install from `$DD_GAME_DIR`, else Steam detection (registry +
@@ -83,25 +87,7 @@ fn default_out_dir() -> PathBuf {
 }
 
 fn canon_text(p: &Path) -> String {
-    // The deepest existing ancestor, canonicalized, plus the rest.
-    let mut cur = p.to_path_buf();
-    let mut rest = Vec::new();
-    loop {
-        if let Ok(c) = std::fs::canonicalize(&cur) {
-            let mut c = c;
-            for r in rest.iter().rev() {
-                c.push(r);
-            }
-            return c.to_string_lossy().into_owned();
-        }
-        match (cur.file_name().map(|f| f.to_owned()), cur.parent()) {
-            (Some(f), Some(parent)) => {
-                rest.push(f);
-                cur = parent.to_path_buf();
-            }
-            _ => return p.to_string_lossy().into_owned(),
-        }
-    }
+    dd_save::steam::canonical_text(p)
 }
 
 /// Refuses an output folder inside the Steam save tree, any `profile_N`
@@ -122,6 +108,9 @@ fn check_out_dir(out: &Path, save_dir: Option<&Path>, game_dir: &Path) -> Result
     }
     if !game_dir.as_os_str().is_empty() {
         forbidden.push(canon_text(game_dir));
+    }
+    if dd_save::steam::has_parent_dir(out) {
+        return Err(format!("--out-dir {} must not contain '..'", out.display()));
     }
     let o = canon_text(out);
     let mentions_save_tree = dd_save::folder::path_mentions_profile_zero(out)
@@ -150,6 +139,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         hide_in_background: false,
         locale: "en".into(),
         screen: true,
+        dump_frames: 0,
     };
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -181,6 +171,11 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--hide-in-background" => a.hide_in_background = true,
             "--locale" => a.locale = val("--locale")?,
             "--no-screen" => a.screen = false,
+            "--dump-frames" => {
+                a.dump_frames = val("--dump-frames")?
+                    .parse()
+                    .map_err(|_| "bad --dump-frames")?
+            }
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -189,6 +184,11 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         return Err("give exactly one of --save-dir and --once".into());
     }
     Ok(a)
+}
+
+fn tiny_skia_from(rgba: Vec<u8>, w: u32, h: u32) -> Option<dd_ui::Pixmap> {
+    let size = dd_ui::tiny_skia_size(w, h)?;
+    dd_ui::Pixmap::from_vec(rgba, size)
 }
 
 fn unix_ms() -> u128 {
@@ -224,6 +224,17 @@ struct Session {
     pending: Option<(AdviceRecord, Instant)>,
     /// Write the record at the next rendered frame instead of at once.
     defer_log: bool,
+    /// Acting-hero debounce: (last read actor, consecutive reads) and the
+    /// last actor that was stable for 3 reads.
+    actor_streak: (Option<u8>, u8),
+    stable_actor: Option<u8>,
+    /// When advice was last recomputed for an HP-only screen change.
+    last_hp_advice: Instant,
+    /// Save every Nth captured frame as PNG under out-dir/capture (0 = off).
+    dump_every: u32,
+    dump_count: u32,
+    /// Advice precomputed per (save, screen key), see `precompute`.
+    cache: std::collections::HashMap<(u64, Option<screen::ScreenKey>), (HudModel, AdviceRecord)>,
 }
 
 impl Session {
@@ -284,6 +295,12 @@ impl Session {
             screen_key: None,
             pending: None,
             defer_log: false,
+            cache: std::collections::HashMap::new(),
+            last_hp_advice: Instant::now(),
+            actor_streak: (None, 0),
+            stable_actor: None,
+            dump_every: args.dump_frames,
+            dump_count: 0,
         })
     }
 
@@ -307,10 +324,70 @@ impl Session {
             }
         }
         self.save = Some(w);
-        self.advise(Vec::new(), Instant::now())
+        self.cache.clear();
+        let changed = self.advise(Vec::new(), Instant::now());
+        self.precompute();
+        changed
+    }
+
+    /// Advice for every hero as the next actor, from the new save and the
+    /// last screen HP, computed while the current action still animates, so
+    /// the answer is ready the moment the screen shows who acts next
+    /// (latency goal; the HUD then only looks it up).
+    fn precompute(&mut self) {
+        let Some(w) = &self.save else { return };
+        if !w.snapshot.is_live() {
+            return;
+        }
+        let save_hash = live::state_hash(&w.snapshot);
+        let base = self
+            .screen
+            .as_ref()
+            .filter(|(r, _)| r.context == screen::Context::Combat)
+            .map(|(r, _)| *r);
+        let Some(base) = base else { return };
+        for rank in 1..=w.snapshot.heroes.len().min(4) as u8 {
+            let mut r = base;
+            r.acting_hero_rank = Some(rank);
+            r.selected_slot = None;
+            let key = (save_hash, Some(r.key()));
+            if self.cache.contains_key(&key) || self.cache.len() >= 64 {
+                continue;
+            }
+            let v = live::advise_live(&self.brain, &self.content, &w.snapshot, Some(&r), self.opts);
+            self.cache.insert(key, v);
+        }
     }
 
     /// A new screen reading (only kept when its coarse key changed).
+    /// Saves the captured frame when frame dumps are on (BGRA in, PNG out).
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn maybe_dump(&mut self, bgra: &[u8], w: u32, h: u32, read: &ScreenRead) {
+        if self.dump_every == 0 {
+            return;
+        }
+        self.dump_count += 1;
+        if !self.dump_count.is_multiple_of(self.dump_every) {
+            return;
+        }
+        let mut rgba = bgra.to_vec();
+        for p in rgba.as_chunks_mut::<4>().0 {
+            p.swap(0, 2);
+            p[3] = 255;
+        }
+        let dir = self.out_dir.join("capture");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Some(pm) = tiny_skia_from(rgba, w, h) {
+            let name = format!(
+                "{}-a{}-s{}.png",
+                unix_ms(),
+                read.acting_hero_rank.unwrap_or(0),
+                read.selected_slot.unwrap_or(0)
+            );
+            let _ = pm.save_png(dir.join(name));
+        }
+    }
+
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn on_screen(
         &mut self,
@@ -318,6 +395,22 @@ impl Session {
         started: Instant,
         timings: Vec<(&'static str, f32)>,
     ) -> bool {
+        // The acting-hero bracket flickers between heroes in some frames
+        // (play-test 2026-12-12: ranks 2 and 3 alternated every ~170 ms
+        // for 40 s while a third hero was acting). Only an actor seen in
+        // 3 consecutive reads is used; until then the screen gives no
+        // actor and the save decides.
+        let mut r = r;
+        if r.acting_hero_rank == self.actor_streak.0 {
+            self.actor_streak.1 = self.actor_streak.1.saturating_add(1);
+        } else {
+            self.actor_streak = (r.acting_hero_rank, 1);
+        }
+        if self.actor_streak.1 < 3 {
+            r.acting_hero_rank = self.stable_actor;
+        } else {
+            self.stable_actor = r.acting_hero_rank;
+        }
         let key = r.key();
         if self.screen_key == Some(key) {
             if let Some(s) = &mut self.screen {
@@ -325,6 +418,21 @@ impl Session {
             }
             return false;
         }
+        // Only HP bars moved (animations, hit flashes): re-advise at most
+        // once a second; a new actor, selected skill or context is
+        // advised at once (log volume and CPU, play-test).
+        let structural =
+            |k: &screen::ScreenKey| (k.0, k.3, k.4, k.1.map(|v| v != 255), k.2.map(|v| v != 255));
+        if let Some(old) = self.screen_key
+            && structural(&old) == structural(&key)
+            && self.last_hp_advice.elapsed() < Duration::from_secs(1)
+        {
+            if let Some(s) = &mut self.screen {
+                s.1 = started;
+            }
+            return false;
+        }
+        self.last_hp_advice = Instant::now();
         self.screen_key = Some(key);
         self.screen = Some((r, started));
         if r.context != screen::Context::Combat {
@@ -351,13 +459,21 @@ impl Session {
             .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
             .map(|(r, _)| *r);
         let t = Instant::now();
-        let (model, mut rec) = live::advise_live(
-            &self.brain,
-            &self.content,
-            &w.snapshot,
-            screen.as_ref(),
-            self.opts,
-        );
+        let save_hash = live::state_hash(&w.snapshot);
+        let key = (save_hash, screen.map(|r| r.key()));
+        let (model, mut rec, hit) = match self.cache.get(&key) {
+            Some((m, r)) => (m.clone(), r.clone(), true),
+            None => {
+                let (m, r) = live::advise_live(
+                    &self.brain,
+                    &self.content,
+                    &w.snapshot,
+                    screen.as_ref(),
+                    self.opts,
+                );
+                (m, r, false)
+            }
+        };
         rec.decision_id = self.next_id;
         self.next_id += 1;
         rec.unix_ms = unix_ms();
@@ -365,6 +481,7 @@ impl Session {
         rec.latency = timings;
         rec.latency
             .push(("advise", t.elapsed().as_secs_f32() * 1000.0));
+        rec.precomputed = hit;
         // With a recent screen reading, the panel shows only while the
         // battle screen is visible (play-test: a "waiting" save written at
         // battle end put the panel over the victory loot window).
@@ -550,6 +667,65 @@ fn run_watch(args: &Args, dir: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `PrintWindow` makes the game's window draw itself into our bitmap, so a
+/// hung game window would block the caller. It runs on a worker thread; a
+/// capture that does not finish within [`CAPTURE_TIMEOUT`] is abandoned for
+/// that poll, and no new request is sent until the old one returns.
+#[cfg(any(windows, feature = "win32-typecheck"))]
+struct CaptureWorker {
+    tx: std::sync::mpsc::Sender<(dd_ui::win32::GameWindow, i32, i32)>,
+    rx: std::sync::mpsc::Receiver<Result<Vec<u8>, dd_ui::win32::Win32Error>>,
+    pending: bool,
+}
+
+#[cfg(any(windows, feature = "win32-typecheck"))]
+const CAPTURE_TIMEOUT: Duration = Duration::from_millis(250);
+
+#[cfg(any(windows, feature = "win32-typecheck"))]
+impl CaptureWorker {
+    fn new() -> Self {
+        let (tx, req_rx) = std::sync::mpsc::channel::<(dd_ui::win32::GameWindow, i32, i32)>();
+        let (res_tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok((gw, w, h)) = req_rx.recv() {
+                let r = dd_ui::win32::capture_window_client(gw, w, h);
+                if res_tx.send(r).is_err() {
+                    break;
+                }
+            }
+        });
+        CaptureWorker {
+            tx,
+            rx,
+            pending: false,
+        }
+    }
+
+    /// `None`: busy or timed out (skip this poll).
+    fn capture(
+        &mut self,
+        gw: dd_ui::win32::GameWindow,
+        w: i32,
+        h: i32,
+    ) -> Option<Result<Vec<u8>, dd_ui::win32::Win32Error>> {
+        if self.pending {
+            // An abandoned capture finished meanwhile: drop its stale frame.
+            match self.rx.try_recv() {
+                Ok(_) => self.pending = false,
+                Err(_) => return None,
+            }
+        }
+        self.tx.send((gw, w, h)).ok()?;
+        match self.rx.recv_timeout(CAPTURE_TIMEOUT) {
+            Ok(r) => Some(r),
+            Err(_) => {
+                self.pending = true;
+                None
+            }
+        }
+    }
+}
+
 #[cfg(any(windows, feature = "win32-typecheck"))]
 fn overlay(
     args: &Args,
@@ -559,14 +735,21 @@ fn overlay(
     use dd_ui::win32::{self, GameWindow, OverlayOptions, Target};
     let dpi_set = win32::enable_per_monitor_dpi_awareness();
     // The game window is found through the verified DD1 process (image
-    // path inside the install), never by title alone (review M-2).
-    let game_dir = args.game_dir.to_string_lossy().into_owned();
+    // path inside the install found by Steam detection, never the
+    // user-supplied --game-dir or the title; review M-2 follow-up).
+    let Some(ident_dir) = detection().game_dir else {
+        eprintln!("error: Steam detection did not find Darkest Dungeon; the overlay needs it");
+        return ExitCode::FAILURE;
+    };
+    let game_dir = ident_dir.to_string_lossy().into_owned();
     let Some(gw) = GameWindow::find_dd1(&game_dir) else {
         eprintln!(
             "error: no single running Darkest Dungeon process with a window under {game_dir}"
         );
         return ExitCode::FAILURE;
     };
+    let mut capture = CaptureWorker::new();
+    let mut last_identity_check = Instant::now();
     session.borrow_mut().defer_log = true;
     let use_screen = args.screen;
     let tick_session = Rc::clone(&session);
@@ -574,6 +757,18 @@ fn overlay(
     // capture of the client area through the screen reader.
     let tick = move || -> Option<bool> {
         let mut dirty = save_tick()?;
+        // The followed window must still belong to DD1 (a closed game's
+        // window handle can be reused by another program).
+        if last_identity_check.elapsed() >= Duration::from_secs(2) {
+            last_identity_check = Instant::now();
+            if !gw
+                .process_image()
+                .is_some_and(|img| dd_save::steam::is_dd1_image(&img, &game_dir))
+            {
+                eprintln!("the followed window no longer belongs to Darkest Dungeon; stopping");
+                return None;
+            }
+        }
         if !use_screen {
             return Some(dirty);
         }
@@ -586,15 +781,18 @@ fn overlay(
         let t0 = Instant::now();
         // The game window's own content; the screen area only when nothing
         // else covers it (review M-2).
-        let px = match win32::capture_window_client(gw, g.client.width(), g.client.height()) {
-            Ok(px) => px,
-            Err(_) if win32::window_is_unobstructed(gw, g.client) => {
+        let px = match capture.capture(gw, g.client.width(), g.client.height()) {
+            Some(Ok(px)) => px,
+            // Still busy with an earlier frame (the game's window did not
+            // answer in time): skip this poll, never block the HUD.
+            None => return Some(dirty),
+            Some(Err(_)) if win32::window_is_unobstructed(gw, g.client) => {
                 match win32::capture_screen_rect(g.client) {
                     Ok(px) => px,
                     Err(_) => return Some(dirty),
                 }
             }
-            Err(_) => return Some(dirty),
+            Some(Err(_)) => return Some(dirty),
         };
         let capture_ms = t0.elapsed().as_secs_f32() * 1000.0;
         let t1 = Instant::now();
@@ -606,6 +804,12 @@ fn overlay(
         };
         let read = screen::read(&frame);
         let read_ms = t1.elapsed().as_secs_f32() * 1000.0;
+        tick_session.borrow_mut().maybe_dump(
+            &px,
+            g.client.width() as u32,
+            g.client.height() as u32,
+            &read,
+        );
         dirty |= tick_session.borrow_mut().on_screen(
             read,
             t0,
@@ -663,10 +867,49 @@ fn overlay(
     ExitCode::SUCCESS
 }
 
+/// `dd-advisor read-png FILE...`: runs the screen reader on screenshots of
+/// the game's client area (calibration and regression evidence; reads only
+/// the given PNG files).
+fn read_png(files: impl Iterator<Item = String>) -> ExitCode {
+    let mut code = ExitCode::SUCCESS;
+    for f in files {
+        match std::fs::read(&f)
+            .ok()
+            .and_then(|b| dd_ui::Pixmap::decode_png(&b).ok())
+        {
+            Some(pm) => {
+                let frame = screen::Frame {
+                    width: pm.width(),
+                    height: pm.height(),
+                    order: screen::PixelOrder::Rgba,
+                    pixels: pm.data(),
+                };
+                let t = Instant::now();
+                let r = screen::read(&frame);
+                println!(
+                    "{f}: {} actor {:?} selected {:?} heroes {:?} enemies {:?} ({:.2} ms)",
+                    r.context.name(),
+                    r.acting_hero_rank,
+                    r.selected_slot,
+                    r.hero_hp.map(|v| v.map(|x| (x * 100.0).round() as u8)),
+                    r.enemy_hp.map(|v| v.map(|x| (x * 100.0).round() as u8)),
+                    t.elapsed().as_secs_f32() * 1000.0
+                );
+            }
+            None => {
+                eprintln!("{f}: not a readable PNG");
+                code = ExitCode::FAILURE;
+            }
+        }
+    }
+    code
+}
+
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1);
     match argv.next().as_deref() {
         Some("advise") => {}
+        Some("read-png") => return read_png(argv),
         Some("--version") => {
             println!("dd-advisor {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;

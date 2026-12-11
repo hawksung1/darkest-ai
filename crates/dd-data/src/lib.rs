@@ -13,7 +13,7 @@
 //! - Unknown fields and records are kept (`extra`, `other_records`) and
 //!   counted, so a later run on a real install shows what is missing.
 //! - Steam library detection is not here; the caller passes the install path
-//!   (see [`default_install_dir`] for the user's known location).
+//!   (see [`default_install_dir`]: `DD_GAME_DIR`; otherwise callers use Steam detection).
 //!
 //! Format notes and their sources are in `docs/research/darkest-format.md`.
 //! The parsers were written from documented format knowledge and synthetic
@@ -45,8 +45,7 @@ pub use diag::{
     UnknownRecord, UnknownStat,
 };
 pub use loader::{
-    DEFAULT_INSTALL_DIR, GameData, INSTALL_DIR_ENV, LoadOptions, default_install_dir, load_dir,
-    load_dir_with,
+    GameData, INSTALL_DIR_ENV, LoadOptions, default_install_dir, load_dir, load_dir_with,
 };
 pub use probe::{ProbeOptions, ProbeReport, Verdict, probe};
 pub use summary::SummaryOptions;

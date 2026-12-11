@@ -169,21 +169,21 @@ impl ReadOnlyProcess {
         (ok != 0 && got == len).then_some(buf)
     }
 
-    /// Value scan of every committed, private, read-write region for each of
-    /// `values`, streamed: regions are read in `chunk`-byte pieces into one
-    /// reused buffer and only candidate addresses are kept (review
-    /// 2026-12-12 M-1). Runs in background mode (lower CPU, I/O and memory
-    /// priority), sleeps 1 ms between chunks, stops after `cap` bytes or
-    /// `max_time`. Returns (candidates per value, bytes scanned).
-    pub fn scan_f32_streaming(
+    /// Walks every committed, private, read-write region in `chunk`-byte
+    /// pieces (each read `overlap` bytes longer, so a pattern across a chunk
+    /// border is still seen) into one reused buffer, calling `f` with each
+    /// piece and the length that belongs to it (the rest is overlap). Runs
+    /// in background mode (lower CPU, I/O and memory priority), sleeps 1 ms
+    /// between chunks, stops after `cap` bytes or `max_time` (review
+    /// 2026-12-12 M-1). Returns the bytes walked.
+    pub fn walk_heap(
         &self,
-        values: &[Option<f32>],
-        tol: f32,
         cap: usize,
         chunk: usize,
+        overlap: usize,
         max_time: Duration,
-    ) -> (Vec<Vec<u64>>, usize) {
-        let mut out: Vec<Vec<u64>> = vec![Vec::new(); values.len()];
+        mut f: impl FnMut(&Region, usize),
+    ) -> usize {
         let mut total = 0usize;
         let start = std::time::Instant::now();
         let chunk = chunk.clamp(64 << 10, 16 << 20) & !3;
@@ -220,16 +220,15 @@ impl ReadOnlyProcess {
                         break 'regions;
                     }
                     let len = chunk.min(size - off);
-                    if let Some(bytes) = self.read((base + off) as u64, len) {
-                        let r = [Region {
-                            base: (base + off) as u64,
-                            bytes,
-                        }];
-                        for (i, v) in values.iter().enumerate() {
-                            if let Some(v) = v {
-                                out[i].extend(crate::scan_f32(&r, *v, tol));
-                            }
-                        }
+                    let with_overlap = (len + overlap).min(size - off);
+                    if let Some(bytes) = self.read((base + off) as u64, with_overlap) {
+                        f(
+                            &Region {
+                                base: (base + off) as u64,
+                                bytes,
+                            },
+                            len,
+                        );
                         total += len;
                     }
                     off += len;
@@ -245,7 +244,49 @@ impl ReadOnlyProcess {
         unsafe {
             SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
         }
+        total
+    }
+
+    /// Streamed value scan for each of `values` (see [`Self::walk_heap`]).
+    /// Returns (candidates per value, bytes scanned).
+    pub fn scan_f32_streaming(
+        &self,
+        values: &[Option<f32>],
+        tol: f32,
+        cap: usize,
+        chunk: usize,
+        max_time: Duration,
+    ) -> (Vec<Vec<u64>>, usize) {
+        let mut out: Vec<Vec<u64>> = vec![Vec::new(); values.len()];
+        let total = self.walk_heap(cap, chunk, 0, max_time, |r, _| {
+            let r = std::slice::from_ref(r);
+            for (i, v) in values.iter().enumerate() {
+                if let Some(v) = v {
+                    out[i].extend(crate::scan_f32(r, *v, tol));
+                }
+            }
+        });
         (out, total)
+    }
+
+    /// Streamed signature search (targeted re-find without a value scan).
+    /// Returns (hit addresses, bytes scanned).
+    pub fn find_pattern_streaming(
+        &self,
+        p: &crate::Pattern,
+        cap: usize,
+        max_time: Duration,
+    ) -> (Vec<u64>, usize) {
+        let mut hits = Vec::new();
+        let overlap = p.0.len().saturating_sub(1);
+        let total = self.walk_heap(cap, 2 << 20, overlap, max_time, |r, own| {
+            for h in crate::find_pattern(std::slice::from_ref(r), p) {
+                if h < r.base + own as u64 {
+                    hits.push(h);
+                }
+            }
+        });
+        (hits, total)
     }
 
     /// The `before + 4 + after` bytes around `addr`, read fresh, as a

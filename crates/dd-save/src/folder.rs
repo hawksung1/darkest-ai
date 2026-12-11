@@ -342,12 +342,14 @@ impl SaveFolder {
         let path = self
             .file_path(&kind.file_name())
             .map_err(LoadError::Folder)?;
-        Document::read_with_retry(&path, RetryPolicy::default()).map_err(|e| match e {
-            crate::DecodeError::Io(io) if fsio::is_link_refusal(&io) => {
-                LoadError::Folder(FolderError::LinkRefused(io.to_string()))
-            }
-            other => LoadError::Decode(other),
-        })
+        Document::read_with_retry_opts(&path, RetryPolicy::default(), self.allow_profile_0).map_err(
+            |e| match e {
+                crate::DecodeError::Io(io) if fsio::is_link_refusal(&io) => {
+                    LoadError::Folder(FolderError::LinkRefused(io.to_string()))
+                }
+                other => LoadError::Decode(other),
+            },
+        )
     }
 }
 

@@ -49,10 +49,7 @@ fn read_slot(folder: &SaveFolder) -> Result<SlotRead, String> {
 }
 
 fn canon(p: &Path) -> String {
-    std::fs::canonicalize(p)
-        .unwrap_or_else(|_| p.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
+    dd_save::steam::canonical_text(p)
 }
 
 /// The default log: `logs/locate.jsonl` next to the executable.
@@ -67,11 +64,12 @@ fn main() -> ExitCode {
     let mut it = std::env::args().skip(1);
     if it.next().as_deref() != Some("locate") {
         eprintln!(
-            "usage: dd-memscan locate --save-dir DIR [--cap-mb N] [--seconds N] [--out FILE]"
+            "usage: dd-memscan locate --save-dir DIR [--cap-mb N] [--seconds N] [--out FILE] [--use-locator yes]"
         );
         return ExitCode::from(2);
     }
     let (mut dir, mut cap_mb, mut seconds, mut out) = (None, 512usize, 600u64, default_out());
+    let mut use_locator = false;
     while let Some(a) = it.next() {
         let v = it.next();
         match (a.as_str(), v) {
@@ -79,6 +77,7 @@ fn main() -> ExitCode {
             ("--cap-mb", Some(v)) => cap_mb = v.parse().unwrap_or(cap_mb).clamp(16, 4096),
             ("--seconds", Some(v)) => seconds = v.parse().unwrap_or(seconds),
             ("--out", Some(v)) => out = PathBuf::from(v),
+            ("--use-locator", Some(v)) => use_locator = v == "yes",
             _ => {
                 eprintln!("bad argument {a:?}");
                 return ExitCode::from(2);
@@ -107,12 +106,14 @@ fn main() -> ExitCode {
         eprintln!("refused: --save-dir is not a profile folder of the detected Steam account");
         return ExitCode::FAILURE;
     }
+    if dd_save::steam::has_parent_dir(&out) || dd_save::steam::has_parent_dir(&dir) {
+        eprintln!("refused: paths must not contain '..'");
+        return ExitCode::FAILURE;
+    }
     let mut forbidden = remotes.clone();
     forbidden.push(canon(&game_dir));
-    let out_parent = out.parent().map(canon).unwrap_or_default();
-    if dd_memscan::inside_any(&canon(&out), &forbidden)
-        || dd_memscan::inside_any(&out_parent, &forbidden)
-    {
+    let o = canon(&out);
+    if dd_memscan::inside_any(&o, &forbidden) || o.to_ascii_lowercase().contains("262060") {
         eprintln!("refused: --out must not be inside the save or game folders");
         return ExitCode::FAILURE;
     }
@@ -130,18 +131,34 @@ fn main() -> ExitCode {
         cap,
         Duration::from_secs(seconds),
         &out,
+        use_locator,
     )
 }
 
+/// Pattern as text: hex bytes, `??` for wildcards.
+fn pattern_text(p: &dd_memscan::Pattern) -> String {
+    p.0.iter()
+        .map(|b| b.map_or("??".to_owned(), |v| format!("{v:02X}")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(not(any(windows, feature = "win32-typecheck")))]
-fn run(_: &SaveFolder, _: &str, _: usize, _: Duration, _: &Path) -> ExitCode {
-    let _ = (read_slot, ms, Instant::now);
+fn run(_: &SaveFolder, _: &str, _: usize, _: Duration, _: &Path, _: bool) -> ExitCode {
+    let _ = (read_slot, ms, Instant::now, pattern_text);
     eprintln!("dd-memscan reads a Windows process; Windows only");
     ExitCode::FAILURE
 }
 
 #[cfg(any(windows, feature = "win32-typecheck"))]
-fn run(folder: &SaveFolder, game_dir: &str, cap: usize, dur: Duration, out: &Path) -> ExitCode {
+fn run(
+    folder: &SaveFolder,
+    game_dir: &str,
+    cap: usize,
+    dur: Duration,
+    out: &Path,
+    use_locator: bool,
+) -> ExitCode {
     use dd_memscan::Pattern;
     use dd_memscan::win::find_dd1;
     use std::fs::OpenOptions;
@@ -187,8 +204,66 @@ fn run(folder: &SaveFolder, game_dir: &str, cap: usize, dur: Duration, out: &Pat
     }
     let t = Instant::now();
     let values: Vec<Option<f32>> = hp0.iter().map(|(_, h)| *h).collect();
-    let (mut cands, scanned) =
-        proc_.scan_f32_streaming(&values, 0.001, cap, 2 << 20, Duration::from_secs(60));
+    // Targeted re-find: signatures stored by an earlier run (locator.jsonl
+    // next to the log, local only) are searched first; a hero whose
+    // signature hits exactly once, at an address holding its save hp, is
+    // located without a value scan.
+    let locator_path = out.with_file_name("locator.jsonl");
+    let mut pre: Vec<Option<u64>> = vec![None; hp0.len()];
+    if use_locator && let Ok(text) = std::fs::read_to_string(&locator_path) {
+        for line in text.lines() {
+            let (Some(g), Some(pat)) = (
+                line.split("\"hero_guid\":")
+                    .nth(1)
+                    .and_then(|r| r.split(',').next())
+                    .and_then(|v| v.trim().parse::<i32>().ok()),
+                line.split("\"pattern\":\"")
+                    .nth(1)
+                    .and_then(|r| r.split('"').next())
+                    .and_then(Pattern::parse),
+            ) else {
+                continue;
+            };
+            let Some(i) = hp0.iter().position(|(gg, _)| *gg == g) else {
+                continue;
+            };
+            let t1 = Instant::now();
+            let (hits, scanned) = proc_.find_pattern_streaming(&pat, cap, Duration::from_secs(60));
+            let addr = (hits.len() == 1).then(|| hits[0] + 16);
+            let ok = addr.is_some_and(|a| {
+                proc_
+                    .read(a, 4)
+                    .and_then(|b| b.try_into().ok())
+                    .map(f32::from_le_bytes)
+                    .zip(values[i])
+                    .is_some_and(|(m, s)| (m - s).abs() <= 0.001)
+            });
+            emit(format!(
+                "{{\"kind\":\"refind\",\"hero_guid\":{g},\"hits\":{},\"matches_save\":{ok},\"mb\":{},\"ms\":{}}}",
+                hits.len(),
+                scanned >> 20,
+                t1.elapsed().as_millis()
+            ));
+            if ok {
+                pre[i] = addr;
+            }
+        }
+    }
+    let need: Vec<Option<f32>> = values
+        .iter()
+        .zip(&pre)
+        .map(|(v, p)| if p.is_some() { None } else { *v })
+        .collect();
+    let (mut cands, scanned) = if need.iter().any(Option::is_some) {
+        proc_.scan_f32_streaming(&need, 0.001, cap, 2 << 20, Duration::from_secs(60))
+    } else {
+        (vec![Vec::new(); need.len()], 0)
+    };
+    for (i, p) in pre.iter().enumerate() {
+        if let Some(a) = p {
+            cands[i] = vec![*a];
+        }
+    }
     emit(format!(
         "{{\"kind\":\"scan\",\"build\":{},\"mb\":{},\"hp\":{:?},\"candidates\":{:?},\"ms\":{}}}",
         build.map_or("null".into(), |b| b.to_string()),
@@ -258,14 +333,48 @@ fn run(folder: &SaveFolder, game_dir: &str, cap: usize, dur: Duration, out: &Pat
                                 c.len()
                             ));
                             if c.len() == 1 {
-                                let sig = proc_
-                                    .around(c[0], 16, 16)
-                                    .and_then(|r| Pattern::around(&r, c[0], 16, 16))
-                                    .map(|p| p.0.iter().filter(|b| b.is_some()).count());
+                                let region = proc_.around(c[0], 64, 64);
+                                let sig = region
+                                    .as_ref()
+                                    .and_then(|r| Pattern::around(r, c[0], 16, 16));
+                                // Neighbourhood as floats (offset: value) to
+                                // find max hp, stress, rank next to hp.
+                                let near: Vec<String> = region
+                                    .as_ref()
+                                    .map(|r| {
+                                        (0..33)
+                                            .filter_map(|k| {
+                                                let off = k * 4;
+                                                let b: [u8; 4] = r[0]
+                                                    .bytes
+                                                    .get(off..off + 4)?
+                                                    .try_into()
+                                                    .ok()?;
+                                                let v = f32::from_le_bytes(b);
+                                                (v.is_finite() && v.abs() < 1.0e6 && v != 0.0)
+                                                    .then(|| format!("\"{}\":{v}", off as i64 - 64))
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
                                 emit(format!(
-                                    "{{\"kind\":\"located\",\"hero_guid\":{g},\"signature_fixed_bytes\":{}}}",
-                                    sig.map_or("null".into(), |n| n.to_string())
+                                    "{{\"kind\":\"located\",\"hero_guid\":{g},\"near_f32\":{{{}}}}}",
+                                    near.join(",")
                                 ));
+                                if let Some(p) = sig {
+                                    let line = format!(
+                                        "{{\"hero_guid\":{g},\"build\":{},\"pattern\":\"{}\"}}",
+                                        build.map_or("null".into(), |b| b.to_string()),
+                                        pattern_text(&p)
+                                    );
+                                    if let Ok(mut f) = OpenOptions::new()
+                                        .create(true)
+                                        .append(true)
+                                        .open(&locator_path)
+                                    {
+                                        let _ = writeln!(f, "{line}");
+                                    }
+                                }
                             }
                         }
                         if let (Some((mv, mt_mem)), Some(save_t)) = (mem_seen[i], mt2)
