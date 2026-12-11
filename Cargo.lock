@@ -2242,6 +2242,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "dd-memscan"
+version = "0.0.1"
+dependencies = [
+ "dd-save",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dd-save"
 version = "0.0.1"
 dependencies = [

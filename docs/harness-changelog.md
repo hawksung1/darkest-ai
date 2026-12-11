@@ -2,6 +2,9 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-12 CLAUDE.md structure: dd-memscan; CI builds it
+- [format] Structure list gained `crates/dd-memscan` (read-only memory reader, D-059, user-approved). CI type-checks it with `win32-typecheck`, builds `dd-memscan.exe` and adds it to `windows-tools`.
+
 ## 2026-12-11 Rule 1 amended: live spare-slot reads and play logs (D-052)
 - [meaning][user-approved] CLAUDE.md rule 1: live save files of a spare slot may be read read-only (never `profile_0`, not even live); play logs are collected locally only under the gitignored `logs/` and never committed; an agent may play on the user's PC with plain mouse/keyboard via the authorized tools in a spare slot, pausing when the user is active. Approving party: user (2026-12-11, via head). `.gitignore` gained `/logs/`; CI prints the SHA-256 of the Windows tools so a downloaded artifact can be verified against the run log.
 

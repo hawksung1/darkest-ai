@@ -31,11 +31,11 @@ jobs:
       # The Win32 overlay layer is cfg(windows); on Linux type-check it through
       # windows-sys declarations (check only, never linked).
       - if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy -p dd-ui -p dd-app --features dd-ui/win32-typecheck,dd-app/win32-typecheck --all-targets -- -D warnings
+        run: cargo clippy -p dd-ui -p dd-app -p dd-memscan --features dd-ui/win32-typecheck,dd-app/win32-typecheck,dd-memscan/win32-typecheck --all-targets -- -D warnings
       - run: cargo test --workspace --locked
       # Windows is the product target: build the shipped exe and the verification tools.
       - if: matrix.os == 'windows-latest'
-        run: cargo build --release --locked -p dd-app -p dd-data -p dd-save
+        run: cargo build --release --locked -p dd-app -p dd-data -p dd-save -p dd-memscan
       # Print the SHA-256 of every tool, so a copy of the artifact can be
       # checked against this run's log before it is run anywhere.
       - if: matrix.os == 'windows-latest'
@@ -52,3 +52,4 @@ jobs:
             target/release/dd-save-dump.exe
             target/release/dd-advisor.exe
             target/release/dd-hud-demo.exe
+            target/release/dd-memscan.exe

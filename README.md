@@ -18,7 +18,7 @@ DD1 (unmodified) --save files (read-only copies)--> StateSource --> Observation
 ```
 
 Design commitments (planned, not yet implemented):
-- One Windows program (`dd-advisor.exe`, written in Rust). Nothing is injected into the game, and no game file is changed.
+- One Windows program (`dd-advisor.exe`, written in Rust). Nothing is injected into the game, and no game file is changed (the optional memory reader only reads).
 - All decisions run locally on your CPU. No internet connection or API key is needed. An LLM is an optional extra that is off by default; the tool never stores an API key.
 - An on-screen HUD like spire-advisor's: a box with the top suggested actions and their percentages, a win-probability readout, and highlights on the game screen showing what to click.
 
@@ -51,6 +51,9 @@ Steam Cloud syncs this folder. If you ever restore a backup, close the game and 
 3. Run `dd-advisor.exe`. If Windows SmartScreen warns about an unknown publisher, check that you downloaded the file from the official Releases page before you continue.
 
 To uninstall, delete the folder and the data folder from section 5.
+
+Live-state sources (planned, `docs/research/memory-reading.md`): the tool reads the game's state in the fastest way that currently checks out and shows which one is active: (1) a **read-only** memory reader (`dd-memscan.exe` in the same zip; it only reads the game's memory, never writes, injects or hooks anything), (2) the screen, (3) the save files. Only the current Steam build of DD1 is guaranteed for (1); (2) and (3) work on every build.
+Antivirus note: a program that reads another program's memory can be flagged by antivirus software as a false positive. The source code is open, every release file's SHA-256 is published with the release and in the CI log, and you can delete `dd-memscan.exe` to run without it (screen and saves still work). Report false positives to your antivirus vendor.
 
 ### 4. Finding the game and saves (planned)
 On first start, the tool looks for the game automatically:
