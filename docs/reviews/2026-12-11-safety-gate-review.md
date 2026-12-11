@@ -155,3 +155,31 @@ No-go. Interface-level M-7 items (a)-(d), (f) are addressed in shape. B-1 and B-
 ## 5. Tests added
 
 `crates/dd-ui/tests/safety_gate_vulns.rs`: 8 tests, all `#[ignore]`. Each asserts the secure behaviour and **fails today** (checked with `cargo test -p dd-ui --test safety_gate_vulns -- --ignored`: 0 passed, 8 failed, each at its security assertion). They cover B-1, B-2, M-1, M-2, M-3, M-4, M-5 and m-1. B-3 is shown by the `AlwaysReady` helper the tests themselves need. B-4 to B-6 need APIs that do not exist yet and are described above. No production code was changed.
+
+## 6. Fix status (2026-12-11, by the safety-interface owner; not an independent review)
+
+The fixes below are **claimed by the implementer** and need the independent opus/high re-review this review asks for. D-050 stays **proposed**; the verdict above stays no-go until that re-review. Design summary: `docs/design/dd-hud.md` 8.
+
+| Finding | Status | How |
+|---|---|---|
+| B-1 | fixed (interface) | Mode generation bumped on every mode change/stop/`set_advice`/`invalidate_all`; requests, permits and executions bound to it; Allow permits need Auto at redemption. `vuln_b1_*` |
+| B-2 | fixed (interface) | `dd_core::StateClock`/`StateVersion` (unforgeable, monotonic, per clock); gate refuses foreign, non-current and already-executed versions; one permit per version per generation; one live permit. `vuln_b2_*` |
+| B-3 | partly | One gate per process from `SafetyRoot::install` (no public constructor); preconditions sealed (no public trait); `Execution::send` is the only path to a sealed backend that refuses everything. Open: `clippy.toml` `disallowed-methods` + CI grep for `SendInput`/`keybd_event`/`mouse_event`/`PostMessage*`/`SendMessage*`, and moving the gate to `dd-act` (m-5) |
+| B-4 | fixed (interface), E6 open | `UserGesture` only from the `GestureFilter`, fed only by the `WH_KEYBOARD_LL` procedure; injected/tagged events, injected modifiers, stale OS time, repeats and presses while DD1 is not in front never confirm; reset needs two gestures >= 1 s apart and no held stop key; Actuator cannot send modifier/Windows/stop keys. Driver-level injection is a documented residual risk |
+| B-5 | fixed (interface), E-experiment open | `SlotControl`/`TestSlotGuard` over `dd-save` detection + `ProfileSelector`; `profile_0` hard-denied; any write outside the slot latches the stop; slot must be written by the game first. Which files the game touches per slot load still needs the PC experiment (rule 8) |
+| B-6 | fixed (interface), E6 open | Gate-owned held registry, watchdog (stop / mode change / 2 s deadline) releasing while `perform` blocks, drop guard on return/unwind, stop latched on panic, panic hook installed by `SafetyRoot`, `compile_error!` under `panic = "abort"` |
+| M-1 | fixed | Gate reads its own `Instant`; TTL clamped; permit <= 1 s and <= request expiry |
+| M-2 | fixed | `send` checks the generation before every event; watchdog releases on a mode change |
+| M-3 | fixed | Backend failure, forbidden input, preconditions lost after the first event, deadline and panic latch the stop (`GateView::last_safety_stop`) |
+| M-4 | fixed | `dd_core::ActionKind` (canonical spelling only, exhaustive `is_irreversible`/`auto_eligible` with phase); auto side code-only |
+| M-5 | mostly | Text shows kind + every parameter + state version; `mark_shown` + 300 ms dwell; `Gate::view()` and `HudModel::sync_from_gate`. Open: the HUD does not draw the pending request yet |
+| M-6 | fixed | `propose` takes only `LegalAction` (made only by `enforce_legal_at`) |
+| M-7 | fixed (interface) | Foreground + game elevation read live from the OS per check; recognized-screen precondition with freshness and phase; facts private |
+| m-1 | fixed | clamp + `checked_add` |
+| m-2 | fixed | race loop asserts the stop is latched after every join |
+| m-3 | fixed | negative tests listed in `dd-hud.md` 8; `compile_fail` doctests for `UserGesture`, `Permit` clone, `StateVersion`, `LegalAction` |
+| m-4 | fixed | `propose` idempotent for the live request |
+| m-5 | open | gate still in `dd-ui` |
+| m-6 | partly | `Gate::invalidate_all` exists; wiring to focus/lock/resume events is open |
+
+Checklist (section 3) progress: 1 [x] interface (focus-loss wiring open); 2 [x]; 3 [ ] partly (disallowed-methods/CI grep, `dd-act` open); 4 [ ] interface done, E6 open; 5 [ ] interface done, slot-write experiment open; 6 [ ] interface done, E6 open; 7 [x]; 8 [ ] M-3/M-4/M-7 done, M-5 HUD drawing open; 9 [ ] (no hook/hotkey service thread yet; heartbeat-death test exists); 10 [ ] (intervention detection, result check, rate limit, spend caps, backup, logging not built); 11 [ ] code checks own and game elevation, E6 open; 12 [x] (all 8 converted and passing, m-2/m-3 added); 13 [ ] user approvals pending.

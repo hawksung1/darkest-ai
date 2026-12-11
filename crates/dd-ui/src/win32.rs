@@ -8,7 +8,9 @@
 //!   moved with `SWP_NOACTIVATE`, `WM_MOUSEACTIVATE` -> `MA_NOACTIVATE`;
 //! - never takes input: `WS_EX_LAYERED | WS_EX_TRANSPARENT` (the system
 //!   sends mouse input to the window below), `WM_NCHITTEST` -> `HTTRANSPARENT`;
-//! - no input injection, hooks, hotkeys or cursor changes in this module;
+//! - no input injection, hooks, hotkeys or cursor changes in this module
+//!   (the safety hook and stop hotkeys live in [`safety`], which sends no
+//!   input either);
 //! - not in the taskbar or Alt+Tab (`WS_EX_TOOLWINDOW`);
 //! - hidden while the followed game is not in the foreground, invisible,
 //!   cloaked or minimized (review M-6), and re-raised to topmost when the
@@ -20,6 +22,8 @@
 //!
 //! Unverified on real hardware (no Windows build in the sandbox): runs only
 //! in CI `windows-latest` (compile) and on the user's PC (behaviour).
+
+pub mod safety;
 
 use std::ffi::c_void;
 use std::fmt;
