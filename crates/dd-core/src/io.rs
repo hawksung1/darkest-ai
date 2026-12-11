@@ -13,10 +13,12 @@ pub trait StateSource {
 
 /// Ranks legal actions. Its output must go through [`crate::enforce_legal`].
 pub trait Brain {
+    /// Ranks the supplied legal actions for the current observation.
     fn rank(&mut self, obs: &Observation, legal: &[Action]) -> Vec<RankedAction>;
 }
 
 /// Advice display or automatic input.
 pub trait Output {
+    /// Emits ranked advice or passes it to the configured input mechanism.
     fn emit(&mut self, ranked: &[RankedAction]);
 }

@@ -130,10 +130,12 @@ pub struct LegalAction {
 }
 
 impl LegalAction {
+    /// The action that passed the legality check.
     pub fn action(&self) -> &Action {
         &self.action
     }
 
+    /// The observation version used for the legality check.
     pub fn version(&self) -> StateVersion {
         self.version
     }
@@ -147,14 +149,20 @@ impl LegalAction {
 /// A ranked action that passed [`enforce_legal_at`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LegalRanked {
+    /// The action together with its legality proof.
     pub legal: LegalAction,
+    /// The score assigned to the action.
     pub score: f32,
+    /// A message key explaining the ranking.
     pub reason: String,
 }
 
 /// [`enforce_legal`] stamped with the observation it was computed for:
 /// the only way to make a [`LegalAction`]. `version` must be the version
 /// returned by [`StateClock::observe`] for `obs`.
+///
+/// Returns only ranked actions whose action keys are present in `legal`,
+/// stamped with the supplied observation version and phase.
 pub fn enforce_legal_at(
     ranked: Vec<RankedAction>,
     legal: &[Action],
