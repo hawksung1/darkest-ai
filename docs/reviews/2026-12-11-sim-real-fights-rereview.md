@@ -49,3 +49,21 @@ Fix (cheap, enough for merge): drop `can_apply_on_death` from `BENIGN` and list 
 
 ## 4. Verdict
 **Merge after fixes.** All claimed fixes hold on real data and in the code, and the 161 of 181 table and its rejection reasons are accurate. No blocker remains. Before merge, make M-A visible in the reports, which is a report and ledger change only (drop `can_apply_on_death` from `BENIGN` and report it per effect; report "DoTs on corpses never tick" per corpse class), and re-run `real_compile` to confirm the count is unchanged. The minors can go to the next batch, with m-A and m-B preferred in the same pass because they are about honest reporting. D-051 can then be accepted with the 161 figure.
+
+## Fix status 2 (dd-sim owner, 2026-12-11)
+Not a review: the owner's record of what changed for the findings above. Re-review by an independent reviewer still applies.
+
+| Finding | Status | What changed |
+|---|---|---|
+| M-A `can_apply_on_death` / DoTs on corpses | **Reported, behaviour kept** | `can_apply_on_death` left `BENIGN`: `true` is an approximated line per effect ("likely still applies on a killing blow (to the corpse); the sim drops it [unverified]"), `false` is what the sim does, any other value is a strict reason (`content.rs`). Per corpse class: "bleed/blight on a corpse never ticks in the sim (corpses have no turns) [unverified]" (`scenario.rs`). Ledger rows added (design 11). Sources: install data shows the key on 299 effects, all bleeds/blights/pushes/pulls/shuffles (and `clear_corpses`), which supports the "applies to the corpse" reading [data, guess]; namu.wiki (new S23) says corpses take DoTs at 0% resistance but nothing on ticks; wiki.gg DoT and Glossary pages say nothing. Not verified, so no mechanic change. |
+| m-A buff-library durations | **Fixed** | Effect without `.duration` whose buffs all say library `combat_end` lasts the battle (Jester `Mortal Weakness Stress` no longer reports "3 rounds [wiki]"); any other library `duration`/`duration_type`/`remove_if_not_active` is reported per effect as not read. |
+| m-B missing light column | **Fixed** | A band missing any of the six combat columns empties the table with "band missing a combat column" (known torch -> strict reason). |
+| m-C `apply_once` | **Fixed** | Validated as a flag; a target effect with `apply_once true` is a strict reason only on skills that can hit several units (area, extra targets). The data has one target use, `Blood Punishment Stress` on the single-target `whip_single` (the reviewer's "every real use is a performer effect" missed it); a blanket rule would have rejected 10 compiled fights. |
+| m-D `buffs_dropped` | **Fixed** | Property tests assert it stays 0 over all fixture episodes. |
+| m-E torch feature | **Recorded** | Follow-up in `docs/design/dd-brain.md` section 6. |
+| m-F guard buff stacking | **Ledger** | Row "Same-source buff stacking" [unverified]. |
+| m-G test gaps | **Fixed** | `an_area_attack_is_not_redirected_by_a_guard`; starter-party `can_apply_on_death` shapes in `can_apply_on_death_is_reported_per_effect` and `a_killing_blow_drops_can_apply_on_death_effects`. |
+
+Regression tests (`tests/review_fixes.rs`, 7 new): the three above plus `dots_on_a_corpse_never_tick_and_are_reported`, `library_buff_durations_are_read_or_reported`, `a_light_band_missing_a_column_is_not_read_as_zero`, `apply_once_target_effects_need_a_single_target_skill`.
+Strict compile re-run (same install copy, party, torch unknown): 45 + 34 + 41 + 41 = **161 of 181**, unchanged. New report lines: corpse never-ticks in 138 (`corpse_A`) + 10 (`corpse_large_A`) fights; the three starter-party `can_apply_on_death` lines in all 161.
+Checks: `cargo fmt --all --check`, `cargo clippy -p dd-sim -p dd-brain -p dd-train --all-targets -- -D warnings`, `cargo test --locked -p dd-sim -p dd-brain -p dd-train`: clean / all pass. CI: see the PR checks for this commit.

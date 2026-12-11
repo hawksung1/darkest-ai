@@ -244,6 +244,10 @@ pub struct EffectDef {
     /// attack itself when the attacked unit meets the condition; it is never
     /// applied as a lasting buff (design 5, [unverified] timing).
     pub bonus: Option<Cond>,
+    /// `.apply_once true` on a target effect: fine on a single-target
+    /// skill, a strict reason on a skill that can hit several units
+    /// (review m-C; checked where the skill is built).
+    pub target_apply_once: bool,
     /// Reasons this effect cannot be simulated.
     pub unsupported: Vec<String>,
     /// Documented fallbacks used by this effect (reported, never silent).
@@ -862,8 +866,6 @@ impl Builder<'_> {
         const BENIGN: &[&str] = &[
             // Read below (`EffectDef::queue`).
             "queue",
-            "apply_once",
-            "can_apply_on_death",
             "combat_stat_buff",
             "summon_erase_data_on_roll",
             // On about 1,270 of the real install's effects: a positive /
@@ -1031,6 +1033,31 @@ impl Builder<'_> {
                 "summon_ranks" | "summon_limits" => {
                     why.push(format!("effect key {k}"));
                 }
+                // `apply_once`: a performer or global effect is applied once
+                // per skill use anyway (section 3 rule 5), and so is a
+                // target effect of a single-target skill. On a skill that can
+                // hit several units (area, extra targets) the sim would apply
+                // it per target, so the skill checks `target_apply_once`
+                // (review m-C).
+                "apply_once" => {
+                    if p.flag(k).is_none() {
+                        why.push(format!("apply_once {:?}", p.get(k)));
+                    }
+                }
+                // `can_apply_on_death true` (299 effects: bleeds, blights,
+                // pushes, pulls, shuffles) reads as "still applied when the
+                // hit kills, i.e. to the corpse left behind" [guess from the
+                // key name and the effect kinds]. The sim applies no on-hit
+                // effect to a unit the hit killed (review M-A), so it is
+                // reported per effect. `false` is what the sim does.
+                "can_apply_on_death" => match p.flag(k) {
+                    Some(false) => {}
+                    Some(true) => approx.push(
+                        "can_apply_on_death: in the game it likely still applies when the hit kills (to the corpse); the sim drops it on a killing blow [unverified]"
+                            .into(),
+                    ),
+                    None => why.push(format!("can_apply_on_death {:?}", p.get(k))),
+                },
                 "buff_duration_type" => {
                     let w = p.words(k).unwrap_or_default();
                     if !(w.len() == 1 && w[0].eq_ignore_ascii_case("round")) {
@@ -1043,6 +1070,32 @@ impl Builder<'_> {
         }
         if !summon_ids.is_empty() || p.contains("summon_monsters") {
             self.summon_op(p, &summon_ids, &mut ops, &mut why);
+        }
+        // Buff-library `duration` / `duration_type` (review m-A): the sim
+        // reads only stat, amount and rule from the library; the effect's
+        // `.duration` sets how long the buff lasts. A library buff that
+        // says `combat_end` is read as battle-long when the effect gives no
+        // `.duration` (below); any other library duration is reported.
+        let mut lib_battle_long = !e.buff_ids.is_empty();
+        let mut lib_notes: Vec<String> = Vec::new();
+        for id in &e.buff_ids {
+            let Some(b) = self.data.buffs.get(id) else {
+                lib_battle_long = false;
+                continue;
+            };
+            if b.duration_type.as_deref() != Some("combat_end") {
+                lib_battle_long = false;
+            }
+            if b.duration.is_some() || b.duration_type.is_some() {
+                lib_notes.push(format!(
+                    "buff {id}: library duration {:?} {:?}",
+                    b.duration, b.duration_type
+                ));
+            }
+            // Only used with `in_mode` rules, which are unsupported anyway.
+            if b.remove_if_not_active == Some(true) {
+                lib_notes.push(format!("buff {id}: library remove_if_not_active"));
+            }
         }
         if !e.buff_ids.is_empty() {
             let deltas = self.buff_deltas(&e.buff_ids, &mut why);
@@ -1072,6 +1125,18 @@ impl Builder<'_> {
                 .filter(|o| needs_duration(o))
                 .all(|o| matches!(o, Op::Buff { .. }));
             match self.rules.default_buff_duration {
+                _ if only_buffs && lib_battle_long && self.rules.negative_duration_is_battle => {
+                    for o in ops.iter_mut() {
+                        if let Op::Buff { rounds, .. } = o {
+                            *rounds = crate::state::PERMANENT;
+                        }
+                    }
+                    lib_notes.clear();
+                    approx.push(
+                        "no .duration: buff library says combat_end, buff lasts the battle [data; reading unverified]"
+                            .into(),
+                    );
+                }
                 Some(d) if only_buffs => {
                     for o in ops.iter_mut() {
                         if let Op::Buff { rounds, .. } = o {
@@ -1082,6 +1147,11 @@ impl Builder<'_> {
                 }
                 _ => why.push("no .duration".into()),
             }
+        }
+        for n in lib_notes {
+            approx.push(format!(
+                "{n} not read; the effect's .duration (or the default) applies [unverified]"
+            ));
         }
         if permanent
             && ops
@@ -1130,6 +1200,7 @@ impl Builder<'_> {
             resist,
             global,
             bonus: cond,
+            target_apply_once: !on_performer && !global && p.flag("apply_once") == Some(true),
             unsupported: why,
             approximated: approx,
         };
@@ -1254,6 +1325,21 @@ impl Builder<'_> {
         (ordered, n as u8)
     }
 
+    /// A skill that can hit several units with an `apply_once` target
+    /// effect: the game applies it once [reading of the key], the sim per
+    /// target, so it is a strict reason (review m-C).
+    fn apply_once_reasons(&self, effects: &[u16], why: &mut Vec<String>) {
+        for &e in effects {
+            let ed = &self.effects[e as usize];
+            if ed.target_apply_once {
+                why.push(format!(
+                    "effect {}: apply_once target effect on a multi-target skill (the sim applies it per target)",
+                    ed.name
+                ));
+            }
+        }
+    }
+
     fn push_skill(&mut self, s: SkillDef) -> u16 {
         self.skills.push(s);
         (self.skills.len() - 1) as u16
@@ -1284,6 +1370,9 @@ impl Builder<'_> {
         };
         let heal = heal.map(|r| (r.min as i16, r.max as i16));
         let (effects, n_effects) = self.effects(effects, why);
+        if target.tilde_prefix {
+            self.apply_once_reasons(&effects[..n_effects as usize], why);
+        }
         if launch.is_none() {
             why.push("no launch ranks".into());
         }
@@ -1459,6 +1548,7 @@ impl Builder<'_> {
                 if d.area || d.side == Side::SelfOnly {
                     why.push("extra targets on an area or self skill".into());
                 }
+                self.apply_once_reasons(&d.effects[..d.n_effects as usize], &mut why);
                 d.extra_targets = n as u8;
                 d.extra_targets_chance = p as f32;
             }

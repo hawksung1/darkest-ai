@@ -57,6 +57,10 @@ fn check(c: &Content, s: &BattleState) {
         _ => assert_eq!(m, 0),
     }
     assert!(s.round <= s.max_rounds + 1);
+    // No fixture fight fills a unit with 12 battle-long buffs, so no buff
+    // is ever dropped (review m-D of the 2026-12-11 re-review; the drop
+    // path itself is tested in `review_fixes.rs`).
+    assert_eq!(s.buffs_dropped, 0, "a buff was dropped");
 }
 
 #[test]

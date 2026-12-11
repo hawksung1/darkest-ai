@@ -44,6 +44,7 @@ Mask invariants (adversarial Brain, NaN/illegal mass, sampler, masked softmax wi
 - Real-install content and scenarios (synthetic set only); the rule Brain's weights against real fights.
 - Windows: `--nice` and the whole dd-train build were not built on Windows here (CI `windows-latest` covers the build).
 - Real activity detection for `--pause-when-active`; value heads are uncalibrated (HUD must say so).
+- Follow-up (re-review m-E, 2026-12-11): `BasicEncoder` has no torch feature. Since dd-sim applies light bands for a known torch (hit, crit, damage, stress), the policy sees only the part carried by the per-action preview features; stress outcomes stay partly hidden. Add a torch feature (level scaled 0-1 plus an "unknown" bit) with the next observation-layout change (`OBS_DIM` changes, so checkpoints must be retrained). `real_compile` fights use an unknown torch, so the 161 is unaffected.
 
 ## 7. Requests to the dd-sim owners (not changed by this work)
 1. `BatchEnv` overwrites the final observation on auto-reset, so PPO bootstraps truncated episodes with the value of the last observed state instead of the true final state. A `final_obs` row (or the pre-reset state) for done envs would remove the approximation.

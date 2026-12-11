@@ -376,7 +376,17 @@ impl SimRules {
                 unmodelled.push("band without bounds");
                 continue;
             };
-            let v = |k: &str| b.values.get(k).copied().unwrap_or(0.0) as f32 / 100.0;
+            // A missing combat column is never read as 0 (review m-B,
+            // CLAUDE.md rule 3): it makes the table unusable like a band
+            // without bounds.
+            if LIGHT_COLUMNS.iter().any(|k| !b.values.contains_key(*k)) {
+                if !unmodelled.contains(&"band missing a combat column") {
+                    unmodelled.push("band missing a combat column");
+                }
+                continue;
+            }
+            // Every column read here is present (checked above).
+            let v = |k: &str| b.values.get(k).copied().unwrap_or(f64::NAN) as f32 / 100.0;
             for k in b.values.keys() {
                 if LIGHT_COLUMNS.contains(&k.as_str()) || LIGHT_OUT_OF_COMBAT.contains(&k.as_str())
                 {
@@ -405,7 +415,10 @@ impl SimRules {
             unmodelled.push("more than 8 bands");
             bands.clear();
         }
-        if unmodelled.contains(&"band without bounds") || unmodelled.contains(&"unknown column") {
+        if unmodelled.contains(&"band without bounds")
+            || unmodelled.contains(&"unknown column")
+            || unmodelled.contains(&"band missing a combat column")
+        {
             bands.clear();
         }
         self.light_bands[..bands.len()].copy_from_slice(&bands);

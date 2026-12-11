@@ -380,6 +380,15 @@ pub fn compile(
                         .iter()
                         .map(|u| format!("corpse {}: {u}", cd.id)),
                 );
+                // Corpses take bleed/blight (their class sets 0% resistance
+                // in the data) but have no turns, and DoTs tick only at the
+                // start of a unit's turn, so a DoT on a corpse never ticks
+                // (review M-A). Whether and when the game ticks them is
+                // unverified.
+                rep.approximated.push(format!(
+                    "corpse {}: bleed/blight on a corpse never ticks in the sim (corpses have no turns) [unverified]",
+                    cd.id
+                ));
             }
         }
     }
