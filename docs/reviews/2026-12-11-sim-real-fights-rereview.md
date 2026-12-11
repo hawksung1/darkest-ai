@@ -66,4 +66,4 @@ Not a review: the owner's record of what changed for the findings above. Re-revi
 
 Regression tests (`tests/review_fixes.rs`, 7 new): the three above plus `dots_on_a_corpse_never_tick_and_are_reported`, `library_buff_durations_are_read_or_reported`, `a_light_band_missing_a_column_is_not_read_as_zero`, `apply_once_target_effects_need_a_single_target_skill`.
 Strict compile re-run (same install copy, party, torch unknown): 45 + 34 + 41 + 41 = **161 of 181**, unchanged. New report lines: corpse never-ticks in 138 (`corpse_A`) + 10 (`corpse_large_A`) fights; the three starter-party `can_apply_on_death` lines in all 161.
-Checks: `cargo fmt --all --check`, `cargo clippy -p dd-sim -p dd-brain -p dd-train --all-targets -- -D warnings`, `cargo test --locked -p dd-sim -p dd-brain -p dd-train`: clean / all pass. CI: see the PR checks for this commit.
+Checks: `cargo fmt --all --check`, `cargo clippy -p dd-sim -p dd-brain -p dd-train --all-targets -- -D warnings`, `cargo test --locked -p dd-sim -p dd-brain -p dd-train`: clean / all pass. GitHub CI on 5268328: ubuntu and windows `check` green.
