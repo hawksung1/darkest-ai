@@ -166,6 +166,8 @@ Auto-play covers the whole game, and DD1 has **permadeath and autosave**, so mis
 | Logging | Every observation/decision/input is logged for replay and evaluation |
 | Not run as admin | The tool is run with normal rights; the game too (UIPI blocks input to elevated windows) |
 
+Interface status (2026-12-11, `docs/design/dd-hud.md` 8): the gate, stop, gesture path, typed kinds/legality, test-slot guard, held-input watchdog and sealed preconditions above exist as interfaces in `dd_ui::control` with an input backend that refuses everything; Confirm accepts only hardware gestures from the low-level hook (injected input never confirms), and the test-slot rule is verified from the game's own writes. Not built yet: the hook/hotkey service thread, screen recognition, user-intervention detection, result check, rate limit, spending caps, save backup, logging, a real backend. D-050 stays proposed pending an independent re-review.
+
 ## 8. Decisions still needed from the user
 
 - Approval of ADR 0001 (Rust only, burn for ML).

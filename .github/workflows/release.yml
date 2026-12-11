@@ -1,0 +1,51 @@
+# Release: pushing a tag vX.Y.Z (made by the head on main, see docs/releasing.md)
+# builds the Windows binaries and publishes a GitHub Release with a zip and checksums.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binaries
+        run: cargo build --release --locked -p dd-app -p dd-data -p dd-save
+      - name: Package zip and checksums
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          $name = "dd-advisor-$version-windows-x64"
+          New-Item -ItemType Directory -Path "dist/$name" -Force | Out-Null
+          foreach ($b in 'dd-data-check', 'dd-save-dump', 'dd-hud-demo', 'dd-advisor') {
+            $f = "target/release/$b.exe"
+            if (Test-Path $f) { Copy-Item $f "dist/$name/" } else { Write-Warning "$b.exe not present, skipped" }
+          }
+          foreach ($d in 'README.md', 'CHANGELOG.md', 'docs/windows-verification.md') {
+            if (Test-Path $d) { Copy-Item $d "dist/$name/" }
+          }
+          if (-not (Get-ChildItem "dist/$name/*.exe")) { throw "no binaries to package" }
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          Push-Location dist
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii SHA256SUMS.txt
+          Get-ChildItem "$name/*.exe" | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)" | Out-File -Encoding ascii -Append SHA256SUMS.txt
+          }
+          Pop-Location
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          pre=""
+          case "$TAG" in *-*) pre="--prerelease" ;; esac
+          gh release create "$TAG" dist/*.zip dist/SHA256SUMS.txt \
+            --title "$TAG" --generate-notes --verify-tag $pre

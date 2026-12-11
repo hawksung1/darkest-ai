@@ -53,12 +53,21 @@ note-demo = Demo: synthetic fight, rule Brain
 note-demo-anchors = Demo highlight positions (not calibrated)
 note-emergency-stop = Emergency stop: all automation halted
 
-gate-needs-confirm = Confirm before running: { $action }
+gate-needs-confirm = Confirm before running: { $action } ({ $details }), state #{ $version }
 gate-needs-confirm-auto = Confirm to start auto-play
 gate-denied-preconditions = Safety checks not ready: { $reason }
 gate-denied-mode = Input is off in this mode
 gate-denied-unknown = Unknown action kind: { $kind }
 gate-denied-stopped = Emergency stop is active
+gate-denied-stale-state = The game state changed; waiting for new advice
+gate-denied-foreign-state = Action does not come from this session's observations
+gate-denied-already-acted = An action already ran for this game state
+gate-denied-already-permitted = An action is already permitted for this game state
+safety-stop-actuator-failed = Stopped: sending input failed
+safety-stop-actuator-panic = Stopped: the input thread crashed
+safety-stop-deadline = Stopped: an action took too long
+safety-stop-forbidden-input = Stopped: the action tried a forbidden key
+safety-stop-slot = Stopped: a save slot other than the test slot changed ({ $detail })
 
 hotkey-toggle-hud = Show or hide the HUD
 hotkey-settings = Settings

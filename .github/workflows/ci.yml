@@ -1,8 +1,16 @@
 name: ci
 on:
   push:
+    branches: [main, develop, 'feature/**']
   pull_request:
+    branches: [develop, main]
   workflow_dispatch:
+# One run per ref; a newer push cancels the older run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
 env:
   CARGO_TERM_COLOR: always
 jobs:

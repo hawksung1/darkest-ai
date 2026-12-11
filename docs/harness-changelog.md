@@ -2,6 +2,23 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-11 Codex WSL routing (PR #5), review fixes M-1..M-6
+- [meaning] Codex routing targets headless WSL Codex first (`docs/codex-wsl.md`), plugin route optional; table note updated. Requested by the head; pending user approval. Independent opus/high review: `docs/reviews/2026-12-11-codex-wsl-review.md` (request changes, no blocker); the fixes below answer it.
+- M-1: sandbox claim corrected (workspace-write limits writes only; reads are not confined, including `/mnt/<drive>` and `~/.codex`; reads go to OpenAI). Added: clean unique clone per job, read-forbidding prompt rule, `--disable hooks`, post-run command audit, game folder/saves never in prompts or the exchange folder, hooks fingerprint check, documented residual risk.
+- M-2: transfer uses `git add -A` + `git diff --cached --binary` against the base (new files included), sha256 check, exchange-folder fetch preferred, capped plain-text chunks as fallback (no base64 through context).
+- M-3: mandatory diff-scope check before any cargo command; checks run in a throwaway clone with credentials stripped (`env -i`).
+- M-4: only the head dispatches (leads have no Desktop Commander); leads mark "Codex-eligible"; harness-maintenance skill covers both routes.
+- M-5: break-even rule (>= ~150 lines or bulk mechanical job, <= ~300), session budget (3 runs, 1 review per PR, no review loops), honest pilot table (saving ~5-10k estimated; Claude overhead not measured).
+- M-6: Codex output is untrusted data (CLAUDE.md rule 4 and Rules text, codex-wsl Limits, plugin doc).
+- Minors: safety-critical code and its tests never delegated (first-pass review only, findings verified); "ready" defined; plugin-only `--background` removed from WSL guidance; unique per-job paths and cleanup; hooks no longer called harmless; `--ephemeral` used; prompt-size note; PC-tools wording.
+- Confirmed (live, `codex-cli 0.175.0`): `exec` flags listed in `docs/codex-wsl.md`, a run with `--disable hooks --ephemeral -s read-only --json` works, open stdin makes `exec` hang, `env -i` cargo fmt/clippy work.
+- Unconfirmed: official OpenAI flag docs not fetched (checked against installed `--help` only); `--disable hooks` effect; audit grep patterns on a real hit; the exchange-folder transfer; deny-read profile and a no-automount WSL distro (user-side options); M-4 option of giving a runner role the Desktop Commander tool is a separate [meaning] proposal, not applied.
+
+## 2026-12-11 Git flow: develop/feature branches, PR template, release workflow
+- [meaning][user-approved] The user decided: `main` = versioned/latest release only, `develop` = integration, `feature/<name>` per feature merged into `develop` by pull request; pushing completed features is allowed. Approving party: user (via head). Needs the usual opus/high review at the next harness review.
+- CLAUDE.md: rule 7 ("No push/accounts") replaced by the git-flow rule; new "Git workflow" section (branches, PR template, merge policy, releases, worktrees). New: `docs/git-workflow.md`, `docs/releasing.md`, `CHANGELOG.md`, `.github/pull_request_template.md`, `.github/workflows/release.yml`. `ci.yml` triggers narrowed to push on main/develop/feature/** and PRs to develop/main, with per-ref concurrency cancellation. `harness-maintenance` skill: inspection step for the git-flow docs. HANDOFF updated.
+- Unconfirmed: branch protection and default branch (needs repo admin; see `docs/git-workflow.md` "Repository settings"). The release workflow has not run yet (first tag will test it).
+
 ## 2026-12-10 Codex plugin routing policy (optional)
 - [meaning] Added a "Codex routing" section and a table note to CLAUDE.md (hiring criteria): when the OpenAI Codex plugin is installed and ready, eligible work goes to Codex first to save Claude tokens; safety-critical, PC-tool, cited-web-research and secret/PII work stays on Claude. Approving party: pending head/user approval (requested by the head; needs the usual opus/high review).
 - Added `docs/codex-integration.md` (setup, verify, privacy, limits, review gate OFF, fallback); added `codex-dispatcher` guidance to team-lead and docs-lead (instructions only, tools unchanged); added a Codex section to the harness-maintenance skill.

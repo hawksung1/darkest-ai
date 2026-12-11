@@ -2,10 +2,14 @@
 
 use std::collections::BTreeMap;
 
+use crate::state::Phase;
+
 /// A parameter value of an action (skill ID, target rank, ...).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ParamValue {
+    /// An integer action parameter.
     Int(i64),
+    /// A string action parameter.
     Str(String),
 }
 
@@ -27,6 +31,7 @@ impl From<&str> for ParamValue {
 pub struct Action {
     /// e.g. "skill", "move", "item", "retreat".
     pub kind: String,
+    /// Parameters that contribute to the action's identity.
     pub params: BTreeMap<String, ParamValue>,
     /// Display label (a message key, not free text).
     pub label: String,
@@ -36,6 +41,7 @@ pub struct Action {
 pub type ActionKey<'a> = (&'a str, &'a BTreeMap<String, ParamValue>);
 
 impl Action {
+    /// Creates an action with the given kind and no parameters or label.
     pub fn new(kind: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
@@ -48,6 +54,11 @@ impl Action {
     pub fn with(mut self, key: impl Into<String>, value: impl Into<ParamValue>) -> Self {
         self.params.insert(key.into(), value.into());
         self
+    }
+
+    /// The typed kind, if `kind` is a canonical [`ActionKind`] name.
+    pub fn typed_kind(&self) -> Option<ActionKind> {
+        ActionKind::parse(&self.kind)
     }
 
     /// Identity used by [`crate::enforce_legal`].
@@ -64,20 +75,217 @@ impl PartialEq for Action {
 
 impl Eq for Action {}
 
+/// Typed action kinds (review 2026-12-11 M-4). An [`Action`]'s `kind`
+/// string maps to one of these only in its **canonical spelling** (lowercase
+/// snake case, no surrounding spaces, exactly as listed in
+/// [`ActionKind::name`]). Anything else, `"Retreat"` or `"retreat "`
+/// included, is not a known kind, so safety code treats it as unknown
+/// (denied) instead of guessing what was meant.
+///
+/// `#[non_exhaustive]`: code outside this crate must handle future kinds
+/// with a wildcard arm; safety code makes that arm "always confirm".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum ActionKind {
+    /// Combat: use a combat skill.
+    Skill,
+    /// Combat: swap/move ranks.
+    Move,
+    /// Combat: skip the turn.
+    Pass,
+    /// Combat: retreat from the fight.
+    Retreat,
+    /// Combat or dungeon: use a consumable item.
+    UseItem,
+    /// Dungeon: walk to a room or along a corridor.
+    Walk,
+    /// Dungeon: interact with a curio (possibly with an item).
+    Interact,
+    /// Dungeon: make camp.
+    Camp,
+    /// Camping: use a camping skill.
+    CampSkill,
+    /// Dungeon: abandon the expedition.
+    Abandon,
+    /// Dungeon: discard an item or trinket.
+    DiscardItem,
+    /// Dungeon: enter a boss room or the final dungeon.
+    EnterBoss,
+    /// Town: start an expedition.
+    Embark,
+    /// Town: recruit a hero from the stage coach.
+    Recruit,
+    /// Town: dismiss a hero (permanent).
+    DismissHero,
+    /// Town: spend gold or heirlooms (treatments, skills, gear).
+    Spend,
+    /// Town: permanent building upgrade.
+    Upgrade,
+    /// Town: sell an item or trinket.
+    SellItem,
+    /// Any screen: a dialog choice that cannot be undone.
+    DialogChoice,
+}
+
+impl ActionKind {
+    /// Every kind, for exhaustive tests and settings lists.
+    pub const ALL: &'static [ActionKind] = &[
+        ActionKind::Skill,
+        ActionKind::Move,
+        ActionKind::Pass,
+        ActionKind::Retreat,
+        ActionKind::UseItem,
+        ActionKind::Walk,
+        ActionKind::Interact,
+        ActionKind::Camp,
+        ActionKind::CampSkill,
+        ActionKind::Abandon,
+        ActionKind::DiscardItem,
+        ActionKind::EnterBoss,
+        ActionKind::Embark,
+        ActionKind::Recruit,
+        ActionKind::DismissHero,
+        ActionKind::Spend,
+        ActionKind::Upgrade,
+        ActionKind::SellItem,
+        ActionKind::DialogChoice,
+    ];
+
+    /// The canonical `Action::kind` spelling.
+    pub fn name(self) -> &'static str {
+        match self {
+            ActionKind::Skill => "skill",
+            ActionKind::Move => "move",
+            ActionKind::Pass => "pass",
+            ActionKind::Retreat => "retreat",
+            ActionKind::UseItem => "use_item",
+            ActionKind::Walk => "walk",
+            ActionKind::Interact => "interact",
+            ActionKind::Camp => "camp",
+            ActionKind::CampSkill => "camp_skill",
+            ActionKind::Abandon => "abandon",
+            ActionKind::DiscardItem => "discard_item",
+            ActionKind::EnterBoss => "enter_boss",
+            ActionKind::Embark => "embark",
+            ActionKind::Recruit => "recruit",
+            ActionKind::DismissHero => "dismiss_hero",
+            ActionKind::Spend => "spend",
+            ActionKind::Upgrade => "upgrade",
+            ActionKind::SellItem => "sell_item",
+            ActionKind::DialogChoice => "dialog_choice",
+        }
+    }
+
+    /// Exact, canonical match only (no case folding, no trimming).
+    pub fn parse(s: &str) -> Option<ActionKind> {
+        ActionKind::ALL.iter().copied().find(|k| k.name() == s)
+    }
+
+    /// Whether the kind can never be undone (design.md 7 deny-list:
+    /// dismissing, selling/discarding, spending, permanent upgrades,
+    /// entering a boss or final dungeon, retreating/abandoning, risky
+    /// curios, permanent dialog choices, embarking). Exhaustive on purpose:
+    /// a new kind does not compile until it is classified here.
+    pub fn is_irreversible(self) -> bool {
+        match self {
+            ActionKind::Retreat
+            | ActionKind::Abandon
+            | ActionKind::DiscardItem
+            | ActionKind::EnterBoss
+            | ActionKind::Embark
+            | ActionKind::Recruit
+            | ActionKind::DismissHero
+            | ActionKind::Spend
+            | ActionKind::Upgrade
+            | ActionKind::SellItem
+            | ActionKind::Interact
+            | ActionKind::DialogChoice => true,
+            ActionKind::Skill
+            | ActionKind::Move
+            | ActionKind::Pass
+            | ActionKind::UseItem
+            | ActionKind::Walk
+            | ActionKind::Camp
+            | ActionKind::CampSkill => false,
+        }
+    }
+
+    /// Whether the kind may ever run without a per-action confirmation in
+    /// `phase`: only combat skills, moves and passes, and only in combat
+    /// (a dungeon-walk `move` or a camp `skill` is not eligible). Everything
+    /// else always needs the user's confirm press. Exhaustive on purpose.
+    pub fn auto_eligible(self, phase: Phase) -> bool {
+        match self {
+            ActionKind::Skill | ActionKind::Move | ActionKind::Pass => phase == Phase::Combat,
+            ActionKind::Retreat
+            | ActionKind::UseItem
+            | ActionKind::Walk
+            | ActionKind::Interact
+            | ActionKind::Camp
+            | ActionKind::CampSkill
+            | ActionKind::Abandon
+            | ActionKind::DiscardItem
+            | ActionKind::EnterBoss
+            | ActionKind::Embark
+            | ActionKind::Recruit
+            | ActionKind::DismissHero
+            | ActionKind::Spend
+            | ActionKind::Upgrade
+            | ActionKind::SellItem
+            | ActionKind::DialogChoice => false,
+        }
+    }
+}
+
 /// A Brain's proposal: an action with a score and a reason (message key).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RankedAction {
+    /// The proposed action.
     pub action: Action,
+    /// The score assigned to the action by the Brain.
     pub score: f32,
+    /// A message key explaining the proposal.
     pub reason: String,
 }
 
 impl RankedAction {
+    /// Creates a ranked action with an empty reason.
     pub fn new(action: Action, score: f32) -> Self {
         Self {
             action,
             score,
             reason: String::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kinds_parse_only_in_canonical_spelling() {
+        for k in ActionKind::ALL {
+            assert_eq!(ActionKind::parse(k.name()), Some(*k));
+            assert_eq!(ActionKind::parse(&k.name().to_uppercase()), None);
+            assert_eq!(ActionKind::parse(&format!("{} ", k.name())), None);
+        }
+        assert_eq!(ActionKind::parse("Retreat"), None);
+        assert_eq!(Action::new("skill").typed_kind(), Some(ActionKind::Skill));
+        assert_eq!(Action::new("teleport").typed_kind(), None);
+    }
+
+    #[test]
+    fn only_combat_skill_move_pass_are_auto_eligible() {
+        for k in ActionKind::ALL {
+            for phase in [Phase::Town, Phase::Dungeon, Phase::Combat] {
+                let expect = phase == Phase::Combat
+                    && matches!(k, ActionKind::Skill | ActionKind::Move | ActionKind::Pass);
+                assert_eq!(k.auto_eligible(phase), expect, "{k:?} {phase:?}");
+                if k.is_irreversible() {
+                    assert!(!k.auto_eligible(phase), "{k:?}");
+                }
+            }
         }
     }
 }
