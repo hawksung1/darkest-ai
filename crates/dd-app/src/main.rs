@@ -83,25 +83,7 @@ fn default_out_dir() -> PathBuf {
 }
 
 fn canon_text(p: &Path) -> String {
-    // The deepest existing ancestor, canonicalized, plus the rest.
-    let mut cur = p.to_path_buf();
-    let mut rest = Vec::new();
-    loop {
-        if let Ok(c) = std::fs::canonicalize(&cur) {
-            let mut c = c;
-            for r in rest.iter().rev() {
-                c.push(r);
-            }
-            return c.to_string_lossy().into_owned();
-        }
-        match (cur.file_name().map(|f| f.to_owned()), cur.parent()) {
-            (Some(f), Some(parent)) => {
-                rest.push(f);
-                cur = parent.to_path_buf();
-            }
-            _ => return p.to_string_lossy().into_owned(),
-        }
-    }
+    dd_save::steam::canonical_text(p)
 }
 
 /// Refuses an output folder inside the Steam save tree, any `profile_N`
@@ -122,6 +104,9 @@ fn check_out_dir(out: &Path, save_dir: Option<&Path>, game_dir: &Path) -> Result
     }
     if !game_dir.as_os_str().is_empty() {
         forbidden.push(canon_text(game_dir));
+    }
+    if dd_save::steam::has_parent_dir(out) {
+        return Err(format!("--out-dir {} must not contain '..'", out.display()));
     }
     let o = canon_text(out);
     let mentions_save_tree = dd_save::folder::path_mentions_profile_zero(out)
@@ -550,6 +535,65 @@ fn run_watch(args: &Args, dir: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `PrintWindow` makes the game's window draw itself into our bitmap, so a
+/// hung game window would block the caller. It runs on a worker thread; a
+/// capture that does not finish within [`CAPTURE_TIMEOUT`] is abandoned for
+/// that poll, and no new request is sent until the old one returns.
+#[cfg(any(windows, feature = "win32-typecheck"))]
+struct CaptureWorker {
+    tx: std::sync::mpsc::Sender<(dd_ui::win32::GameWindow, i32, i32)>,
+    rx: std::sync::mpsc::Receiver<Result<Vec<u8>, dd_ui::win32::Win32Error>>,
+    pending: bool,
+}
+
+#[cfg(any(windows, feature = "win32-typecheck"))]
+const CAPTURE_TIMEOUT: Duration = Duration::from_millis(250);
+
+#[cfg(any(windows, feature = "win32-typecheck"))]
+impl CaptureWorker {
+    fn new() -> Self {
+        let (tx, req_rx) = std::sync::mpsc::channel::<(dd_ui::win32::GameWindow, i32, i32)>();
+        let (res_tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok((gw, w, h)) = req_rx.recv() {
+                let r = dd_ui::win32::capture_window_client(gw, w, h);
+                if res_tx.send(r).is_err() {
+                    break;
+                }
+            }
+        });
+        CaptureWorker {
+            tx,
+            rx,
+            pending: false,
+        }
+    }
+
+    /// `None`: busy or timed out (skip this poll).
+    fn capture(
+        &mut self,
+        gw: dd_ui::win32::GameWindow,
+        w: i32,
+        h: i32,
+    ) -> Option<Result<Vec<u8>, dd_ui::win32::Win32Error>> {
+        if self.pending {
+            // An abandoned capture finished meanwhile: drop its stale frame.
+            match self.rx.try_recv() {
+                Ok(_) => self.pending = false,
+                Err(_) => return None,
+            }
+        }
+        self.tx.send((gw, w, h)).ok()?;
+        match self.rx.recv_timeout(CAPTURE_TIMEOUT) {
+            Ok(r) => Some(r),
+            Err(_) => {
+                self.pending = true;
+                None
+            }
+        }
+    }
+}
+
 #[cfg(any(windows, feature = "win32-typecheck"))]
 fn overlay(
     args: &Args,
@@ -559,14 +603,21 @@ fn overlay(
     use dd_ui::win32::{self, GameWindow, OverlayOptions, Target};
     let dpi_set = win32::enable_per_monitor_dpi_awareness();
     // The game window is found through the verified DD1 process (image
-    // path inside the install), never by title alone (review M-2).
-    let game_dir = args.game_dir.to_string_lossy().into_owned();
+    // path inside the install found by Steam detection, never the
+    // user-supplied --game-dir or the title; review M-2 follow-up).
+    let Some(ident_dir) = detection().game_dir else {
+        eprintln!("error: Steam detection did not find Darkest Dungeon; the overlay needs it");
+        return ExitCode::FAILURE;
+    };
+    let game_dir = ident_dir.to_string_lossy().into_owned();
     let Some(gw) = GameWindow::find_dd1(&game_dir) else {
         eprintln!(
             "error: no single running Darkest Dungeon process with a window under {game_dir}"
         );
         return ExitCode::FAILURE;
     };
+    let mut capture = CaptureWorker::new();
+    let mut last_identity_check = Instant::now();
     session.borrow_mut().defer_log = true;
     let use_screen = args.screen;
     let tick_session = Rc::clone(&session);
@@ -574,6 +625,18 @@ fn overlay(
     // capture of the client area through the screen reader.
     let tick = move || -> Option<bool> {
         let mut dirty = save_tick()?;
+        // The followed window must still belong to DD1 (a closed game's
+        // window handle can be reused by another program).
+        if last_identity_check.elapsed() >= Duration::from_secs(2) {
+            last_identity_check = Instant::now();
+            if !gw
+                .process_image()
+                .is_some_and(|img| dd_save::steam::is_dd1_image(&img, &game_dir))
+            {
+                eprintln!("the followed window no longer belongs to Darkest Dungeon; stopping");
+                return None;
+            }
+        }
         if !use_screen {
             return Some(dirty);
         }
@@ -586,15 +649,18 @@ fn overlay(
         let t0 = Instant::now();
         // The game window's own content; the screen area only when nothing
         // else covers it (review M-2).
-        let px = match win32::capture_window_client(gw, g.client.width(), g.client.height()) {
-            Ok(px) => px,
-            Err(_) if win32::window_is_unobstructed(gw, g.client) => {
+        let px = match capture.capture(gw, g.client.width(), g.client.height()) {
+            Some(Ok(px)) => px,
+            // Still busy with an earlier frame (the game's window did not
+            // answer in time): skip this poll, never block the HUD.
+            None => return Some(dirty),
+            Some(Err(_)) if win32::window_is_unobstructed(gw, g.client) => {
                 match win32::capture_screen_rect(g.client) {
                     Ok(px) => px,
                     Err(_) => return Some(dirty),
                 }
             }
-            Err(_) => return Some(dirty),
+            Some(Err(_)) => return Some(dirty),
         };
         let capture_ms = t0.elapsed().as_secs_f32() * 1000.0;
         let t1 = Instant::now();

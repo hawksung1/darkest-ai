@@ -45,6 +45,37 @@ pub fn normalize_path(p: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// The canonical text of `p` even if it does not exist yet: the deepest
+/// existing ancestor is canonicalized (links resolved) and the rest
+/// appended. Used to judge output paths (logs) before they are created.
+pub fn canonical_text(p: &std::path::Path) -> String {
+    let mut cur = p.to_path_buf();
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(mut c) = crate::fsio::canonicalize_io(&cur) {
+            for r in rest.iter().rev() {
+                c.push(r);
+            }
+            return c.to_string_lossy().into_owned();
+        }
+        match (cur.file_name().map(|f| f.to_owned()), cur.parent()) {
+            (Some(f), Some(parent)) if !parent.as_os_str().is_empty() => {
+                rest.push(f);
+                cur = parent.to_path_buf();
+            }
+            _ => return p.to_string_lossy().into_owned(),
+        }
+    }
+}
+
+/// Whether `p` has a `..` component (refused for output paths: the
+/// canonical check cannot see through a `..` after a missing folder).
+pub fn has_parent_dir(p: &std::path::Path) -> bool {
+    p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+        || p.to_string_lossy().split(['/', '\\']).any(|x| x == "..")
+}
+
 /// Whether `out` lies inside (or is) one of the `forbidden` folders, on
 /// normalized text (callers pass canonical paths where they exist).
 pub fn path_inside_any(out: &str, forbidden: &[String]) -> bool {

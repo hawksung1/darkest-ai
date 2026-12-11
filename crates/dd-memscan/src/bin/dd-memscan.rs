@@ -49,10 +49,7 @@ fn read_slot(folder: &SaveFolder) -> Result<SlotRead, String> {
 }
 
 fn canon(p: &Path) -> String {
-    std::fs::canonicalize(p)
-        .unwrap_or_else(|_| p.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
+    dd_save::steam::canonical_text(p)
 }
 
 /// The default log: `logs/locate.jsonl` next to the executable.
@@ -107,12 +104,14 @@ fn main() -> ExitCode {
         eprintln!("refused: --save-dir is not a profile folder of the detected Steam account");
         return ExitCode::FAILURE;
     }
+    if dd_save::steam::has_parent_dir(&out) || dd_save::steam::has_parent_dir(&dir) {
+        eprintln!("refused: paths must not contain '..'");
+        return ExitCode::FAILURE;
+    }
     let mut forbidden = remotes.clone();
     forbidden.push(canon(&game_dir));
-    let out_parent = out.parent().map(canon).unwrap_or_default();
-    if dd_memscan::inside_any(&canon(&out), &forbidden)
-        || dd_memscan::inside_any(&out_parent, &forbidden)
-    {
+    let o = canon(&out);
+    if dd_memscan::inside_any(&o, &forbidden) || o.to_ascii_lowercase().contains("262060") {
         eprintln!("refused: --out must not be inside the save or game folders");
         return ExitCode::FAILURE;
     }

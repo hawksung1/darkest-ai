@@ -268,3 +268,26 @@ fn file_links_into_profile_zero_are_refused_on_the_handle() {
     assert!(!e.is_retryable());
     fs::remove_dir_all(&root).unwrap();
 }
+
+/// Output-path helpers (review follow-up): a not-yet-existing path is
+/// judged by its canonical deepest ancestor; `..` is flagged.
+#[test]
+fn output_path_helpers_resolve_missing_tails_and_flag_parent_dirs() {
+    use dd_save::steam::{canonical_text, has_parent_dir, path_inside_any};
+    let root = build_tree();
+    let remote = root.join("Steam/userdata/4242/262060/remote");
+    let inside = remote.join("profile_1/new/logs");
+    let canon_remote = canonical_text(&remote);
+    assert!(path_inside_any(
+        &canonical_text(&inside),
+        std::slice::from_ref(&canon_remote)
+    ));
+    assert!(!path_inside_any(
+        &canonical_text(&root.join("elsewhere/logs")),
+        &[canon_remote]
+    ));
+    assert!(has_parent_dir(&root.join("a/../b")));
+    assert!(has_parent_dir(std::path::Path::new(r"C:\x\..\y")));
+    assert!(!has_parent_dir(&root.join("a/b")));
+    fs::remove_dir_all(&root).unwrap();
+}
