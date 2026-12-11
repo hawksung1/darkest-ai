@@ -1,15 +1,15 @@
 # HANDOFF - read this first when resuming
 
-Last updated: 2026-12-12 (advice mode, PR #8 on `feature/advice-mode`). Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Placeholders: `<ID>` = Steam ID, `<PC>` = PC name, `<user>` = Windows user name (never write the real values in the repo).
+Last updated: 2026-12-12 (company org harness `feature/company-harness`; advice mode PR #8 merged). Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Placeholders: `<ID>` = Steam ID, `<PC>` = PC name, `<user>` = Windows user name (never write the real values in the repo).
 Tags: [confirmed] seen in a primary source or the user's files, [reported] stated in session reports but not yet written to a research doc, [proposed] awaiting user approval.
 
 ## Goal
 DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (Steam) end to end; final goal is clearing the game. Advice mode and auto-play share one decision pipeline. See `docs/design.md`, `docs/roadmap.md`.
 
-## Roles
-- Head (the user's session) only manages and delegates; it does not do the work itself. It hires agents with explicit model/effort (table in `CLAUDE.md`).
-- `team-lead` (sonnet/high) can hire researcher, implementer, qa-reviewer, harness-manager. Other roles cannot hire.
-- A harness/optimization team exists (harness-manager + `harness-maintenance` skill); harness changes are logged in `docs/harness-changelog.md`; meaning changes need head/user approval.
+## Roles (company org since 2026-12-12, `docs/company.md`)
+- User = investor (direction, risks, irreversible things, their real data); gets milestone reports only when `docs/demo-readiness.md` is met. Head = CEO: manages, decides, reports in Korean, never does the work itself; owns roadmap/priorities; merges PRs into `develop` after green CI and recorded reviews.
+- Departments: Product `pm`; Design `design-lead`; Engineering `eng-lead` + `eng-core`/`eng-sim`/`eng-ai`/`eng-ui`/`eng-platform`/`eng-release`; QA `qa-lead` + `qa-reviewer`/`playtest-runner`; Security & Safety `security-reviewer` (independent); Research `researcher`; Docs `docs-lead` + `scribe`; Harness `harness-manager`. Only leads hire, one level; opus and >3 parallel hires need CEO approval.
+- Operating files: standups `docs/status/`, risks `docs/risk-register.md`, dashboard data `docs/roadmap-status.json`, investor decisions memo `docs/product/decisions-memo.md` (pm, to be created from "Pending user decisions" below). Harness changes are logged in `docs/harness-changelog.md`; meaning changes need head/user approval.
 
 ## Decisions so far
 - Single language Rust for everything: ADR 0001 **accepted** 2026-12-09 (rev 2) after the verification in `docs/research/language-verification.md` (crates.io/docs.rs/GitHub checks, published benchmarks only, reuse inventory). Python/Java are not product or dev-comparison dependencies.
@@ -75,6 +75,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 
 ## Next steps (in order)
 0. Advice mode: verified live with 8974c02 (headline = best badge 43/43, step B 19x, click-to-advice median ~3.7 s); next: re-run with the battle-end visibility fix, `dd-memscan` lag measurement, acting-hero screen detection (20/43), bleed/blight resistance >= 100 % as immunity in dd-sim/rule Brain; see the play-test doc section 7.
+0b. Org follow-ups (2026-12-12): `security-reviewer` (opus/high) reviews the company harness change; `pm` creates `docs/product/decisions-memo.md` from the pending decisions; CEO confirms risk scores; work toward M1 (`docs/demo-readiness.md`).
 1. Collect and commit the in-flight research docs; review them (opus/high QA where needed).
 2. Finish E3/E4 (save timing in dungeon/battle on fresh slot) -> write `docs/research/save-timing-experiment.md`; decide battle-state reading (ADR follow-up 15).
 3. Get user decisions above (at least ADR 0001 approval).
