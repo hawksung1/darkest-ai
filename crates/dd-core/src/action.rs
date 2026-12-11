@@ -7,7 +7,9 @@ use crate::state::Phase;
 /// A parameter value of an action (skill ID, target rank, ...).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ParamValue {
+    /// An integer action parameter.
     Int(i64),
+    /// A string action parameter.
     Str(String),
 }
 
@@ -29,6 +31,7 @@ impl From<&str> for ParamValue {
 pub struct Action {
     /// e.g. "skill", "move", "item", "retreat".
     pub kind: String,
+    /// Parameters that contribute to the action's identity.
     pub params: BTreeMap<String, ParamValue>,
     /// Display label (a message key, not free text).
     pub label: String,
@@ -38,6 +41,7 @@ pub struct Action {
 pub type ActionKey<'a> = (&'a str, &'a BTreeMap<String, ParamValue>);
 
 impl Action {
+    /// Creates an action with the given kind and no parameters or label.
     pub fn new(kind: impl Into<String>) -> Self {
         Self {
             kind: kind.into(),
@@ -236,12 +240,16 @@ impl ActionKind {
 /// A Brain's proposal: an action with a score and a reason (message key).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RankedAction {
+    /// The proposed action.
     pub action: Action,
+    /// The score assigned to the action by the Brain.
     pub score: f32,
+    /// A message key explaining the proposal.
     pub reason: String,
 }
 
 impl RankedAction {
+    /// Creates a ranked action with an empty reason.
     pub fn new(action: Action, score: f32) -> Self {
         Self {
             action,
