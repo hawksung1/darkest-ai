@@ -508,6 +508,10 @@ pub struct LoggedAction {
     /// rollouts (the secondary signal when win rates saturate).
     pub hp_lost: Option<f32>,
     pub deaths: Option<f32>,
+    /// Per hero (roster guid): mean hp lost per fight and death rate in
+    /// this row's rollouts (the simulator slot is the hero's identity; slot
+    /// `i` is the `i`-th hero of the save's party).
+    pub by_hero: Vec<(i32, f32, f32)>,
 }
 
 impl LoggedAction {
@@ -623,7 +627,7 @@ impl AdviceRecord {
             .iter()
             .map(|a| {
                 format!(
-                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"win_p\":{},\"hp_lost\":{},\"deaths\":{}}}",
+                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"win_p\":{},\"hp_lost\":{},\"deaths\":{},\"by_hero\":[{}]}}",
                     a.rank,
                     json_str(&a.short()),
                     json_str(&a.kind),
@@ -634,6 +638,15 @@ impl AdviceRecord {
                     json_f32(a.win_p),
                     json_f32(a.hp_lost),
                     json_f32(a.deaths),
+                    a.by_hero
+                        .iter()
+                        .map(|(g, hp, d)| format!(
+                            "{{\"guid\":{g},\"hp_lost\":{},\"death_rate\":{}}}",
+                            json_f32(Some(*hp)),
+                            json_f32(Some(*d))
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(","),
                 )
             })
             .collect();
@@ -946,6 +959,26 @@ pub fn advise_live<B: Brain + ?Sized>(
                 win_p: details.stats.get(i).and_then(|st| st.win_rate()),
                 hp_lost: details.stats.get(i).and_then(|st| st.hp_lost_share()),
                 deaths: details.stats.get(i).and_then(|st| st.deaths_per_fight()),
+                by_hero: details
+                    .stats
+                    .get(i)
+                    .filter(|st| st.valid() > 0)
+                    .map(|st| {
+                        let n = st.valid() as f32;
+                        snap.heroes
+                            .iter()
+                            .take(dd_sim::state::SIDE)
+                            .enumerate()
+                            .map(|(h, hero)| {
+                                (
+                                    hero.guid,
+                                    st.hp_lost_by_hero[h] as f32 / n,
+                                    st.deaths_by_hero[h] as f32 / n,
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             }
         })
         .collect();

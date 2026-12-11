@@ -218,13 +218,50 @@ fn unix_ms() -> u128 {
         .unwrap_or(0)
 }
 
+/// Advice to precompute for one save: one record per screen reading.
+struct PrecomputeJob {
+    save_hash: u64,
+    snapshot: dd_save::views::BattleSnapshot,
+    reads: Vec<ScreenRead>,
+    opts: AdviceOptions,
+}
+
+type PrecomputeResult = ((u64, Option<screen::ScreenKey>), (HudModel, AdviceRecord));
+
+/// The precompute worker thread (lower priority work, off the UI thread).
+fn spawn_precompute(
+    content: std::sync::Arc<Content>,
+) -> (
+    std::sync::mpsc::Sender<PrecomputeJob>,
+    std::sync::mpsc::Receiver<PrecomputeResult>,
+) {
+    let (tx, jobs) = std::sync::mpsc::channel::<PrecomputeJob>();
+    let (res_tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let brain = RuleBrain::default();
+        while let Ok(mut job) = jobs.recv() {
+            // Only the newest job matters.
+            while let Ok(newer) = jobs.try_recv() {
+                job = newer;
+            }
+            for r in &job.reads {
+                let v = live::advise_live(&brain, &content, &job.snapshot, Some(r), job.opts);
+                if res_tx.send(((job.save_hash, Some(r.key())), v)).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    (tx, rx)
+}
+
 /// Most frames `--dump-frames` saves in one run (about 1-2 MB each at
 /// 720p, so at most ~0.5 GB).
 const MAX_DUMP_FRAMES: u32 = 300;
 
 /// Everything the advise loop owns.
 struct Session {
-    content: Content,
+    content: std::sync::Arc<Content>,
     brain: RuleBrain,
     opts: AdviceOptions,
     cat: Catalog,
@@ -263,6 +300,9 @@ struct Session {
     dump_every: u32,
     dump_count: u32,
     dumped: u32,
+    /// Precompute worker: jobs out, results back.
+    pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
+    pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
     /// Advice precomputed per (save, screen key), see `precompute`.
     cache: std::collections::HashMap<(u64, Option<screen::ScreenKey>), (HudModel, AdviceRecord)>,
 }
@@ -297,6 +337,8 @@ impl Session {
         }
         let mut model = HudModel::empty();
         model.notes = vec!["live-not-in-battle".into()];
+        let content = std::sync::Arc::new(content);
+        let (pre_tx, pre_rx) = spawn_precompute(std::sync::Arc::clone(&content));
         Ok(Session {
             content,
             brain: RuleBrain::default(),
@@ -326,6 +368,8 @@ impl Session {
             pending: None,
             defer_log: false,
             cache: std::collections::HashMap::new(),
+            pre_tx,
+            pre_rx,
             last_hp_advice: Instant::now(),
             actor_streak: (None, 0),
             portraits: screen::PortraitBook::default(),
@@ -351,7 +395,7 @@ impl Session {
             && w.snapshot.is_live()
             && r.context == screen::Context::Combat
         {
-            let check = live::screen_vs_save(&self.content, &w.snapshot, r);
+            let check = live::screen_vs_save(self.content.as_ref(), &w.snapshot, r);
             let line = check.to_json(unix_ms(), Some(at.elapsed().as_millis()));
             if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
                 eprintln!("warning: advice log: {e}");
@@ -380,17 +424,30 @@ impl Session {
             .filter(|(r, _)| r.context == screen::Context::Combat)
             .map(|(r, _)| *r);
         let Some(base) = base else { return };
+        // Every possible next actor, with no skill and with each skill
+        // selected (the click step changes the badges).
+        let mut reads = Vec::new();
         for rank in 1..=w.snapshot.heroes.len().min(4) as u8 {
-            let mut r = base;
-            r.acting_hero_rank = Some(rank);
-            r.selected_slot = None;
-            let key = (save_hash, Some(r.key()));
-            if self.cache.contains_key(&key) || self.cache.len() >= 64 {
-                continue;
+            for sel in [None, Some(1), Some(2), Some(3), Some(4)] {
+                let mut r = base;
+                r.acting_hero_rank = Some(rank);
+                r.selected_slot = sel;
+                if !self.cache.contains_key(&(save_hash, Some(r.key()))) {
+                    reads.push(r);
+                }
             }
-            let v = live::advise_live(&self.brain, &self.content, &w.snapshot, Some(&r), self.opts);
-            self.cache.insert(key, v);
         }
+        if reads.is_empty() || self.cache.len() >= 128 {
+            return;
+        }
+        // Computed on a worker thread (review follow-up: never on the
+        // overlay's UI thread); results are picked up by `drain_precomputed`.
+        let _ = self.pre_tx.send(PrecomputeJob {
+            save_hash,
+            snapshot: w.snapshot.clone(),
+            reads,
+            opts: self.opts,
+        });
     }
 
     /// A new screen reading (only kept when its coarse key changed).
@@ -564,13 +621,19 @@ impl Session {
             .map(|(r, _)| *r);
         let t = Instant::now();
         let save_hash = live::state_hash(&w.snapshot);
+        // Pick up advice the precompute worker finished meanwhile.
+        while let Ok((k, v)) = self.pre_rx.try_recv() {
+            if self.cache.len() < 128 && k.0 == save_hash {
+                self.cache.insert(k, v);
+            }
+        }
         let key = (save_hash, screen.map(|r| r.key()));
         let (model, mut rec, hit) = match self.cache.get(&key) {
             Some((m, r)) => (m.clone(), r.clone(), true),
             None => {
                 let (m, r) = live::advise_live(
                     &self.brain,
-                    &self.content,
+                    self.content.as_ref(),
                     &w.snapshot,
                     screen.as_ref(),
                     self.opts,
