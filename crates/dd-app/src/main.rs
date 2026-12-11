@@ -209,6 +209,8 @@ struct Session {
     pending: Option<(AdviceRecord, Instant)>,
     /// Write the record at the next rendered frame instead of at once.
     defer_log: bool,
+    /// Advice precomputed per (save, screen key), see `precompute`.
+    cache: std::collections::HashMap<(u64, Option<screen::ScreenKey>), (HudModel, AdviceRecord)>,
 }
 
 impl Session {
@@ -269,6 +271,7 @@ impl Session {
             screen_key: None,
             pending: None,
             defer_log: false,
+            cache: std::collections::HashMap::new(),
         })
     }
 
@@ -292,7 +295,39 @@ impl Session {
             }
         }
         self.save = Some(w);
-        self.advise(Vec::new(), Instant::now())
+        self.cache.clear();
+        let changed = self.advise(Vec::new(), Instant::now());
+        self.precompute();
+        changed
+    }
+
+    /// Advice for every hero as the next actor, from the new save and the
+    /// last screen HP, computed while the current action still animates, so
+    /// the answer is ready the moment the screen shows who acts next
+    /// (latency goal; the HUD then only looks it up).
+    fn precompute(&mut self) {
+        let Some(w) = &self.save else { return };
+        if !w.snapshot.is_live() {
+            return;
+        }
+        let save_hash = live::state_hash(&w.snapshot);
+        let base = self
+            .screen
+            .as_ref()
+            .filter(|(r, _)| r.context == screen::Context::Combat)
+            .map(|(r, _)| *r);
+        let Some(base) = base else { return };
+        for rank in 1..=w.snapshot.heroes.len().min(4) as u8 {
+            let mut r = base;
+            r.acting_hero_rank = Some(rank);
+            r.selected_slot = None;
+            let key = (save_hash, Some(r.key()));
+            if self.cache.contains_key(&key) || self.cache.len() >= 64 {
+                continue;
+            }
+            let v = live::advise_live(&self.brain, &self.content, &w.snapshot, Some(&r), self.opts);
+            self.cache.insert(key, v);
+        }
     }
 
     /// A new screen reading (only kept when its coarse key changed).
@@ -336,13 +371,21 @@ impl Session {
             .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
             .map(|(r, _)| *r);
         let t = Instant::now();
-        let (model, mut rec) = live::advise_live(
-            &self.brain,
-            &self.content,
-            &w.snapshot,
-            screen.as_ref(),
-            self.opts,
-        );
+        let save_hash = live::state_hash(&w.snapshot);
+        let key = (save_hash, screen.map(|r| r.key()));
+        let (model, mut rec, hit) = match self.cache.get(&key) {
+            Some((m, r)) => (m.clone(), r.clone(), true),
+            None => {
+                let (m, r) = live::advise_live(
+                    &self.brain,
+                    &self.content,
+                    &w.snapshot,
+                    screen.as_ref(),
+                    self.opts,
+                );
+                (m, r, false)
+            }
+        };
         rec.decision_id = self.next_id;
         self.next_id += 1;
         rec.unix_ms = unix_ms();
@@ -350,6 +393,7 @@ impl Session {
         rec.latency = timings;
         rec.latency
             .push(("advise", t.elapsed().as_secs_f32() * 1000.0));
+        rec.precomputed = hit;
         // With a recent screen reading, the panel shows only while the
         // battle screen is visible (play-test: a "waiting" save written at
         // battle end put the panel over the victory loot window).
@@ -729,10 +773,49 @@ fn overlay(
     ExitCode::SUCCESS
 }
 
+/// `dd-advisor read-png FILE...`: runs the screen reader on screenshots of
+/// the game's client area (calibration and regression evidence; reads only
+/// the given PNG files).
+fn read_png(files: impl Iterator<Item = String>) -> ExitCode {
+    let mut code = ExitCode::SUCCESS;
+    for f in files {
+        match std::fs::read(&f)
+            .ok()
+            .and_then(|b| dd_ui::Pixmap::decode_png(&b).ok())
+        {
+            Some(pm) => {
+                let frame = screen::Frame {
+                    width: pm.width(),
+                    height: pm.height(),
+                    order: screen::PixelOrder::Rgba,
+                    pixels: pm.data(),
+                };
+                let t = Instant::now();
+                let r = screen::read(&frame);
+                println!(
+                    "{f}: {} actor {:?} selected {:?} heroes {:?} enemies {:?} ({:.2} ms)",
+                    r.context.name(),
+                    r.acting_hero_rank,
+                    r.selected_slot,
+                    r.hero_hp.map(|v| v.map(|x| (x * 100.0).round() as u8)),
+                    r.enemy_hp.map(|v| v.map(|x| (x * 100.0).round() as u8)),
+                    t.elapsed().as_secs_f32() * 1000.0
+                );
+            }
+            None => {
+                eprintln!("{f}: not a readable PNG");
+                code = ExitCode::FAILURE;
+            }
+        }
+    }
+    code
+}
+
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1);
     match argv.next().as_deref() {
         Some("advise") => {}
+        Some("read-png") => return read_png(argv),
         Some("--version") => {
             println!("dd-advisor {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;

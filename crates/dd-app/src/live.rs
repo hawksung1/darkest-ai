@@ -550,6 +550,9 @@ pub struct AdviceRecord {
     /// The win estimates do not separate the actions (all intervals
     /// overlap); rows keep the Brain's order.
     pub saturated: bool,
+    /// The advice came from the precomputed cache (computed during the
+    /// previous animation).
+    pub precomputed: bool,
     /// Named latencies in ms, filled by the caller (capture, read, advise,
     /// present).
     pub latency: Vec<(&'static str, f32)>,
@@ -690,7 +693,7 @@ impl AdviceRecord {
             .map(|(k, v)| format!("{}:{}", json_str(k), json_f32(Some(*v))))
             .collect();
         let extra = format!(
-            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"saturated\":{},\"latency_ms\":{{{}}}",
+            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"saturated\":{},\"precomputed\":{},\"latency_ms\":{{{}}}",
             json_str(self.source),
             screen,
             json_str(&self.step),
@@ -699,6 +702,7 @@ impl AdviceRecord {
             registry.join(","),
             snotes.join(","),
             self.saturated,
+            self.precomputed,
             lat.join(",")
         );
         let base = format!(
@@ -798,6 +802,7 @@ pub fn advise_live<B: Brain + ?Sized>(
         registry: Vec::new(),
         screen_notes: Vec::new(),
         saturated: false,
+        precomputed: false,
         latency: Vec::new(),
     };
     let status_model = |key: &'static str| {

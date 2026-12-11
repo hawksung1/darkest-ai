@@ -101,13 +101,20 @@ impl ScreenRead {
 // Measured 1280x720 layout.
 const REF_W: f32 = 1280.0;
 const REF_H: f32 = 720.0;
-/// HP bar rows and left edges (width 66 px).
-const BAR_ROWS: [f32; 2] = [466.0, 467.0];
+/// HP bar row and width (66 px at 720p). Bar positions are **not** fixed:
+/// the battle camera places the units differently per fight (play-test
+/// 2026-12-12: hero bars at x 486/382/279/175 in one fight, 548/433/318/204
+/// in another), so bars are found on the row, not looked up.
+const BAR_ROW: f32 = 466.0;
 const BAR_W: f32 = 66.0;
+/// Default layout of the first measured fight (test painter only).
+#[cfg(test)]
 const HERO_BAR_X: [f32; 4] = [486.0, 382.0, 279.0, 175.0];
+#[cfg(test)]
 const ENEMY_BAR_X: [f32; 4] = [728.0, 832.0, 936.0, 1040.0];
-/// Acting-hero bracket row, from the bar's left edge -9 to +72.
-const BRACKET_ROW: f32 = 461.0;
+/// Rows searched for the acting hero's gold bracket (its top edge was seen
+/// on rows 448-461 depending on the fight).
+const BRACKET_ROWS: std::ops::RangeInclusive<u32> = 440..=476;
 /// Selected-skill frame: rows of the top edge band, left edges, width.
 const SLOT_TOP_BAND: [f32; 5] = [503.0, 504.0, 505.0, 506.0, 507.0];
 const SLOT_X: [f32; 5] = [348.0, 398.5, 449.0, 499.5, 550.0];
@@ -115,6 +122,11 @@ const SLOT_W: f32 = 45.0;
 
 fn is_red((r, g, b): (u8, u8, u8)) -> bool {
     r > 150 && g < 60 && b < 60
+}
+
+/// The empty part of an HP bar: neutral dark gray (23,23,23 observed).
+fn is_bar_empty((r, g, b): (u8, u8, u8)) -> bool {
+    (17..=34).contains(&r) && r.abs_diff(g) <= 3 && r.abs_diff(b) <= 3
 }
 
 fn is_gold((r, g, b): (u8, u8, u8)) -> bool {
@@ -158,33 +170,54 @@ fn count_row(
     (hit, n)
 }
 
-/// HP bar fill: the red run from the bar's left edge, over the bar width;
-/// `None` if no red at all (no bar, or an empty bar that cannot be told
-/// from the background).
-fn bar(f: &Frame, s: &Scale, x0: f32) -> Option<f32> {
-    let mut best: Option<f32> = None;
-    for &row in &BAR_ROWS {
-        let (a, b) = (s.x(x0), s.x(x0 + BAR_W));
-        let y = s.y(row);
-        let mut run = 0u32;
-        let mut red = 0u32;
-        for x in a..b {
-            match f.rgb(x, y) {
-                Some(px) if is_red(px) => {
-                    red += 1;
-                    run = x - a + 1;
-                }
-                _ => {}
-            }
+/// An HP bar found on the bar row: left edge, length, red pixels (pixels).
+#[derive(Debug, Clone, Copy)]
+struct BarRun {
+    x0: u32,
+    len: u32,
+    red: u32,
+}
+
+impl BarRun {
+    fn center(&self) -> f32 {
+        self.x0 as f32 + self.len as f32 / 2.0
+    }
+    fn fill(&self) -> f32 {
+        (self.red as f32 / self.len.max(1) as f32).clamp(0.0, 1.0)
+    }
+}
+
+/// Every HP bar on the bar row: a run of red and bar-gray pixels about one
+/// bar long that starts red (a living unit has red at the left end).
+fn find_bars(f: &Frame, s: &Scale) -> Vec<BarRun> {
+    let y = s.y(BAR_ROW);
+    let want = BAR_W * s.sx;
+    let (lo, hi) = ((want * 0.85).floor() as u32, (want * 1.15).ceil() as u32);
+    let mut out = Vec::new();
+    let mut x = 0u32;
+    while x < f.width {
+        let Some(px) = f.rgb(x, y) else { break };
+        if !is_red(px) {
+            x += 1;
+            continue;
         }
-        let width = (b - a).max(1);
-        // At least 2 px of red, mostly contiguous (filters stray pixels).
-        if red >= 2 && red * 10 >= run * 8 {
-            let r = (run as f32 / width as f32).clamp(0.0, 1.0);
-            best = Some(best.map_or(r, |v: f32| v.max(r)));
+        let x0 = x;
+        let mut red = 0u32;
+        while x < f.width {
+            let Some(p) = f.rgb(x, y) else { break };
+            if is_red(p) {
+                red += 1;
+            } else if !is_bar_empty(p) {
+                break;
+            }
+            x += 1;
+        }
+        let len = x - x0;
+        if (lo..=hi).contains(&len) {
+            out.push(BarRun { x0, len, red });
         }
     }
-    best
+    out
 }
 
 /// Reads one frame. Only 16:9 clients (within 1 %) are read.
@@ -207,27 +240,55 @@ pub fn read(f: &Frame) -> ScreenRead {
         sx: f.width as f32 / REF_W,
         sy: f.height as f32 / REF_H,
     };
-    for (r, (&hx, &ex)) in HERO_BAR_X.iter().zip(&ENEMY_BAR_X).enumerate() {
-        out.hero_hp[r] = bar(f, &s, hx);
-        out.enemy_hp[r] = bar(f, &s, ex);
+    let mid = f.width as f32 / 2.0;
+    let bars = find_bars(f, &s);
+    // Heroes: left half, rank 1 is the rightmost. Enemies: right half, rank
+    // 1 is the leftmost.
+    let mut heroes: Vec<BarRun> = bars.iter().copied().filter(|b| b.center() < mid).collect();
+    heroes.sort_by(|a, b| b.center().total_cmp(&a.center()));
+    let mut enemies: Vec<BarRun> = bars.iter().copied().filter(|b| b.center() >= mid).collect();
+    enemies.sort_by(|a, b| a.center().total_cmp(&b.center()));
+    for (r, b) in heroes.iter().take(4).enumerate() {
+        out.hero_hp[r] = Some(b.fill());
     }
-    let heroes = out.hero_hp.iter().filter(|v| v.is_some()).count();
-    let enemies = out.enemy_hp.iter().filter(|v| v.is_some()).count();
-    out.context = match (heroes, enemies) {
+    for (r, b) in enemies.iter().take(4).enumerate() {
+        out.enemy_hp[r] = Some(b.fill());
+    }
+    out.context = match (heroes.len(), enemies.len()) {
         (h, e) if h > 0 && e > 0 => Context::Combat,
         (h, 0) if h > 0 => Context::DungeonExplore,
         _ => Context::Unknown,
     };
-    // Acting hero: the rank whose bracket row is most gold (>= 40 % of
-    // the bracket width).
-    let mut best = (0u32, 0u8);
-    for (r, &hx) in HERO_BAR_X.iter().enumerate() {
-        let (hit, n) = count_row(f, &s, BRACKET_ROW, hx - 9.0, 81.0, is_gold);
-        if n > 0 && hit * 10 >= n * 4 && hit > best.0 {
-            best = (hit, r as u8 + 1);
+    // Acting hero: the longest gold run in the bracket band on the heroes'
+    // side, at least 60 % of a bar long, assigned to the hero bar whose
+    // center is nearest (within 60 % of a bar width).
+    let min_run = (BAR_W * s.sx * 0.6) as u32;
+    let mut best: Option<(u32, f32)> = None;
+    for yr in BRACKET_ROWS {
+        let y = s.y(yr as f32);
+        let mut x = 0u32;
+        while (x as f32) < mid {
+            let start = x;
+            while (x as f32) < mid && f.rgb(x, y).is_some_and(is_gold) {
+                x += 1;
+            }
+            let len = x - start;
+            if len >= min_run && best.is_none_or(|(l, _)| len > l) {
+                best = Some((len, start as f32 + len as f32 / 2.0));
+            }
+            x += 1;
         }
     }
-    out.acting_hero_rank = (best.1 > 0).then_some(best.1);
+    out.acting_hero_rank = best.and_then(|(_, cx)| {
+        heroes
+            .iter()
+            .take(4)
+            .enumerate()
+            .map(|(r, b)| (r, (b.center() - cx).abs()))
+            .filter(|(_, d)| *d <= BAR_W * s.sx * 0.6)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(r, _)| r as u8 + 1)
+    });
     if out.context == Context::Combat {
         // The frame pulses: some frames show three gold rows at the top
         // edge, others one (play-test probes: rows 504-506 for one hero,
@@ -258,6 +319,10 @@ pub(crate) mod tests {
     pub(crate) struct Painter {
         pub w: u32,
         pub h: u32,
+        /// Moves the hero layout (the battle camera does), in 720p pixels.
+        pub shift: f32,
+        /// Row of the bracket's gold line.
+        pub bracket_y: f32,
         pub px: Vec<u8>,
     }
 
@@ -265,9 +330,15 @@ pub(crate) mod tests {
         pub(crate) fn new(w: u32, h: u32) -> Self {
             let mut px = vec![0u8; (w * h * 4) as usize];
             for p in px.as_chunks_mut::<4>().0 {
-                *p = [20, 18, 16, 255];
+                *p = [20, 8, 6, 255];
             }
-            Painter { w, h, px }
+            Painter {
+                w,
+                h,
+                shift: 0.0,
+                bracket_y: 461.0,
+                px,
+            }
         }
         fn put(&mut self, x: f32, y: f32, rgb: (u8, u8, u8)) {
             let (sx, sy) = (self.w as f32 / REF_W, self.h as f32 / REF_H);
@@ -285,26 +356,27 @@ pub(crate) mod tests {
         pub(crate) fn bar(&mut self, x0: f32, fill: f32) {
             for y in [465.0, 466.0, 467.0] {
                 for i in 0..66 {
+                    let fill = fill.max(1.0 / 66.0);
                     let c = if (i as f32) < fill * 66.0 {
                         (200, 20, 20)
                     } else {
-                        (40, 30, 30)
+                        (23, 23, 23)
                     };
                     self.put(x0 + i as f32, y, c);
                 }
             }
         }
         pub(crate) fn hero(&mut self, rank: usize, fill: f32) {
-            self.bar(HERO_BAR_X[rank - 1], fill);
+            self.bar(HERO_BAR_X[rank - 1] + self.shift, fill);
         }
         pub(crate) fn enemy(&mut self, rank: usize, fill: f32) {
             self.bar(ENEMY_BAR_X[rank - 1], fill);
         }
         pub(crate) fn acting(&mut self, rank: usize) {
-            let x0 = HERO_BAR_X[rank - 1] - 9.0;
-            for y in 456..=461 {
+            let x0 = HERO_BAR_X[rank - 1] + self.shift - 9.0;
+            for y in [self.bracket_y] {
                 for i in 0..81 {
-                    self.put(x0 + i as f32, y as f32, (230, 180, 90));
+                    self.put(x0 + i as f32, y, (230, 180, 90));
                 }
             }
         }
@@ -349,6 +421,34 @@ pub(crate) mod tests {
             assert_eq!(r.enemy_hp[2], None);
             assert_eq!(r.acting_hero_rank, Some(3));
             assert_eq!(r.selected_slot, Some(2));
+        }
+    }
+
+    /// Play-test 2026-12-12: another fight placed the heroes 62-114 px
+    /// further right and the bracket line on row 456; the reader finds the
+    /// bars and the actor anyway.
+    #[test]
+    fn finds_bars_and_actor_when_the_camera_moves_the_units() {
+        for (shift, by) in [(62.0, 456.0), (30.0, 448.0), (-10.0, 470.0)] {
+            let mut p = Painter::new(1280, 720);
+            p.shift = shift;
+            p.bracket_y = by;
+            for r in 1..=4 {
+                p.hero(r, 0.25 * r as f32);
+            }
+            p.enemy(1, 0.5);
+            p.acting(2);
+            let r = read(&p.frame());
+            assert_eq!(r.context, Context::Combat);
+            assert_eq!(r.acting_hero_rank, Some(2), "shift {shift} row {by}");
+            for k in 0..4 {
+                let want = 0.25 * (k + 1) as f32;
+                assert!(
+                    r.hero_hp[k].is_some_and(|v| (v - want).abs() < 0.04),
+                    "{:?}",
+                    r.hero_hp
+                );
+            }
         }
     }
 
