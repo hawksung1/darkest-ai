@@ -1,7 +1,7 @@
 # `.darkest` and JSON data formats as implemented in `dd-data`
 
 Date: 2026-12-10. Purpose: record what the `dd-data` parser assumes about the DD1 data files and where each assumption comes from, so the first run on the real install (`dd-data-check`) can confirm or correct it.
-Tags: **[confirmed-install]** seen in the user's install survey (`game-install-inventory.md`); **[partial]** read in third-party repos or notes, not in the game files by us; **[guess]** our reading, to be checked.
+Tags: **[confirmed-install]** seen in the user's install survey (`game-install-inventory.md`) or in the 2026-12-11 parser run on a copy of the real files (section "First run on the real files"); **[partial]** read in third-party repos or notes, not in the game files by us; **[guess]** our reading, to be checked.
 
 ## Sources and limits
 - The install survey (`docs/research/game-install-inventory.md`) is the only first-hand view of the real files. It shows record names, key names and counts, not full files.
@@ -31,6 +31,35 @@ Tags: **[confirmed-install]** seen in the user's install survey (`game-install-i
 - A valueless boolean key means "set". [partial]
 - Percent values keep the written number (`72.5%` -> 72.5 points; `fraction()` divides by 100). Hero `.dmg` is a percentage modifier of the weapon; monster `.dmg` is an integer range or a percent. [partial]
 - Duplicate class ids across base game and DLC/Arena copies: the first (base game, then sorted DLC paths) wins and a warning is recorded. rl-sim also uses "base wins". [partial]
+
+## First run on the real files (2026-12-11)
+Method: 400 small text files (all hero/monster `.info.darkest`, effects, buffs, quirk/trait libraries, monster brains, `shared/rules.json`, mode copies, the `crypts` mash files; base game plus DLC, one variant per DLC monster family for Color of Madness / Shieldbreaker and part of Crimson Court) were staged read-only from the install into a scratch folder outside the repo; no game file is in the repo, and no tool ran on the user's PC. `dd-data-check` before fixes: 101 errors, 117 warnings; after: **0 errors, 27 warnings**, `--strict` passes; `--strict --deny-unknown` still fails (203 unknown field/record kinds, kept verbatim). Loaded: 18 hero classes (630 skill rows), 335 monsters (742 skills), 1852 effects, 2556 buffs, 213 quirks, 15 traits, 222 brains, 125 rule numbers.
+
+### Real-format facts found, and the parser fix [confirmed-install]
+| Fact | Fix |
+|---|---|
+| Effect files use separator lines `/-----` (one slash) and `-----`, besides `//` comments | lexer treats a line starting with `/` or `--` as a comment |
+| A typo `"x". chance 100%` (space after the dot) | read as `.chance` with a warning |
+| `.target "performer" target` (stray bare word after the quoted value) | first value used, warning |
+| A stray backtick before a target list (`` `@4321 ``) in one DLC monster | backtick dropped, warning |
+| `loot: .code "" .count` (`.count` with no value) in ~60 monster files | `count = None`, no issue (absent, not 0) |
+| `loot:` rows with no `.code` (only a quirk-class field) | kept as an unmodelled record |
+| Monster `riposte_skill` writes `.dmg 6 8` (range); hero riposte writes `.dmg 0%`; both add `.launch .target .is_crit_valid` | `RiposteSkill.dmg` is a range or a modifier; launch/target/crit flag modelled |
+| Hero and monster `crit:` rows: `.effects "<effect>"` and `.is_valid_effects_target false`, sometimes on two lines | `CritRecord` (merged); what the effect targets is [guess] |
+| Monster `tag: .id "..."` (for example a boss marker) | `Monster::tags` |
+| `modes/<mode>/...` and `dlc/**/modes/<mode>/...` hold per-mode copies of effects, rules and monsters with other numbers | `modes` folders are not loaded (before: the mode copy of one monster replaced the base one) |
+| `effects/mode.effects.darkest` redefines about 26 base effects, 11 with other numbers | kept apart in `GameData::mode_effects`; which one the default mode uses is [guess] |
+| The Arena DLC brain and trait libraries are binary under `.json` names | skipped with a warning, not an error |
+| 57 effect keys beyond our list (for example `curio_result_type` on ~1,270 effects, `health_damage`, `set_monster_class_*`, `summon_can_spawn_loot`) | added to `KNOWN_EFFECT_KEYS` (names only; meaning not modelled) |
+| Real duplicates inside one file (3 buffs in the base buff library, 2-3 effects in a DLC effect file, one brain and one buff across DLC files) and one effect naming a buff that does not exist | left as warnings / one dangling reference: data quirks, not parser bugs |
+
+### Probe verdicts on the real files (`--probe`)
+8 PASS, 7 UNKNOWN.
+- PASS: `target-unquoted` (2656 rank values, none quoted); `target-tilde` (203 `~` skills, none with fewer than 2 ranks); **`move-order`** (new data criterion: a skill usable only from rank 1 cannot move forward and one usable only from rank 4 cannot move back; 0 rows are impossible under "a = backward, b = forward", 43 under the reverse, so `.move a b` = (backward, forward) given rank 1 = front); `crit-record-skill` (crit rows now modelled, no extra fields); `crit-record-rules`; `crit-multiplier-table` (one entry each); `effect-keys` (0 unknown after the list update); `json-rule-keys`.
+- UNKNOWN: `target-at` (22 heals use `@`, none without except one self-heal with no target; but 11 monster skills with `.atk > 0` also target `@`, so "@ = own side" fits but "attacks never use @" does not); `target-question` (2 hero skills; needs a tooltip); `valueless-true` (10 valueless keys, none ever also written as true/false; they are of two kinds: list-like keys meaning "empty" (`.target`, `.dmg`, `loot.count`) and flag-like keys (`shuffletarget`, `shuffleparty`)); `json-schema` (0 shape problems, 132 unknown JSON key kinds, mostly quirk/curio/town fields and extra brain-desire data); `json-buff-stats` (67 stat pairs; dd-sim models only the combat ones); `json-brain-desires` (23 desire kinds outside the parser's enum); `percent-scale` (`.prot` reaches 2 on a few DLC plant props, so "prot in [0,1]" is not strict).
+
+### Still guesses
+Rank 1 = front (consistent with everything, not stated by a file); `?` target meaning; the default-mode choice between base and `mode.effects`; what `crit .effects` apply to; which of two duplicate definitions the game keeps (we keep the first).
 
 ## How to validate on the real install
 Run `cargo run -p dd-data --bin dd-data-check -- "F:\steam\steamapps\common\DarkestDungeon"` (read-only), then the same with `--probe` (see below). Expect: zero error-level issues; counts near the survey (about 15 base heroes plus DLC classes, 254 monster info files, 165 base brains); unknown-field and unknown-record lists showing what to add; zero or few unresolved references. Paste the output back to the head; each unknown key or error is a parser fix, not a data problem.

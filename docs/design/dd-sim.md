@@ -115,7 +115,7 @@ Status: **M** modelled from data, **A** approximated (rule or fallback value we 
 | Duration ticks (buffs, mark, riposte, guard) | A | L | owner turn start, switch `duration_tick` [unverified, S10] | log: last buffed action |
 | Riposte trigger (damaging, also on a miss, not stunned) | M | M | S4; hero riposte skill [data] | |
 | Riposte before on-hit effects; killed attacker stops | A | L | S4 (killing riposte), order for stuns inferred [unverified] | |
-| Monster riposte | X | - | scenario unsupported | |
+| Monster riposte | X | - | scenario unsupported; dd-data reads monster riposte `.dmg lo hi`, launch, target since 2026-12-11 | |
 | Buffs/debuffs (acc, dodge, prot, spd, crit, dmg, stress) | A | M | [data] `shared/buffs`; other stat types ignored, reported | |
 | Effect chance minus resistance | A | M | [unverified] rule | effect-rate oracle |
 | Heal, heal crits | A | M | heal [data]; heal crits X | |
@@ -135,8 +135,25 @@ Status: **M** modelled from data, **A** approximated (rule or fallback value we 
 | Combat item use | X | - | no action (D-032 amendment) | |
 | Hero level (resistance growth etc.) | X | - | `HeroSpec` has no level (review M-7) | |
 | Stall penalty, surprise, torchlight, trinkets, quirks, camping buffs | X | - | | |
-| Stealth, shuffles, captures, life link, modes, DLC mechanics | X | - | scenario unsupported | |
+| Stealth, shuffles, captures, life link, modes, DLC mechanics | X | - | scenario unsupported; real-content strict run in 11.1 | |
 | Battle RNG equality with the game | X | - | own PCG, not the game's generator (by design) | distributions only |
+
+### 11.1 Strict compile on real content (2026-12-11)
+First run on a read-only copy of the real install (`cargo run -p dd-sim --example real_compile -- <copy>`; 48 fights from `crypts.1.mash.darkest`, the Ruins level-1 table that also holds the tutorial fights; assumed starter party crusader / highwayman / plague_doctor / vestal, level 0 gear). Result: **0 of 48 compile in strict mode**; every fight is rejected by the party alone (fight counts below are fights hit, not reasons). Trivial fix applied: `curio_result_type` (a curio-outcome label on ~1,270 effects, no known combat meaning [guess]) no longer rejects an effect. Findings, not fixed here:
+
+| Rejected mechanic (strict reason) | Where (examples) | Fights hit | Needed |
+|---|---|---|---|
+| Conditional damage multipliers (`damage_low/high_multiply` + `monsterType` or marked target) | crusader smite, vestal mace_bash (vs unholy), highwayman pistol_shot, arbalist/spider vs marked | 48 | ledger row "skill bonuses vs marked/type" |
+| Stat debuffs via effect keys (`attack_rating_add`, `defense_rating_add`, `speed_rating_add`, `buff_type`/`buff_amount`) | PD noxious_blast, highwayman grape_shot_blast, cutthroat, fusilier, spitter | 48 | map these keys to buff deltas |
+| Torchlight effects with global target (`torch_increase/decrease`, target Global) | vestal dazzling_light, cultist_witch | 48 | torchlight model or ignore flag |
+| `life_link` (minions linked to a boss class) | every skeleton, brigand, gargoyle (linked to necromancer/brigand_cannon/prophet) | 38 | reject only if the base class is in the fight |
+| Resistance buffs (`resistance/bleed`, `resistance/poison`) | cutthroat, webber debuffs | 7 | buff stat table |
+| Multi-type or multi-count summons (`summon_chances`, `summon_count 2`, `summon_can_spawn_loot`) | necromancer, shambler | 2 | summon model |
+| Damage-immune props (`turns per round 0`, immunity modifier) | pews | 1 | prop units |
+| `extra_targets_*`, rank-target effects | prophet | 1 | |
+| `dotStress`, `disease`, `crit_doesnt_apply_to_roll`, `duration -1` | madman, maggot | 6 | |
+| `shuffleparty` | shambler | 1 | |
+| Monster riposte with a damage range | (not in this table) | 0 | dd-data now reads it; sim rejects it explicitly |
 
 ## 12. Sources (paraphrased; wiki text is CC BY-NC-SA and is not quoted)
 Read 2026-12-10 (stored copies where the fetch tool served one). Community sources are single claims and stay [unverified].
