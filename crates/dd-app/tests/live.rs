@@ -425,6 +425,7 @@ fn screen_read(actor: u8, selected: Option<u8>) -> ScreenRead {
         enemy_hp: [Some(1.0), Some(0.25), Some(1.0), Some(1.0)],
         acting_hero_rank: Some(actor),
         selected_slot: selected,
+        portrait: None,
     }
 }
 
@@ -523,6 +524,7 @@ fn screen_vs_save_reports_actor_and_hp_agreement() {
         enemy_hp: [None; 4],
         acting_hero_rank: Some(2),
         selected_slot: None,
+        portrait: None,
     };
     let chk = screen_vs_save(&c, &snap, &ok);
     assert_eq!(chk.actor_screen, Some(2));
