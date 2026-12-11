@@ -119,8 +119,12 @@ fn open_no_follow(path: &Path) -> io::Result<std::fs::File> {
 }
 
 /// Handle-level checks: a regular file, exactly one hard link, not a
-/// reparse point, final path not in `profile_0`.
-fn check_handle(file: &std::fs::File) -> io::Result<()> {
+/// reparse point, and (Windows) a final path that does not lead into
+/// `profile_0` when the requested path did not name it. A requested path
+/// that names `profile_0` has already passed (or failed) the explicit
+/// opt-in of the folder/CLI layer, so it is not refused here again.
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn check_handle(file: &std::fs::File, requested: &Path) -> io::Result<()> {
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(refuse("not a regular file"));
@@ -142,7 +146,9 @@ fn check_handle(file: &std::fs::File) -> io::Result<()> {
         if links != 1 {
             return Err(refuse("the file has more than one hard link"));
         }
-        if crate::folder::path_mentions_profile_zero(Path::new(&final_path)) {
+        if !crate::folder::path_mentions_profile_zero(requested)
+            && crate::folder::path_mentions_profile_zero(Path::new(&final_path))
+        {
             return Err(refuse("the file's final path is in profile_0"));
         }
     }
@@ -203,7 +209,7 @@ mod win_handle {
 pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     ensure_read_only(FsOp::Read).map_err(io::Error::other)?;
     let file = open_no_follow(path)?;
-    check_handle(&file)?;
+    check_handle(&file, path)?;
     read_capped(file)
 }
 
