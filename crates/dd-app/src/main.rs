@@ -42,6 +42,10 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
   --locale TAG       catalog locale (default en)
   --no-screen        with --overlay: do not read the game screen (saves only)
   --dump-frames N    save every Nth captured game frame as PNG under OUT/capture
+  --capture-in-background
+                     read the game's own window (PrintWindow) also while
+                     another window is in front (D-063 experiment; never
+                     the screen-copy fallback then)
                      (calibration; contains game graphics, local only)";
 
 #[derive(Debug)]
@@ -62,6 +66,7 @@ struct Args {
     screen: bool,
     /// Save every Nth captured frame (calibration; local logs only).
     dump_frames: u32,
+    capture_in_background: bool,
 }
 
 /// The game install from `$DD_GAME_DIR`, else Steam detection (registry +
@@ -160,6 +165,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         locale: "en".into(),
         screen: true,
         dump_frames: 0,
+        capture_in_background: false,
     };
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -191,6 +197,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--hide-in-background" => a.hide_in_background = true,
             "--locale" => a.locale = val("--locale")?,
             "--no-screen" => a.screen = false,
+            "--capture-in-background" => a.capture_in_background = true,
             "--dump-frames" => {
                 a.dump_frames = val("--dump-frames")?
                     .parse()
@@ -1161,6 +1168,7 @@ fn overlay(
     let mut last_identity_check = Instant::now();
     session.borrow_mut().defer_log = true;
     let use_screen = args.screen;
+    let in_background = args.capture_in_background;
     let tick_session = Rc::clone(&session);
     // Each poll: the save watcher, then (game in front only) one read-only
     // capture of the client area through the screen reader.
@@ -1184,7 +1192,11 @@ fn overlay(
         let Some(g) = gw.geometry() else {
             return Some(dirty);
         };
-        if g.minimized || !g.state.foreground_is_game || !g.state.visible {
+        // Normally only while the game is in front. With
+        // --capture-in-background (D-063 experiment) also behind other
+        // windows, from the game window's own content only.
+        let in_front = g.state.foreground_is_game;
+        if g.minimized || !g.state.visible || (!in_front && !in_background) {
             return Some(dirty);
         }
         let t0 = Instant::now();
@@ -1198,7 +1210,7 @@ fn overlay(
             // Still busy with an earlier frame (the game's window did not
             // answer in time): skip this poll, never block the HUD.
             None => return Some(dirty),
-            Some(Err(_)) if win32::window_is_unobstructed(gw, g.client) => {
+            Some(Err(_)) if in_front && win32::window_is_unobstructed(gw, g.client) => {
                 own_window = false;
                 match win32::capture_screen_rect(g.client) {
                     Ok(px) => px,
