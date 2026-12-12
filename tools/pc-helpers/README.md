@@ -32,7 +32,7 @@ No loops and no auto-follow: a helper never plays the advisor's choice by itself
 | `turn.ps1` | one battle action (skill slot + target) through `act2.ps1`; logs the advice shown before the click, the action taken and the reason |
 | `latency.ps1` | read-only: turn start to advice (median/p95), click to turn start, correct-hero rate per record |
 
-CI forbids input-sending calls everywhere, with two narrow exemptions:
+CI forbids input-sending calls everywhere, with these narrow per-file exemptions:
 
 - `mouse_event` and `SetCursorPos` are allowed only in `tools/pc-helpers/act2.ps1`.
 - `PostMessage*` is allowed only in `tools/pc-helpers/act_msg.ps1` (D-063 experiment, mouse messages only).
