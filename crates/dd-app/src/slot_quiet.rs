@@ -53,6 +53,36 @@ fn slot_folder_quiet(dir: &Path, since_ms: u128) -> bool {
     true
 }
 
+/// D-065: the watched slot itself is idle: its folder's and every entry's
+/// modification time are older than `since_ms` (the game has not written
+/// it since the advisor started, as when it waits for a first action). Its
+/// raid file is expected and allowed. Names and times only; fails closed.
+#[allow(clippy::disallowed_methods)] // the one allowed listing (D-064)
+pub fn watched_slot_idle(dir: &Path, since_ms: u128) -> bool {
+    let Some(own) = std::fs::metadata(dir)
+        .ok()
+        .and_then(|m| mtime_ms(m.modified()))
+    else {
+        return false;
+    };
+    if own >= since_ms {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for e in entries {
+        let Ok(e) = e else { return false };
+        let Some(m) = e.metadata().ok().and_then(|m| mtime_ms(m.modified())) else {
+            return false;
+        };
+        if m >= since_ms {
+            return false;
+        }
+    }
+    true
+}
+
 /// Every `profile_N` folder under `remote_dir` other than `watched`
 /// (a folder name like `profile_1`) is quiet (see [`slot_folder_quiet`]),
 /// and `profile_0` exists (a missing `profile_0` fails closed: the folder
@@ -138,6 +168,83 @@ mod tests {
         // a new entry time.
         fs::write(root.join("profile_9").join("persist.estate.json"), b"x").unwrap();
         assert!(!other_slots_quiet(&root, "profile_1", start));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_watched_slot_is_idle_only_while_nothing_in_it_changed() {
+        let root = tree("d");
+        let p1 = root.join("profile_1");
+        fs::write(p1.join("persist.raid.json"), b"x").unwrap();
+        let newest = [
+            p1.clone(),
+            p1.join("persist.game.json"),
+            p1.join("persist.raid.json"),
+        ]
+        .iter()
+        .filter_map(|p| mtime_ms(fs::metadata(p).and_then(|m| m.modified())))
+        .max()
+        .unwrap();
+        let start = newest + 1;
+        // A raid file is fine; nothing changed since the start.
+        assert!(watched_slot_idle(&p1, start));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // The game writes the raid file again: no longer idle.
+        fs::write(p1.join("persist.raid.json"), b"y").unwrap();
+        assert!(!watched_slot_idle(&p1, start));
+        assert!(!watched_slot_idle(&root.join("profile_7"), start));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Sets a folder's modification time (the folder itself, not an entry).
+    fn touch_dir(dir: &Path, t: SystemTime) {
+        #[cfg(windows)]
+        let f = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS (directories).
+            fs::OpenOptions::new()
+                .access_mode(0x100)
+                .custom_flags(0x0200_0000)
+                .open(dir)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let f = fs::File::open(dir).unwrap();
+        f.set_modified(t).unwrap();
+    }
+
+    #[allow(clippy::disallowed_methods)] // test helper in the allowed module
+    fn start_after(dir: &Path) -> u128 {
+        let mut newest = mtime_ms(fs::metadata(dir).and_then(|m| m.modified())).unwrap();
+        for e in fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            newest = newest.max(mtime_ms(e.metadata().and_then(|m| m.modified())).unwrap());
+        }
+        newest + 1
+    }
+
+    #[test]
+    fn watched_slot_changes_by_added_or_deleted_entries_or_folder_time() {
+        let root = tree("e");
+        let p1 = root.join("profile_1");
+        fs::write(p1.join("persist.raid.json"), b"x").unwrap();
+        // Only an entry added.
+        let start = start_after(&p1);
+        assert!(watched_slot_idle(&p1, start));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::write(p1.join("persist.extra.json"), b"x").unwrap();
+        assert!(!watched_slot_idle(&p1, start));
+        // Only an entry deleted (changes the folder's own time).
+        let start = start_after(&p1);
+        assert!(watched_slot_idle(&p1, start));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::remove_file(p1.join("persist.extra.json")).unwrap();
+        assert!(!watched_slot_idle(&p1, start));
+        // Only the folder's own time changed (entries untouched).
+        let start = start_after(&p1);
+        assert!(watched_slot_idle(&p1, start));
+        touch_dir(&p1, SystemTime::now() + std::time::Duration::from_secs(5));
+        assert!(!watched_slot_idle(&p1, start));
         let _ = fs::remove_dir_all(&root);
     }
 
