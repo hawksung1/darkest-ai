@@ -52,7 +52,9 @@ fn detects_a_real_tree_and_opens_only_the_selected_non_zero_profile() {
     assert_eq!(found.steam_root.as_deref(), Some(steam.as_path()));
     assert_eq!(
         found.game_dir.as_deref(),
-        Some(steam.join("steamapps/common/DarkestDungeon").as_path())
+        Some(steam.join("steamapps/common/DarkestDungeon").as_path()),
+        "notes: {:?}",
+        found.notes
     );
     let ids: Vec<u8> = found.profiles().iter().map(|p| p.id().0).collect();
     assert_eq!(ids, [0, 1]);
