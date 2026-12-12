@@ -83,6 +83,11 @@ jobs:
           if git grep -nE "\bShowWindow(Async)?\b" -- crates/dd-ui/src/win32.rs | grep -vE "ShowWindow\(self\.hwnd|^[^:]+:[0-9]+:[[:space:]]+[A-Za-z_, ]*\bShowWindow,"; then
             echo "::error::ShowWindow in crates/dd-ui/src/win32.rs on something other than self.hwnd"; bad=1
           fi
+          # D-064 / CLAUDE.md rule 1: the only directory listing of save
+          # slot folders in dd-app is dd_app::slot_quiet (names and times).
+          if git grep -nE "\bread_dir\b" -- crates/dd-app ':!crates/dd-app/src/slot_quiet.rs'; then
+            echo "::error::read_dir in dd-app outside src/slot_quiet.rs"; bad=1
+          fi
           exit $bad
       # The PC helpers must at least parse (they cannot run on CI).
       - if: matrix.os == 'windows-latest'

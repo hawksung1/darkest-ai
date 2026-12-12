@@ -20,7 +20,17 @@
 #                 a raid write after our previous action (each hero action
 #                 writes one), and `agree` (the party on screen is that
 #                 slot's party, checked within 10 s); its process is a
-#                 running dd-advisor.
+#                 running dd-advisor whose image is a verified build under
+#                 dd-watch\bin-* (SHA-256 in dd-watch\verified-builds.txt)
+#                 and the log file itself was written within 5 s.
+#                 D-064 (until 2026-12-26): when the advisor started in a
+#                 battle already running, `slot_live` waits for a raid
+#                 write the game makes only after a hero acts; then ONLY the
+#                 first action of the advisor run's first battle may use
+#                 the advisor's `first_click_ok` in place of `slot_live` and
+#                 `agree`, and only if no INTENT/STEP/DONE/ABORTED line is
+#                 at or after that battle's start. After it, the rules
+#                 above apply again.
 #  * user away:   the last input on the PC was ours (within 700 ms after our
 #                 last action) or at least 60 s ago.
 #  * human pace:  at least 5 s since our previous action; at most 150 actions
@@ -138,9 +148,15 @@ function Heartbeat {
   # the battle appeared. After it, slot_live and agree apply as before.
   $firstClick = $false
   if ($j.slot_live -ne $true) {
-    $prevAny = LastDoneOnly
     $expired = (NowMs) -ge 1798210800000
-    if (-not $expired -and $j.first_click_ok -eq $true -and [int]$j.profile -eq 1 -and $null -ne $j.battle_seen_ms -and $prevAny -lt [int64]$j.battle_seen_ms) {
+    # The first click is consumed by ANY action line (INTENT, STEP, DONE,
+    # ABORTED) at or after the start of this battle.
+    $used = $false
+    if ($null -ne $j.battle_seen_ms) {
+      $b = [int64]$j.battle_seen_ms
+      $used = @(ActLines | Where-Object { $_ -match '^(\d+) (INTENT|STEP|DONE|ABORTED)\b' -and [int64]$Matches[1] -ge $b }).Count -gt 0
+    }
+    if (-not $expired -and -not $used -and $j.first_click_ok -eq $true -and [int]$j.profile -eq 1 -and $null -ne $j.battle_seen_ms) {
       $firstClick = $true
       $script:firstClickUsed = $true
     } else {
@@ -156,21 +172,34 @@ function Heartbeat {
   if (-not $firstClick -and ($j.agree -ne $true -or $null -eq $j.agree_age_ms -or [int64]$j.agree_age_ms -gt 10000)) { Fail "the party on screen does not match the watched slot (agree false or older than 10 s)" }
   $adv = Get-Process -Id ([int]$j.pid) -ErrorAction SilentlyContinue
   if (-not $adv -or $adv.Name -ne "dd-advisor") { Fail "heartbeat process is not a running dd-advisor" }
+  # Residual risk, not enforced beyond this (README): anything that can
+  # write the log could forge a heartbeat. These checks only make the log
+  # file fresh and its writer a dd-advisor build the agent verified against
+  # the CI log (SHA-256 listed in dd-watch\verified-builds.txt).
+  $hbAge = (NowMs) - [DateTimeOffset]::new((Get-Item $f).LastWriteTimeUtc).ToUnixTimeMilliseconds()
+  if ($hbAge -gt 5000) { Fail "advisor log not written for $hbAge ms" }
+  $img = $adv.Path
+  if (-not $img -or -not $img.ToLowerInvariant().StartsWith((Join-Path $watch "bin-").ToLowerInvariant())) { Fail "dd-advisor does not run from a verified build folder under dd-watch" }
+  $list = Join-Path $watch "verified-builds.txt"
+  if (-not (Test-Path $list)) { Fail "no verified-builds.txt" }
+  $hash = (Get-FileHash $img -Algorithm SHA256).Hash.ToLowerInvariant()
+  $ok = @(Get-Content $list | ForEach-Object { $_.Trim().ToLowerInvariant() }) -contains $hash
+  if (-not $ok) { Fail "the running dd-advisor is not a verified build" }
 }
 
 # --- user away, pace, cap -----------------------------------------------------------
-function LastDoneOnly {
-  if (-not (Test-Path $actLog)) { return [int64]0 }
-  $l = Get-Content $actLog -Tail 50 | Where-Object { $_ -match '^\d+ DONE' } | Select-Object -Last 1
+# The whole actions log (not a tail): an unreadable log refuses.
+function ActLines {
+  if (-not (Test-Path $actLog)) { return @() }
+  try { return @(Get-Content $actLog -ErrorAction Stop) } catch { Fail "cannot read $actLog" }
+}
+function LastOf([string]$kinds) {
+  $l = ActLines | Where-Object { $_ -match "^\d+ ($kinds)\b" } | Select-Object -Last 1
   if (-not $l) { return [int64]0 }
   return [int64]($l -split ' ')[0]
 }
-function LastDone {
-  if (-not (Test-Path $actLog)) { return [int64]0 }
-  $l = Get-Content $actLog -Tail 50 | Where-Object { $_ -match '^\d+ (DONE|STEP)' } | Select-Object -Last 1
-  if (-not $l) { return [int64]0 }
-  return [int64]($l -split ' ')[0]
-}
+function LastDoneOnly { return LastOf "DONE" }
+function LastDone { return LastOf "DONE|STEP" }
 function UserAway([int64]$ourLast) {
   $idle = [DdInput]::IdleMs()
   $lastInput = (NowMs) - $idle
@@ -189,8 +218,8 @@ function Checks([IntPtr]$h, [bool]$first) {
     if ($tail -match '^\d+ (INTENT|STEP)') { Fail "the previous action has no DONE line in $actLog (check what happened before going on)" }
     if ((NowMs) - $last -lt 5000) { Fail "previous action $((NowMs) - $last) ms ago (< 5000)" }
     $since = (NowMs) - 3 * 3600 * 1000
-    $n = @(Get-Content $actLog -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(\d+) DONE' -and [int64]$Matches[1] -ge $since }).Count
-    if ($n -ge 150) { Fail "action cap reached (150 in 3 h)" }
+    $n = @(ActLines | Where-Object { $_ -match '^(\d+) (DONE|STEP|ABORTED)\b' -and [int64]$Matches[1] -ge $since }).Count
+    if ($n -ge 150) { Fail "action cap reached (150 actions, steps and aborted tries in 3 h)" }
   }
 }
 function CheckPoint([IntPtr]$h, [int]$cx, [int]$cy) {

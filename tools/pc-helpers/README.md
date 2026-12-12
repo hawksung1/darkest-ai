@@ -50,14 +50,15 @@ CI forbids input-sending calls everywhere, with these narrow per-file exemptions
 
 **Focus helper caveat (D-062).** `focus.ps1` waits until the user has been idle for at least 120 s, and checks this again right before the call. A user who stopped typing for more than 2 minutes and then starts again can still see the game jump in front mid-typing. The idle gate is the protection against this, and it must not be loosened. The STOP file stops the helper at once.
 
-**First click of an already running battle (D-064, expires 2026-12-26).** If dd-advisor starts while a battle is running, `slot_live` stays false until the game writes the raid file, and it does that only after a hero acts. In that case, and only for the first action of that battle, the helpers accept the advisor's `first_click_ok` in place of `slot_live` and `agree`. The first action can be a skill and its target in one call. `first_click_ok` holds only when:
+**First click of an already running battle (D-064, expires 2026-12-26).** If dd-advisor starts while a battle is running, `slot_live` stays false until the game writes the raid file, and it does that only after a hero acts. Then, and only for the **first action of the first battle this advisor run sees**, the helpers accept the advisor's `first_click_ok` in place of `slot_live` and `agree`. A skill and its target in one call count as one action. `first_click_ok` holds only when all of these hold:
 
-- the watched slot is profile_1;
-- the advisor has run at least 30 s;
-- the battle screen showed in 5 heartbeats in a row;
-- the strict party check against the save passed: hero count, HP within 0.10, and the acting hero on screen is the one the save's battle record names;
-- the save says a battle is running;
-- profile_1's raid file is at most 15 minutes old;
-- profile_0 has no raid file, and none of its entries changed since the advisor started. Only entry names and modification times are read, never contents.
+- the watched slot is profile_1, and its parent folder is the save folder Steam detection reports;
+- the advisor has run at least 30 s, and the battle screen showed in 5 heartbeats in a row;
+- the strict party check against the save passed within 10 s: hero count, HP within 0.10, and the acting hero on screen is the one the save's battle record names;
+- the save says a battle is running, its raid file is at most 15 minutes old, and it predates this battle;
+- every other slot folder (profile_0, which must exist, and any other campaign) has no raid file, and neither the folder nor any entry in it changed since the advisor started. `dd_app::slot_quiet` reads only entry names and modification times, never contents;
+- it is before 2026-12-26 00:00 KST.
 
-"First action" means there is no `DONE` since the battle appeared. The `INTENT` line logs `first_click=True`. Every other gate stays.
+The first click is used up by any `INTENT`, `STEP`, `DONE` or `ABORTED` line at or after that battle's start, read from the whole actions log. It is allowed once per advisor run: a battle that re-starts on screen, after a popup or a later battle, never re-opens it. After that first action, `slot_live`, `agree` and the raid-write-after-the-previous-action rule apply again. Every other gate stays. The `INTENT` line logs `first_click=True`.
+
+**Heartbeat forgery is a residual risk.** Anything that can write the advisor log could forge a heartbeat. This is a rule, not enforced. The helpers only check that the log file was written within 5 s, and that the heartbeat's process is a running `dd-advisor` whose image is under `dd-watch\bin-*` and whose SHA-256 is listed in `dd-watch\verified-builds.txt`. The agent writes that list after matching the build against the CI log, so it proves no more than that.

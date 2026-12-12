@@ -261,20 +261,26 @@ struct FirstClick {
     party_matches: bool,
     save_in_battle: bool,
     raid_mtime_ms: Option<u128>,
-    profile0_quiet: bool,
+    other_slots_quiet: bool,
     battle_seen_ms: Option<u128>,
+    /// The first battle this advisor run saw (never reset).
+    first_battle_ms: Option<u128>,
 }
 
 /// D-064 (user-approved, expires 2026-12-26): the first click of a battle
 /// that was already running when the advisor started may go ahead without
 /// `slot_live` (which needs a raid write after the battle appeared; the game
 /// writes none until a hero acts) only if ALL hold: the watched slot is
-/// profile_1; the advisor has run >= 30 s; the battle screen in 5
+/// profile_1 under the detected Steam account's save folder; the advisor
+/// has run >= 30 s; the battle screen in 5
 /// consecutive heartbeats; the strict party check passed within 10 s (hero
 /// count, HP within 0.10, the acting hero is the save's battle record's);
 /// the save says a battle is running; its raid file is <= 15 min old;
-/// profile_0 has no raid file and nothing in it changed since the advisor
-/// started; the battle start is known; not expired. The helpers allow it
+/// every other slot (profile_0 and any other campaign) has no raid file
+/// and nothing in it (or the folder itself) changed since the advisor
+/// started (`slot_quiet`, names and times only; a missing profile_0 fails
+/// closed); this is the first battle this advisor run saw and the save
+/// predates it; not expired. The helpers allow it
 /// only when no action was done since this battle appeared; afterwards the
 /// normal rule (a raid write after the previous action) applies again.
 fn first_click_allowed(f: &FirstClick) -> bool {
@@ -286,8 +292,30 @@ fn first_click_allowed(f: &FirstClick) -> bool {
         && f.save_in_battle
         && f.raid_mtime_ms
             .is_some_and(|m| m <= f.now_ms && f.now_ms - m <= FIRST_CLICK_MAX_RAID_AGE_MS)
-        && f.profile0_quiet
+        && f.other_slots_quiet
+        // One first click per advisor run: only in the first battle it saw,
+        // and only while the save still predates that battle (once the game
+        // writes during it, slot_live takes over).
         && f.battle_seen_ms.is_some()
+        && f.battle_seen_ms == f.first_battle_ms
+        && f
+            .raid_mtime_ms
+            .zip(f.battle_seen_ms)
+            .is_some_and(|(m, b)| m <= b)
+}
+
+/// D-064: the watched slot's parent folder, if it is the save folder of an
+/// account that Steam detection reports (canonical paths compared).
+/// Anything else (a copy, another folder) keeps the first-click gate shut.
+fn detected_slot_root(save_dir: &Path) -> Option<PathBuf> {
+    let parent = std::fs::canonicalize(save_dir.parent()?).ok()?;
+    let det = dd_save::steam::detect_system(&dd_save::steam::SteamConfig::default());
+    det.accounts
+        .iter()
+        .filter_map(|a| a.remote_dir.as_deref())
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .any(|d| d == parent)
+        .then_some(parent)
 }
 
 /// D-064 strict party check (no learned portraits needed).
@@ -307,44 +335,11 @@ fn first_party_matches(
         && screen_actor == save_actor
 }
 
-/// D-064: profile_0 is quiet when it has no raid file and none of its
-/// entries changed since `since_ms`. Reads directory entry names and
-/// modification times only, never file contents. A folder that does not
-/// exist is quiet; any other error is not (fail closed).
-fn profile0_quiet(dir: &Path, since_ms: u128) -> bool {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
-        Err(_) => return false,
-    };
-    for e in entries {
-        let Ok(e) = e else { return false };
-        if e.file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case("persist.raid.json")
-        {
-            return false;
-        }
-        let Some(m) = e
-            .metadata()
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        else {
-            return false;
-        };
-        if m.as_millis() >= since_ms {
-            return false;
-        }
-    }
-    true
-}
-
-/// One `heartbeat` line (see `Session::heartbeat`).
 /// How long an advice record waits for its overlay frame before it is
 /// written without one (see `Session::flush_unrendered`).
 const PENDING_MAX: Duration = Duration::from_millis(500);
 
+/// One `heartbeat` line (see `Session::heartbeat`).
 fn heartbeat_line(
     unix_ms: u128,
     profile: Option<u8>,
@@ -532,7 +527,11 @@ struct Session {
     started_at: Instant,
     combat_streak: u32,
     first_party: Option<(bool, Instant)>,
-    profile0_dir: Option<PathBuf>,
+    /// The Steam account's save folder (the watched slot's parent) when it
+    /// is the one Steam detection reports; otherwise None and the first-click
+    /// gate never opens (D-064 review). Plus the first battle seen.
+    slot_root: Option<PathBuf>,
+    first_battle_ms: Option<u128>,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -628,11 +627,8 @@ impl Session {
             started_at: Instant::now(),
             combat_streak: 0,
             first_party: None,
-            profile0_dir: args
-                .save_dir
-                .as_deref()
-                .and_then(|d| d.parent())
-                .map(|p| p.join(format!("profile_{}", 0))),
+            slot_root: args.save_dir.as_deref().and_then(detected_slot_root),
+            first_battle_ms: None,
         })
     }
 
@@ -802,11 +798,11 @@ impl Session {
                 .is_some_and(|(ok, at)| ok && at.elapsed() < Duration::from_secs(10)),
             save_in_battle: self.save.as_ref().is_some_and(|w| w.snapshot.is_live()),
             raid_mtime_ms: raid_mtime,
-            profile0_quiet: self
-                .profile0_dir
-                .as_deref()
-                .is_some_and(|d| profile0_quiet(d, self.started_ms)),
+            other_slots_quiet: self.slot_root.as_deref().is_some_and(|root| {
+                dd_app::slot_quiet::other_slots_quiet(root, "profile_1", self.started_ms)
+            }),
             battle_seen_ms: self.battle_seen_ms,
+            first_battle_ms: self.first_battle_ms,
         });
         let line = heartbeat_line(
             now,
@@ -821,7 +817,8 @@ impl Session {
         let line = format!(
             "{},\"first_click_ok\":{first_click_ok},\"battle_seen_ms\":{}}}",
             line.trim_end_matches('}'),
-            self.battle_seen_ms.map_or("null".into(), |v| v.to_string())
+            self.first_battle_ms
+                .map_or("null".into(), |v| v.to_string())
         );
         if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
@@ -845,7 +842,9 @@ impl Session {
         if r.context == screen::Context::Combat {
             self.non_combat_since = None;
             if self.battle_seen_ms.is_none() {
-                self.battle_seen_ms = Some(unix_ms());
+                let now = unix_ms();
+                self.battle_seen_ms = Some(now);
+                self.first_battle_ms.get_or_insert(now);
             }
         } else {
             let since = *self.non_combat_since.get_or_insert_with(Instant::now);
@@ -1591,8 +1590,8 @@ fn main() -> ExitCode {
         eprintln!("error: Darkest Dungeon was not found; pass --game-dir or set DD_GAME_DIR");
         return ExitCode::FAILURE;
     }
-    let read_dir = args.once.clone().or_else(|| args.save_dir.clone());
-    if let Err(e) = check_out_dir(&args.out_dir, read_dir.as_deref(), &args.game_dir) {
+    let watched_dir = args.once.clone().or_else(|| args.save_dir.clone());
+    if let Err(e) = check_out_dir(&args.out_dir, watched_dir.as_deref(), &args.game_dir) {
         eprintln!("error: {e}");
         return ExitCode::from(2);
     }
@@ -1638,8 +1637,9 @@ mod tests {
             party_matches: true,
             save_in_battle: true,
             raid_mtime_ms: Some(now - 60_000),
-            profile0_quiet: true,
+            other_slots_quiet: true,
             battle_seen_ms: Some(now - 40_000),
+            first_battle_ms: Some(now - 40_000),
         }
     }
 
@@ -1667,12 +1667,20 @@ mod tests {
                 Box::new(|f| f.raid_mtime_ms = Some(f.now_ms + 1)),
             ),
             (
-                "profile_0 not quiet",
-                Box::new(|f| f.profile0_quiet = false),
+                "other slots not quiet",
+                Box::new(|f| f.other_slots_quiet = false),
             ),
             (
                 "battle start unknown",
                 Box::new(|f| f.battle_seen_ms = None),
+            ),
+            (
+                "not the first battle of this run",
+                Box::new(|f| f.battle_seen_ms = Some(f.now_ms - 5_000)),
+            ),
+            (
+                "save written during this battle",
+                Box::new(|f| f.raid_mtime_ms = Some(f.now_ms - 30_000)),
             ),
         ];
         for (name, change) in cases {
@@ -1693,29 +1701,6 @@ mod tests {
         let off = [(0.62, 0.75), (0.39, 0.36), (0.29, 0.29), (0.53, 0.48)];
         assert!(!first_party_matches(4, 4, &off, Some(1), Some(1)));
         assert!(!first_party_matches(0, 0, &[], Some(1), Some(1)));
-    }
-
-    /// profile_0 is checked by entry names and times only: a raid file or
-    /// any entry newer than the start makes it not quiet; a missing folder
-    /// is quiet; an unreadable path is not.
-    #[test]
-    fn profile0_quiet_checks_names_and_times_only() {
-        let root = std::env::temp_dir().join(format!("dd-app-p0-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let dir = root.join(format!("profile_{}", 0));
-        assert!(profile0_quiet(&dir, 0), "missing folder");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("persist.game.json"), b"x").unwrap();
-        let after = unix_ms() + 60_000;
-        assert!(profile0_quiet(&dir, after), "old entries only");
-        assert!(!profile0_quiet(&dir, 0), "an entry changed since the start");
-        std::fs::write(dir.join("persist.raid.json"), b"x").unwrap();
-        assert!(!profile0_quiet(&dir, after), "a raid file");
-        // A file where the folder should be: read_dir fails, not quiet.
-        let file = root.join("not_a_dir");
-        std::fs::write(&file, b"x").unwrap();
-        assert!(!profile0_quiet(&file, after));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
