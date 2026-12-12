@@ -305,6 +305,7 @@ fn run(
         .collect();
     let start = Instant::now();
     let mut last_save_poll = Instant::now();
+    let mut last_rescan: Option<Instant> = None;
     while start.elapsed() < dur {
         if proc_.exited() {
             emit("{\"kind\":\"game_exited\"}".into());
@@ -422,6 +423,42 @@ fn run(
                                 "{{\"kind\":\"lag\",\"hero_guid\":{g},\"memory_before_save_ms\":{lag}}}"
                             ));
                         }
+                    }
+                    // Heroes whose candidates were all dropped (the value
+                    // moved, or every copy disagreed) are scanned again for
+                    // their current save hp, at most once a minute
+                    // (review of PR #14).
+                    let lost: Vec<usize> = (0..cands.len())
+                        .filter(|&i| cands[i].is_empty() && by_guid(&hp, guids[i]).is_some())
+                        .collect();
+                    if !lost.is_empty()
+                        && last_rescan
+                            .is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(60))
+                    {
+                        last_rescan = Some(Instant::now());
+                        let need: Vec<Option<f32>> = (0..cands.len())
+                            .map(|i| lost.contains(&i).then(|| by_guid(&hp, guids[i])).flatten())
+                            .collect();
+                        let t1 = Instant::now();
+                        let (found, scanned) = proc_.scan_f32_streaming(
+                            &need,
+                            0.001,
+                            cap,
+                            2 << 20,
+                            Duration::from_secs(60),
+                        );
+                        for &i in &lost {
+                            cands[i] = found[i].clone();
+                            track[i] = dd_memscan::HeroTrack::scanned();
+                            mem_seen[i] = None;
+                        }
+                        emit(format!(
+                            "{{\"kind\":\"rescan\",\"heroes\":{:?},\"candidates\":{:?},\"mb\":{},\"ms\":{}}}",
+                            lost.iter().map(|&i| guids[i]).collect::<Vec<_>>(),
+                            lost.iter().map(|&i| cands[i].len()).collect::<Vec<_>>(),
+                            scanned >> 20,
+                            t1.elapsed().as_millis()
+                        ));
                     }
                     last_hp = hp;
                     last_mtime = mt2;
