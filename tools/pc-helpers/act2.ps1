@@ -177,7 +177,8 @@ function Heartbeat {
   }
   # Every hero action writes the raid file: after our previous action the
   # slot must have been written again, else the game is not playing it.
-  $prevDone = LastDoneOnly
+  # D-067: on the first-click path only this advisor run's actions count.
+  $prevDone = Get-LastDoneForRaidCheck (ActLines) $firstClick ([int64]$j.battle_seen_ms)
   if ($prevDone -gt 0 -and ($null -eq $j.raid_mtime_ms -or [int64]$j.raid_mtime_ms -le $prevDone)) {
     # D-066 (expires 2026-12-26): ONE retry after a click the game ignored
     # (noop.ps1 lists the conditions). Granted once per call: this call's
@@ -225,7 +226,6 @@ function LastOf([string]$kinds) {
   if (-not $l) { return [int64]0 }
   return [int64]($l -split ' ')[0]
 }
-function LastDoneOnly { return LastOf "DONE" }
 function LastDone { return LastOf "DONE|STEP" }
 function UserAway([int64]$ourLast) {
   $idle = [DdInput]::IdleMs()

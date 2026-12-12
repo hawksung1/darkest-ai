@@ -16,3 +16,23 @@ function Test-FirstClickUsed([string[]]$lines, [int64]$battleMs, [int64]$ownCall
   }
   return $false
 }
+
+# D-067 (expires 2026-12-26): the time of our previous action (last DONE line)
+# for the "raid write after our previous action" check. On the D-064
+# first-click path only DONE lines at or after this advisor run's
+# first-battle start ($firstBattleMs, heartbeat battle_seen_ms) count: a new
+# advisor run has proved the slot's identity afresh (strict party match,
+# other slots quiet, watched slot idle), so a click an earlier run sent and
+# the game ignored (no raid write) must not block it. On the ordinary path
+# every DONE line counts, as before. 0 = no previous action to check.
+function Get-LastDoneForRaidCheck([string[]]$lines, [bool]$firstClick, [int64]$firstBattleMs) {
+  $last = [int64]0
+  foreach ($l in $lines) {
+    if ($l -match '^(\d+) DONE\b') {
+      $t = [int64]$Matches[1]
+      if ($firstClick -and $t -lt $firstBattleMs) { continue }
+      if ($t -gt $last) { $last = $t }
+    }
+  }
+  return $last
+}

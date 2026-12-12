@@ -161,7 +161,8 @@ function Heartbeat {
   }
   # Every hero action writes the raid file: after our previous action the
   # slot must have been written again, else the game is not playing it.
-  $prevDone = LastDoneOnly
+  # D-067: on the first-click path only this advisor run's actions count.
+  $prevDone = Get-LastDoneForRaidCheck (ActLines) $firstClick ([int64]$j.battle_seen_ms)
   if ($prevDone -gt 0 -and ($null -eq $j.raid_mtime_ms -or [int64]$j.raid_mtime_ms -le $prevDone)) {
     Fail "no raid write of the watched slot since our previous action"
   }
@@ -194,7 +195,6 @@ function LastOf([string]$kinds) {
   if (-not $l) { return [int64]0 }
   return [int64]($l -split ' ')[0]
 }
-function LastDoneOnly { return LastOf "DONE" }
 function LastDone { return LastOf "DONE|STEP" }
 # The act2.ps1 idle rule applies whenever the game IS in front (the user may
 # be playing it): refuse unless the user has been idle 60 s or the last input
