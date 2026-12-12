@@ -55,13 +55,21 @@ jobs:
             echo "::error::SetWindowsHookEx outside crates/dd-ui/src/win32/safety.rs"; bad=1
           fi
           # D-062: bringing a window to the front only in the focus helper.
-          if git grep -nE "\b(SetForegroundWindow|BringWindowToTop|SwitchToThisWindow|SetActiveWindow|AllowSetForegroundWindow|LockSetForegroundWindow|SetFocus)\b" "${ex[@]}" ':!tools/pc-helpers/focus.ps1'; then
-            echo "::error::focus-changing call outside tools/pc-helpers/focus.ps1"; bad=1
+          if git grep -nE "\b(SetForegroundWindow)\b" "${ex[@]}" ':!tools/pc-helpers/focus.ps1'; then
+            echo "::error::SetForegroundWindow outside tools/pc-helpers/focus.ps1"; bad=1
+          fi
+          # Other ways to change focus or activation: allowed nowhere.
+          if git grep -nE "\b(BringWindowToTop|SwitchToThisWindow|SetActiveWindow|AllowSetForegroundWindow|LockSetForegroundWindow|SetFocus|AttachThreadInput|OpenIcon|FlashWindow(Ex)?)\b" "${ex[@]}"; then
+            echo "::error::focus/activation call (allowed nowhere)"; bad=1
           fi
           # ShowWindow: the focus helper (restore the game), and the overlay's
           # own window in dd-ui win32.rs (show without activation / hide).
           if git grep -nE "\bShowWindow(Async)?\b" "${ex[@]}" ':!tools/pc-helpers/focus.ps1' ':!crates/dd-ui/src/win32.rs'; then
             echo "::error::ShowWindow outside tools/pc-helpers/focus.ps1 and crates/dd-ui/src/win32.rs"; bad=1
+          fi
+          # In win32.rs only on the overlay's own window (and its import).
+          if git grep -nE "\bShowWindow(Async)?\b" -- crates/dd-ui/src/win32.rs | grep -vE "ShowWindow\(self\.hwnd|^[^:]+:[0-9]+:[[:space:]]+[A-Za-z_, ]*\bShowWindow,"; then
+            echo "::error::ShowWindow in crates/dd-ui/src/win32.rs on something other than self.hwnd"; bad=1
           fi
           exit $bad
       # The PC helpers must at least parse (they cannot run on CI).

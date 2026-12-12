@@ -26,8 +26,9 @@ public class DdFocus {
  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LII l);
  [DllImport("kernel32.dll")] static extern uint GetTickCount();
  [StructLayout(LayoutKind.Sequential)] struct LII { public uint cb; public uint t; }
- // Milliseconds since the last input, unsigned 32-bit (safe across wrap).
- public static long IdleMs() { var l = new LII(); l.cb = 8; GetLastInputInfo(ref l); unchecked { return (long)(uint)(GetTickCount() - l.t); } }
+ // Milliseconds since the last input, unsigned 32-bit (safe across wrap);
+ // -1 when Windows cannot tell (the caller then refuses: fail closed).
+ public static long IdleMs() { var l = new LII(); l.cb = 8; if (!GetLastInputInfo(ref l)) { return -1; } unchecked { return (long)(uint)(GetTickCount() - l.t); } }
 }
 "@
 $watch = Join-Path $env:USERPROFILE "dd-watch"
@@ -61,13 +62,33 @@ if (-not $procs[0].Path -or $procs[0].Path.ToLowerInvariant() -ne $exe) { Fail "
 $h = $procs[0].MainWindowHandle
 if ($h -eq [IntPtr]::Zero) { Fail "the game has no main window" }
 if ([DdFocus]::GetForegroundWindow() -eq $h) { "already in front; nothing done"; exit 0 }
-$idle = [DdFocus]::IdleMs()
-if ($idle -lt 120000) { Fail "user input $idle ms ago (need 120 s idle)" }
-$prev = Get-Content $actLog -Tail 500 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(\d+) FOCUS ' } | Select-Object -Last 1
-if ($prev -and (NowMs) - [int64](($prev -split ' ')[0]) -lt 600000) { Fail "focus was used less than 10 minutes ago" }
-try { Log "FOCUS reason=$($r -replace '[\r\n]', ' ')" } catch { Fail "cannot write $actLog; nothing done" }
+function CheckIdle {
+  $idle = [DdFocus]::IdleMs()
+  if ($idle -lt 0) { Fail "cannot read the last input time (GetLastInputInfo failed)" }
+  if ($idle -lt 120000) { Fail "user input $idle ms ago (need 120 s idle)" }
+}
+CheckIdle
+# The 10-minute limit uses a dedicated state file (time of the last use),
+# not a tail of the actions log; an unreadable state file refuses.
+$state = Join-Path $watch "focus.last"
+if (Test-Path $state) {
+  $lastUse = 0L
+  if (-not [int64]::TryParse((Get-Content $state -Raw -ErrorAction SilentlyContinue).Trim(), [ref]$lastUse)) { Fail "cannot read $state" }
+  if ((NowMs) - $lastUse -lt 600000) { Fail "focus was used less than 10 minutes ago" }
+}
+try {
+  Set-Content -Path $state -Value (NowMs) -ErrorAction Stop
+  Log "FOCUS reason=$($r -replace '[\r\n]', ' ')"
+} catch { Fail "cannot write $state or $actLog; nothing done" }
 # SW_RESTORE (9) only when minimized: restores the previous size/position.
-if ([DdFocus]::IsIconic($h)) { [DdFocus]::ShowWindow($h, 9) | Out-Null; Start-Sleep -Milliseconds 400 }
+if ([DdFocus]::IsIconic($h)) {
+  if (Test-Path (Join-Path $watch "STOP")) { Fail "STOP file present" }
+  CheckIdle
+  [DdFocus]::ShowWindow($h, 9) | Out-Null; Start-Sleep -Milliseconds 400
+}
+# Right before the call: STOP and the idle gate again.
+if (Test-Path (Join-Path $watch "STOP")) { Fail "STOP file present" }
+CheckIdle
 [DdFocus]::SetForegroundWindow($h) | Out-Null
 Start-Sleep -Milliseconds 300
 $ok = [DdFocus]::GetForegroundWindow() -eq $h
