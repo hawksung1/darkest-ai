@@ -1,8 +1,7 @@
 # Live-run checklist (advice mode, spare slot)
 
-Status: preparation only. **Nothing here runs until the user accepts D-061**
-(the PC helpers as the authorized one-action-per-call tools; it is
-"proposed, pending the user"). This lists the remaining live items from
+Status: D-061 (the PC helpers as the authorized one-action-per-call tools)
+was accepted by the user on 2026-12-12; runs follow this list. This lists the remaining live items from
 play-test 6d/6e (`advice-mode-playtest.md`), with exact commands, expected
 output and abort conditions.
 
@@ -18,7 +17,6 @@ Paths below use `%USERPROFILE%\dd-watch` (outside the repo, never committed).
 ## 0. Before anything
 
 **Stop at once if any of these holds:**
-- D-061 is not accepted by the user.
 - Someone other than us is using the PC: last input not ours and < 60 s ago, or another window is in front.
 - `%USERPROFILE%\dd-watch\STOP` exists.
 - The game shows the title, profile or menu screen.

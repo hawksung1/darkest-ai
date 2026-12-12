@@ -1,8 +1,8 @@
 # PC helpers for live play-tests
 
 PowerShell helpers for the advice-mode play-tests on the test PC
-(`docs/research/advice-mode-playtest.md`). D-061 (proposed, pending the user)
-would make them the authorized one-action-per-call PC tools of D-052/D-060. They are not part of the
+(`docs/research/advice-mode-playtest.md`). They are the authorized one-action-per-call PC tools of D-052/D-060
+(D-061, accepted by the user 2026-12-12). They are not part of the
 product, and the release zip does not include them.
 
 **`act2.ps1` is the only input gate.** Every input (mouse clicks only) goes
