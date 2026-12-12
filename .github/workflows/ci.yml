@@ -54,6 +54,15 @@ jobs:
           if git grep -nE "\bSetWindowsHookEx[AW]?\b" "${ex[@]}" ':!crates/dd-ui/src/win32/safety.rs'; then
             echo "::error::SetWindowsHookEx outside crates/dd-ui/src/win32/safety.rs"; bad=1
           fi
+          # D-062: bringing a window to the front only in the focus helper.
+          if git grep -nE "\b(SetForegroundWindow|BringWindowToTop|SwitchToThisWindow|SetActiveWindow|AllowSetForegroundWindow|LockSetForegroundWindow|SetFocus)\b" "${ex[@]}" ':!tools/pc-helpers/focus.ps1'; then
+            echo "::error::focus-changing call outside tools/pc-helpers/focus.ps1"; bad=1
+          fi
+          # ShowWindow: the focus helper (restore the game), and the overlay's
+          # own window in dd-ui win32.rs (show without activation / hide).
+          if git grep -nE "\bShowWindow(Async)?\b" "${ex[@]}" ':!tools/pc-helpers/focus.ps1' ':!crates/dd-ui/src/win32.rs'; then
+            echo "::error::ShowWindow outside tools/pc-helpers/focus.ps1 and crates/dd-ui/src/win32.rs"; bad=1
+          fi
           exit $bad
       # The PC helpers must at least parse (they cannot run on CI).
       - if: matrix.os == 'windows-latest'

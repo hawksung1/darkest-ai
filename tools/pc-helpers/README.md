@@ -27,6 +27,7 @@ No loops and no auto-follow: a helper never plays the advisor's choice by itself
 | script | what |
 |---|---|
 | `act2.ps1` | one click (optionally a second click: skill, then target) on the game, then a screenshot |
+| `focus.ps1` | D-062: brings the game window to the front (restore if minimized; no input, no move/resize) when the user has been idle >= 120 s, at most once per 10 min, with a reason; then `act2.ps1` can act |
 | `turn.ps1` | one battle action (skill slot + target) through `act2.ps1`; logs the advice shown before the click, the action taken and the reason |
 | `latency.ps1` | read-only: turn start to advice (median/p95), click to turn start, correct-hero rate per record |
 
@@ -34,5 +35,6 @@ CI forbids input-sending calls everywhere, with two narrow exemptions:
 
 - `mouse_event` and `SetCursorPos` are allowed only in `tools/pc-helpers/act2.ps1`.
 - `SetWindowsHookEx*` is allowed only in `crates/dd-ui/src/win32/safety.rs`, the emergency-stop keyboard hook, which only listens.
+- `SetForegroundWindow` and the other focus-changing calls (`BringWindowToTop`, `SwitchToThisWindow`, `SetActiveWindow`, `AllowSetForegroundWindow`, `LockSetForegroundWindow`, `SetFocus`) are allowed only in `tools/pc-helpers/focus.ps1`. `ShowWindow` is allowed only there and in `crates/dd-ui/src/win32.rs`, for the overlay's own window.
 
 `SendInput`, `keybd_event`, `PostMessage*`, `SendMessage*` (including `SendMessageTimeout*`), `SendNotifyMessage*`, `PostThreadMessage*`, and in scripts `SendKeys`, `SendWait` and `WScript.Shell` are allowed nowhere. Neither is any DllImport `EntryPoint =` renaming, nor `[Cursor]::Position`, UI Automation (`InvokePattern`, `UIAutomation`), `AppActivate`, or input tools (`nircmd`, AutoHotkey / `.ahk`, `xdotool`). The names are matched as bare identifiers with word boundaries, so imports, aliases and comments count too.

@@ -2,6 +2,9 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-12 D-062 accepted: a narrow focus helper for live play-tests
+- [meaning][user-approved] In the head session on 2026-12-12 the user wrote at 19:58 KST "포커스 안두고는 게임 테스트 못해" (translation: "I can't test the game without putting focus on it") and at 19:59 KST "안전규칙을 내가 허용해줄께" (translation: "I'll allow the safety rule"), after the head explained that the helpers only click when the game is already in front and that a focus-taking tool had been blocked. Recorded as D-062: `tools/pc-helpers/focus.ps1` may bring the game window to the front (restore if minimized, `SetForegroundWindow`), no key or mouse input, never moves or resizes it, only with no STOP file, the verified game image, the user idle >= 120 s, at most once per 10 minutes, with a logged reason. It covers only this focus helper; every other safety rule stays. CI allows focus-changing calls only in `focus.ps1` (`ShowWindow` also in the overlay's own `dd-ui/src/win32.rs`).
+
 ## 2026-12-12 D-058 accepted: HUD/control hotkeys on F7-F11
 - [meaning][user-approved] The user accepted D-058 as proposed in the head session on 2026-12-12 at 15:45 KST. Verbatim reply (Korean, quoted data): "알아서 결정해서 가라니까"; translation: "decide on your own and go, I said". It answered the head's question whether the proposed F-key map is OK: F7 move panel, F8 HUD on/off, F9 single-step assist, F10 auto-play toggle (confirm-gated), F11 settings, emergency stop unchanged (`Pause` under every modifier, `Ctrl+Break`, `Ctrl+Shift+Backspace`), F12 left to Steam. It covers D-058 only; the safety gate (ConfirmGate, irreversible actions need confirmation) is unchanged.
 
