@@ -7,6 +7,9 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 ### Added
 - Advice mode: second acting-hero signal (skill-bar portrait learned during the run), explicit "unsure" state that falls back to the save, screen actor timeline in the log, per-hero HP lost and death rate, precompute on a worker thread.
 
+### Changed
+- PC helpers (D-066, expires 2026-12-26): one retry after a click the game ignored (selection or info click, battle state unchanged for 2 s, identity proven before), at most once per raid write; the advisor heartbeat carries `state_sig` / `state_sig_since_ms` and the `INTENT` line `slot_live`, `agree`, `sig`, `retry`.
+
 ### Fixed
 - Advice mode: hero maximum HP now includes the max HP multipliers of the hero's quirks and diseases (game data) and the save's own `max_hp` buffs, instead of the armour value alone (crusader 33 instead of the game's 40); the simulator, the brain's observation and the screen-vs-save / first-click party check use the same maximum. Trinkets are not resolved yet and are reported in `omitted`.
 - Advice mode: afflictions and virtues the heroes already have (roster `affliction_type_id` / `virtue_type_id`, trait library) now count: max HP (every affliction -10 %), their other modelled stats for the whole battle, and the afflicted/virtuous flags; unmodelled trait buffs and affliction act-outs are listed in `omitted`. The quirk rule `no_trinkets` is evaluated from the equipped trinkets. Correction: the live crusader's 40 max HP came from the `natural` quirk (+20 % without trinkets), not from a district buff plus `tough` as first read; the highwayman's and plague doctor's lower maxima came from `fearful`.

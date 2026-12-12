@@ -99,6 +99,11 @@ jobs:
         name: PC helpers first-click tests
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File tools/pc-helpers/tests/firstclick.tests.ps1
+      # D-066 no-op click retry rule of the PC helpers.
+      - if: matrix.os == 'windows-latest'
+        name: PC helpers no-op retry tests
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File tools/pc-helpers/tests/noop.tests.ps1
       # The PC helpers must at least parse (they cannot run on CI).
       - if: matrix.os == 'windows-latest'
         name: PC helpers parse

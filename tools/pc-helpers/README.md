@@ -100,3 +100,12 @@ What the identity proof rests on (review of #29): with the 6-hour limit, the rai
 - the strict party match against profile_1's save is stable (hero count, HP within 0.05, the acting hero, 5 heartbeats on an unchanged state).
 
 profile_1 being idle since the start is consistent with a battle waiting for its first action. It does not prove more.
+
+**One retry after a click the game ignored (D-066, expires 2026-12-26).** Every hero action writes the raid file, so the helpers refuse every action until the watched slot's raid file has been written after our previous action (D-061). A click the game ignores writes nothing: a skill click alone, or a target-only click when no skill was selected (live run 2026-12-13: the reader took a gold skill frame for a selection, and the target-only click only opened the enemy panel). Without a retry rule, that blocks every later click. `act2.ps1` now allows ONE retry (`noop.ps1`, tests in `tests/noop.tests.ps1`) when all of these hold:
+- the previous call's `INTENT` line records `slot_live=True` and `agree=True`: identity was already proven by an earlier raid write. Never after a first-click (D-064) action.
+- the previous call was a selection or info click: either a single click that ended with `DONE` (`x2=-1`), or a skill-then-target call that stopped after `STEP` (`ABORTED`, no `DONE`). A completed skill-then-target call never qualifies.
+- the advisor's `state_sig` equals the `sig=` recorded in that `INTENT` line, and `state_sig_since_ms` is at or before that `INTENT`. The signature covers the screen's context, HP bars (5 % steps) and debounced acting hero, plus the save's state hash; it leaves out the selected skill and the right-hand panel. The previous call also ended at least 2 s ago.
+- no `INTENT ... retry=1` line since the slot's last raid write (at most one retry per write).
+- every other gate: STOP file, reason, 5 s spacing, caps, battle screen only, `agree` now, verified advisor build.
+
+The retry's `INTENT` line logs `retry=1`. `act_msg.ps1` (D-063 experiment) has no retry.

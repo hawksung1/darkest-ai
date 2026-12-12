@@ -80,6 +80,9 @@ public class DdInput {
 $watch = Join-Path $env:USERPROFILE "dd-watch"
 $actLog = Join-Path $watch "actions.log"
 . (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "firstclick.ps1")
+. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "noop.ps1")
+$script:noopRetry = $false
+$script:hb = $null
 function NowMs { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 $script:intent = $false
 function Fail($why) {
@@ -172,8 +175,17 @@ function Heartbeat {
   # slot must have been written again, else the game is not playing it.
   $prevDone = LastDoneOnly
   if ($prevDone -gt 0 -and ($null -eq $j.raid_mtime_ms -or [int64]$j.raid_mtime_ms -le $prevDone)) {
-    Fail "no raid write of the watched slot since our previous action"
+    # D-066 (expires 2026-12-26): ONE retry after a click the game ignored
+    # (noop.ps1 lists the conditions). Granted once per call: this call's
+    # own second click re-checks without asking again.
+    if (-not $script:noopRetry) {
+      if ($firstClick) { Fail "no raid write of the watched slot since our previous action" }
+      $why = Test-NoopRetry (ActLines) $j (NowMs)
+      if ($why) { Fail "no raid write of the watched slot since our previous action (D-066 retry refused: $why)" }
+      $script:noopRetry = $true
+    }
   }
+  $script:hb = $j
   if (-not $firstClick -and ($j.agree -ne $true -or $null -eq $j.agree_age_ms -or [int64]$j.agree_age_ms -gt 10000)) { Fail "the party on screen does not match the watched slot (agree false or older than 10 s)" }
   $adv = Get-Process -Id ([int]$j.pid) -ErrorAction SilentlyContinue
   if (-not $adv -or $adv.Name -ne "dd-advisor") { Fail "heartbeat process is not a running dd-advisor" }
@@ -259,7 +271,11 @@ if ($a -ne "shot") {
   if ($recent -contains $r.ToLowerInvariant()) { Fail "the same reason was used for one of the last 10 actions; give this action's own reason" }
   Checks $h $true
   $script:callStartMs = NowMs
-  try { Log "INTENT $a first_click=$([bool]$script:firstClickUsed) x=$x y=$y x2=$x2 y2=$y2 label=$name reason=$($r -replace '[\r\n]', ' ')" }
+  # slot_live, agree and the battle-state signature at send time, and
+  # whether this call is a D-066 retry (noop.ps1 reads them back).
+  $sig = if ($script:hb -and $script:hb.state_sig) { $script:hb.state_sig } else { "none" }
+  $intentLine = "INTENT $a first_click=$([bool]$script:firstClickUsed) x=$x y=$y x2=$x2 y2=$y2 slot_live=$([bool]($script:hb.slot_live -eq $true)) agree=$([bool]($script:hb.agree -eq $true)) sig=$sig retry=$([int]$script:noopRetry) label=$name reason=$($r -replace '[\r\n]', ' ')"
+  try { Log $intentLine }
   catch { Fail "cannot write $actLog; nothing sent" }
   $script:intent = $true
   switch ($a) {
