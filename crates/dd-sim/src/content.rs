@@ -549,6 +549,12 @@ pub struct Content {
     pub quirk_max_hp_rules: BTreeMap<String, Vec<RuledMaxHp>>,
     /// Overstress traits (afflictions and virtues) by id.
     pub traits: BTreeMap<String, TraitDef>,
+    /// Monster max HP modifier of campaign modes with an override layer,
+    /// keyed by the save's `game_mode` (`new_game_plus_monster_max_hp_modifier`
+    /// of `bloodmoon` / `new_game_plus`, 0.2 in the install). Empty after
+    /// [`Content::from_game_data`] (the loader skips `modes/`); the caller
+    /// fills it from `dd_data::mode_monster_max_hp_modifiers`.
+    pub mode_monster_max_hp: BTreeMap<String, f32>,
 }
 
 /// A max HP multiplier that applies only under a buff rule.
@@ -593,6 +599,18 @@ impl Content {
             .into_iter()
             .filter_map(|q| self.quirk_max_hp.get(q))
             .sum()
+    }
+
+    /// Monster max HP modifier for a profile's `game_mode`: 0 for `darkest`
+    /// and `radiant` (no override layer; [unverified] that the base
+    /// `rules.json` value does not apply there), the mode's value for
+    /// `bloodmoon` / `new_game_plus`, `None` when the mode is unknown or
+    /// missing (the caller reports it).
+    pub fn monster_max_hp_modifier(&self, game_mode: Option<&str>) -> Option<f32> {
+        match game_mode? {
+            "darkest" | "radiant" => Some(0.0),
+            m => self.mode_monster_max_hp.get(m).copied(),
+        }
     }
 
     /// Max HP multiplier of the given quirks' rule-bound buffs whose rule
@@ -713,6 +731,7 @@ impl Content {
             quirk_max_hp,
             quirk_max_hp_rules,
             traits,
+            mode_monster_max_hp: BTreeMap::new(),
         }
     }
 

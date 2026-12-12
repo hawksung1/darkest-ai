@@ -618,7 +618,11 @@ impl Session {
         let t0 = Instant::now();
         let data = dd_data::load_dir(&args.game_dir)
             .map_err(|e| format!("game data at {}: {e}", args.game_dir.display()))?;
-        let content = Content::from_game_data(&data, SimRules::fallback());
+        let mut content = Content::from_game_data(&data, SimRules::fallback());
+        content.mode_monster_max_hp = dd_data::mode_monster_max_hp_modifiers(&args.game_dir)
+            .into_iter()
+            .map(|(k, v)| (k, v as f32))
+            .collect();
         eprintln!(
             "game data loaded in {:.1} s ({} heroes, {} monsters)",
             t0.elapsed().as_secs_f32(),

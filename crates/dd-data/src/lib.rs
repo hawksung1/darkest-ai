@@ -46,6 +46,7 @@ pub use diag::{
 };
 pub use loader::{
     GameData, INSTALL_DIR_ENV, LoadOptions, default_install_dir, load_dir, load_dir_with,
+    mode_monster_max_hp_modifiers,
 };
 pub use probe::{ProbeOptions, ProbeReport, Verdict, probe};
 pub use summary::SummaryOptions;

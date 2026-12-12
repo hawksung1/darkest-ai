@@ -133,6 +133,7 @@ fn snapshot() -> BattleSnapshot {
         raid_build: None,
         roster_build: None,
         issues: Vec::new(),
+        game_mode: None,
     }
 }
 
@@ -955,4 +956,58 @@ fn no_trinkets_rule_and_unknown_trait_effects_are_handled() {
         live.omitted
             .contains(&"affliction/virtue effects (partial)")
     );
+}
+
+// ------------------------------------------------- monster HP by mode ----
+
+/// The live run of 2026-12-13 was on a `bloodmoon` profile: skeletons with
+/// 15 max HP in the data showed 18 in the game (modifier 0.2 of the mode's
+/// rules). Synthetic grunts (15 in the data) stand in for them.
+#[test]
+fn enemy_max_hp_follows_the_profile_mode() {
+    let mut c = synthetic::content();
+    c.mode_monster_max_hp.insert("bloodmoon".into(), 0.2);
+    let mut snap = snapshot();
+    snap.enemies[0].hp = Some(5.0);
+    snap.game_mode = Some("bloodmoon".into());
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[SIDE], 18);
+    assert_eq!(live.state.hp[SIDE], 5);
+    assert!(!live.omitted.contains(&"monster HP mode scaling"));
+    assert!(live.omitted.contains(&"summoned monster HP mode scaling"));
+    // The screen check uses the same maximum: 5/18 on the bar agrees.
+    let mut r = screen_read(2, None);
+    r.hero_hp = [None; 4];
+    r.enemy_hp = [Some(5.0 / 18.0), None, None, None];
+    let chk = screen_vs_save(&c, &snap, &r);
+    assert_eq!(chk.hp.len(), 1);
+    assert_eq!(chk.hp_mismatches, 0, "{:?}", chk.hp);
+    // Darkest: data value, nothing omitted for the mode.
+    snap.game_mode = Some("darkest".into());
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[SIDE], 15);
+    assert!(!live.omitted.iter().any(|o| o.contains("HP mode scaling")));
+    // Unknown or unread mode: data value, reported.
+    for mode in [None, Some("stygian_x")] {
+        snap.game_mode = mode.map(str::to_owned);
+        let live = battle_state(&c, &snap, 1).expect("builds");
+        assert_eq!(live.state.max_hp[SIDE], 15);
+        assert!(live.omitted.contains(&"monster HP mode scaling"));
+    }
+    // A bloodmoon profile whose mode layer was not found: unknown too.
+    let plain = synthetic::content();
+    snap.game_mode = Some("bloodmoon".into());
+    let live = battle_state(&plain, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[SIDE], 15);
+    assert!(live.omitted.contains(&"monster HP mode scaling"));
+}
+
+#[test]
+fn enemy_max_hp_rounds_and_stays_positive() {
+    use dd_app::live::enemy_max_hp;
+    assert_eq!(enemy_max_hp(15, Some(0.2)), 18);
+    assert_eq!(enemy_max_hp(8, Some(0.2)), 10); // 9.6
+    assert_eq!(enemy_max_hp(15, None), 15);
+    assert_eq!(enemy_max_hp(1, Some(-5.0)), 1);
+    assert_eq!(enemy_max_hp(15, Some(f32::NAN)), 15);
 }

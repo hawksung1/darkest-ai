@@ -295,6 +295,10 @@ pub struct BattleSnapshot {
     pub roster_build: Option<u16>,
     /// What could not be joined or looked inconsistent.
     pub issues: Vec<SnapshotIssue>,
+    /// `persist.game` `game_mode` of the profile (`darkest`, `radiant`,
+    /// `bloodmoon`, ...), when the caller read that file
+    /// ([`BattleSnapshot::with_game_mode`]); it scales monster max HP.
+    pub game_mode: Option<String>,
 }
 
 impl BattleSnapshot {
@@ -447,7 +451,15 @@ impl BattleSnapshot {
             raid_build: None,
             roster_build: None,
             issues,
+            game_mode: None,
         }
+    }
+
+    /// Record the profile's `game_mode` (from `persist.game`).
+    #[must_use]
+    pub fn with_game_mode(mut self, game_mode: Option<&str>) -> Self {
+        self.game_mode = game_mode.map(str::to_owned);
+        self
     }
 
     /// Record the builds of the documents the views were made from.
