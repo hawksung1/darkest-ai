@@ -138,17 +138,91 @@ pub const MIN_AGREEING_NARROWS: u32 = 3;
 /// unreadable). Returns that value. One candidate is the old "unique
 /// address" case and needs no narrows beyond the one that made it unique.
 pub fn agreed_value(readings: &[Option<f32>], narrows: u32, tol: f32) -> Option<f32> {
+    agreed_after(readings, narrows, MIN_AGREEING_NARROWS, tol)
+}
+
+/// [`agreed_value`] with an explicit number of HP changes the copies must
+/// have followed (`min_narrows`; one copy needs none).
+pub fn agreed_after(
+    readings: &[Option<f32>],
+    narrows: u32,
+    min_narrows: u32,
+    tol: f32,
+) -> Option<f32> {
     let first = (*readings.first()?)?;
     if readings.len() > MAX_AGREEING_COPIES {
         return None;
     }
-    if readings.len() > 1 && narrows < MIN_AGREEING_NARROWS {
+    if readings.len() > 1 && narrows < min_narrows {
         return None;
     }
     readings
         .iter()
         .all(|r| r.is_some_and(|v| (v - first).abs() <= tol))
         .then_some(first)
+}
+
+/// Whether one hero's memory copies are trusted (review of PR #14).
+///
+/// * From a value scan: located after [`MIN_AGREEING_NARROWS`] HP changes
+///   with agreeing copies (one copy: after the change that left it alone).
+/// * From a signature re-find with one hit: located at once. With several
+///   hits: they start at 0 changes followed and need at least one real HP
+///   change from the save, all copies following it, before they count.
+/// * Copies that stop agreeing (or become unreadable) are no longer
+///   trusted: the hero is unlocated again and needs one more HP change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeroTrack {
+    pub narrows: u32,
+    pub min_narrows: u32,
+    pub located: bool,
+}
+
+impl HeroTrack {
+    pub fn scanned() -> HeroTrack {
+        HeroTrack {
+            narrows: 0,
+            min_narrows: MIN_AGREEING_NARROWS,
+            located: false,
+        }
+    }
+
+    pub fn refound(hits: usize) -> HeroTrack {
+        HeroTrack {
+            narrows: 0,
+            min_narrows: 1,
+            located: hits == 1,
+        }
+    }
+
+    /// The save reported an HP change and the candidates were narrowed to
+    /// those holding the new value (`readings` of the survivors). Returns
+    /// true when the hero has just become located.
+    pub fn on_hp_change(&mut self, readings: &[Option<f32>], tol: f32) -> bool {
+        self.narrows += 1;
+        if self.located {
+            return false;
+        }
+        self.located = agreed_after(readings, self.narrows, self.min_narrows, tol).is_some();
+        self.located
+    }
+
+    /// The hero's HP from memory now, if located and the copies agree;
+    /// disagreeing copies unlocate the hero.
+    pub fn read(&mut self, readings: &[Option<f32>], tol: f32) -> Option<f32> {
+        if !self.located {
+            return None;
+        }
+        let v = agreed_after(readings, u32::MAX, 0, tol);
+        if v.is_none() {
+            *self = HeroTrack {
+                narrows: 0,
+                min_narrows: 1,
+                located: false,
+            };
+        }
+        v
+    }
 }
 
 /// A byte pattern with wildcards (`None`), e.g. from "48 8B ?? 10".
@@ -359,6 +433,38 @@ mod tests {
         // Too many copies: not narrowed enough.
         assert_eq!(agreed_value(&[Some(1.0); 5], 9, tol), None);
         assert_eq!(agreed_value(&[], 9, tol), None);
+    }
+
+    #[test]
+    fn refound_copies_need_a_real_hp_change_and_disagreement_unlocates() {
+        let tol = 0.001;
+        // One re-found hit: trusted at once.
+        let mut one = HeroTrack::refound(1);
+        assert!(one.located);
+        assert_eq!(one.read(&[Some(20.0)], tol), Some(20.0));
+        // Two re-found hits holding the save's hp: not yet trusted.
+        let mut two = HeroTrack::refound(2);
+        assert!(!two.located);
+        assert_eq!(two.read(&[Some(20.0), Some(20.0)], tol), None);
+        // After one HP change both copies followed: trusted.
+        assert!(two.on_hp_change(&[Some(14.0), Some(14.0)], tol));
+        assert_eq!(two.read(&[Some(14.0), Some(14.0)], tol), Some(14.0));
+        // The copies disagree: unlocated, and one more change is needed.
+        assert_eq!(two.read(&[Some(14.0), Some(9.0)], tol), None);
+        assert!(!two.located);
+        assert_eq!(two.narrows, 0);
+        assert!(two.on_hp_change(&[Some(9.0), Some(9.0)], tol));
+        // From a scan: three changes before copies count.
+        let mut s = HeroTrack::scanned();
+        assert!(!s.on_hp_change(&[Some(3.0), Some(3.0)], tol));
+        assert!(!s.on_hp_change(&[Some(2.0), Some(2.0)], tol));
+        assert!(s.on_hp_change(&[Some(1.0), Some(1.0)], tol));
+        // A scan narrowed to one address after one change: trusted.
+        let mut u = HeroTrack::scanned();
+        assert!(u.on_hp_change(&[Some(5.0)], tol));
+        // Nothing left: not located.
+        let mut e = HeroTrack::scanned();
+        assert!(!e.on_hp_change(&[], tol));
     }
 
     /// The same value in two places that move together (scan, narrowing,

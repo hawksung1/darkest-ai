@@ -246,6 +246,12 @@ fn spawn_precompute(
     let (tx, jobs) = std::sync::mpsc::channel::<PrecomputeJob>();
     let (res_tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        // Background priority: precompute is speculative and must never
+        // slow the game or the overlay (review follow-up).
+        #[cfg(any(windows, feature = "win32-typecheck"))]
+        if !dd_ui::win32::lower_current_thread_priority() {
+            eprintln!("warning: precompute thread priority not lowered");
+        }
         let brain = RuleBrain::default();
         while let Ok(mut job) = jobs.recv() {
             // Only the newest job matters.

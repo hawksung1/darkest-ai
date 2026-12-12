@@ -33,13 +33,16 @@ jobs:
       - if: matrix.os == 'ubuntu-latest'
         run: cargo clippy -p dd-ui -p dd-app -p dd-memscan -p dd-save --features dd-ui/win32-typecheck,dd-app/win32-typecheck,dd-memscan/win32-typecheck,dd-save/win32-typecheck --all-targets -- -D warnings
       - run: cargo test --workspace --locked
-      # Input-sending calls only in the PC helpers and the gated actuator
-      # (review P15): nothing else in the repo may synthesize input.
+      # Input-sending and input-hooking calls (review P15) are allowed only in
+      # two named files: the PC helpers' single input gate, and the
+      # emergency-stop keyboard hook (it listens, never sends). Anything else
+      # that synthesizes input needs a new named exemption with security
+      # sign-off.
       - if: matrix.os == 'ubuntu-latest'
-        name: input-sending calls stay in tools/pc-helpers and dd-ui control
+        name: input-sending calls only in the named files
         run: |
-          if git grep -nE "(mouse_event|keybd_event|SendInput|SetCursorPos|PostMessage[AW]?|SendMessage[AW]?)[[:space:]]*\(" -- . ':!tools/pc-helpers/' ':!crates/dd-ui/src/control/' ':!*.md' ':!.github/'; then
-            echo "::error::input-sending call outside tools/pc-helpers and crates/dd-ui/src/control"; exit 1
+          if git grep -nE "\b(mouse_event|keybd_event|SendInput|SetCursorPos|PostMessage[AW]?|SendMessage(Timeout)?[AW]?|SendNotifyMessage[AW]?|PostThreadMessage[AW]?|SetWindowsHookEx[AW]?)[[:space:]]*\(|SendKeys|SendWait|WScript\.Shell" -- . ':!*.md' ':!.github/' ':!tools/pc-helpers/act2.ps1' ':!crates/dd-ui/src/win32/safety.rs'; then
+            echo "::error::input-sending or hooking call outside tools/pc-helpers/act2.ps1 and crates/dd-ui/src/win32/safety.rs"; exit 1
           fi
       # The PC helpers must at least parse (they cannot run on CI).
       - if: matrix.os == 'windows-latest'
@@ -53,6 +56,16 @@ jobs:
             if ($errs) { $errs | ForEach-Object { Write-Host "::error::$($_.Extent.File):$($_.Extent.StartLineNumber) $($_.Message)" }; $bad = 1 }
           }
           exit $bad
+      # The release binaries must never enable dd-save's `test-profile-0`
+      # (it unlocks the user's real campaign slot for tests only).
+      - name: test-profile-0 is not in the release feature set
+        shell: bash
+        run: |
+          for p in dd-app dd-data dd-save dd-memscan; do
+            if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "test-profile-0"; then
+              echo "::error::$p enables dd-save/test-profile-0 in a normal (non-dev) build"; exit 1
+            fi
+          done
       # Windows is the product target: build the shipped exe and the verification tools.
       - if: matrix.os == 'windows-latest'
         run: cargo build --release --locked -p dd-app -p dd-data -p dd-save -p dd-memscan

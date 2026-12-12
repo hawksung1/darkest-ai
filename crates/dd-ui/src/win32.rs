@@ -347,6 +347,17 @@ pub fn primary_monitor_rect() -> Option<ScreenRect> {
     primary_monitor().map(|(r, _)| r)
 }
 
+/// Lowers the calling thread to below-normal priority, so background work
+/// (the advisor's precompute) never competes with the game or the overlay.
+/// Returns false if Windows refused.
+pub fn lower_current_thread_priority() -> bool {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+    };
+    // SAFETY: pseudo-handle of the calling thread; no memory is passed.
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) != 0 }
+}
+
 /// Reads a system font with Hangul (Malgun Gothic) for the Korean
 /// catalog, if present. Read-only; never shipped.
 pub fn system_hangul_font() -> Option<Vec<u8>> {

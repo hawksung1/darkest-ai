@@ -237,7 +237,9 @@ fn run(
                         .map(f32::from_le_bytes)
                 })
                 .collect();
-            let ok = dd_memscan::agreed_value(&readings, dd_memscan::MIN_AGREEING_NARROWS, 0.001)
+            // All hits must hold the save's hp now (agreement only; trust
+            // comes later, see `HeroTrack::refound`).
+            let ok = dd_memscan::agreed_after(&readings, 0, 0, 0.001)
                 .zip(values[i])
                 .is_some_and(|(m, s)| (m - s).abs() <= 0.001);
             emit(format!(
@@ -293,19 +295,14 @@ fn run(
     let mut last_hp = hp0.clone();
     let mut last_mtime = mtime;
     let mut mem_seen: Vec<Option<(f32, SystemTime)>> = vec![None; hp0.len()];
-    // HP changes each hero's candidates have followed, and whether the
-    // hero is located (one address, or agreeing copies).
-    let mut narrows: Vec<u32> = pre
+    // Trust per hero (one address, or agreeing copies), see `HeroTrack`.
+    let mut track: Vec<dd_memscan::HeroTrack> = pre
         .iter()
-        .map(|p| {
-            if p.is_some() {
-                dd_memscan::MIN_AGREEING_NARROWS
-            } else {
-                0
-            }
+        .map(|p| match p {
+            Some(a) => dd_memscan::HeroTrack::refound(a.len()),
+            None => dd_memscan::HeroTrack::scanned(),
         })
         .collect();
-    let mut located: Vec<bool> = pre.iter().map(Option::is_some).collect();
     let start = Instant::now();
     let mut last_save_poll = Instant::now();
     while start.elapsed() < dur {
@@ -314,11 +311,20 @@ fn run(
             break;
         }
         for (i, c) in cands.iter().enumerate() {
-            if !located[i] {
+            if !track[i].located {
                 continue;
             }
             let readings: Vec<Option<f32>> = c.iter().map(|&a| read(a)).collect();
-            if let Some(v) = dd_memscan::agreed_value(&readings, narrows[i], 1e-3)
+            let v = track[i].read(&readings, 1e-3);
+            if v.is_none() {
+                emit(format!(
+                    "{{\"kind\":\"unlocated\",\"hero_guid\":{},\"copies\":{}}}",
+                    guids[i],
+                    c.len()
+                ));
+                mem_seen[i] = None;
+            }
+            if let Some(v) = v
                 && mem_seen[i].is_none_or(|(old, _)| (old - v).abs() > 1e-3)
             {
                 let now = SystemTime::now();
@@ -348,19 +354,16 @@ fn run(
                         let (Some(v), Some(old)) = (by_guid(&hp, g), by_guid(&last_hp, g)) else {
                             continue;
                         };
-                        if (v - old).abs() > 1e-3 && !located[i] && !c.is_empty() {
+                        if (v - old).abs() > 1e-3 && !track[i].located && !c.is_empty() {
                             let before = c.len();
                             c.retain(|&a| read(a).is_some_and(|x| (x - v).abs() <= 0.001));
-                            narrows[i] += 1;
                             let readings: Vec<Option<f32>> = c.iter().map(|&a| read(a)).collect();
-                            let now_located =
-                                dd_memscan::agreed_value(&readings, narrows[i], 1e-3).is_some();
+                            let now_located = track[i].on_hp_change(&readings, 1e-3);
                             emit(format!(
                                 "{{\"kind\":\"narrow\",\"hero_guid\":{g},\"hp\":{v},\"from\":{before},\"to\":{}}}",
                                 c.len()
                             ));
                             if now_located {
-                                located[i] = true;
                                 let region = proc_.around(c[0], 64, 64);
                                 let sig = region
                                     .as_ref()
@@ -388,7 +391,7 @@ fn run(
                                 emit(format!(
                                     "{{\"kind\":\"located\",\"hero_guid\":{g},\"copies\":{},\"narrows\":{},\"near_f32\":{{{}}}}}",
                                     c.len(),
-                                    narrows[i],
+                                    track[i].narrows,
                                     near.join(",")
                                 ));
                                 if let Some(p) = sig {
