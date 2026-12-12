@@ -212,6 +212,10 @@ pub struct SnapshotHero {
     pub quirks: Vec<String>,
     /// Ids of the equipped trinkets from the roster.
     pub trinkets: Vec<String>,
+    /// `affliction_type_id` from the roster when not empty (`fearful`, ...).
+    pub affliction: Option<String>,
+    /// `virtue_type_id` from the roster when not empty (`stalwart`, ...).
+    pub virtue: Option<String>,
     /// `skills.selected_combat_skills`: equipped skill ids with their stored
     /// upgrade level, in stored order (empty without a roster entry).
     pub combat_skills: Vec<(String, Option<i32>)>,
@@ -352,6 +356,14 @@ impl BattleSnapshot {
                         trinkets: hero
                             .map(|h| h.trinket_ids().into_iter().map(str::to_owned).collect())
                             .unwrap_or_default(),
+                        affliction: hero
+                            .and_then(|h| h.affliction_type_id())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
+                        virtue: hero
+                            .and_then(|h| h.virtue_type_id())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned),
                         combat_skills: hero
                             .map(|h| {
                                 h.combat_skills()
@@ -517,6 +529,8 @@ mod tests {
             armour_rank: Some(0),
             quirks: Vec::new(),
             trinkets: Vec::new(),
+            affliction: None,
+            virtue: None,
             combat_skills: Vec::new(),
         }
     }

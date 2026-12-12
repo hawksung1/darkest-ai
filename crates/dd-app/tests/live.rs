@@ -35,6 +35,8 @@ fn hero(index: usize, guid: i32, class: &str, skills: &[&str], hp: f32, init: f3
         armour_rank: Some(0),
         quirks: Vec::new(),
         trinkets: Vec::new(),
+        affliction: None,
+        virtue: None,
         combat_skills: skills.iter().map(|s| ((*s).to_owned(), Some(0))).collect(),
     }
 }
@@ -692,7 +694,14 @@ fn hp_content() -> Content {
      {"id": "syn_maxhp_up", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.1, "rule_type": "always"},
      {"id": "syn_maxhp_down", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": -0.1, "rule_type": "always"},
      {"id": "syn_maxhp_bit", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": -0.05, "rule_type": "always"},
-     {"id": "syn_maxhp_lit", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.5, "rule_type": "lightabove", "rule_data": {"float": 75, "string": ""}}
+     {"id": "syn_maxhp_lit", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.5, "rule_type": "lightabove", "rule_data": {"float": 75, "string": ""}},
+     {"id": "syn_maxhp_bare", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.2, "rule_type": "no_trinkets", "is_false_rule": false, "rule_data": {"float": 0, "string": ""}},
+     {"id": "syn_stun_down", "stat_type": "resistance", "stat_sub_type": "stun", "amount": -0.15, "rule_type": "always"},
+     {"id": "syn_trap_down", "stat_type": "resistance", "stat_sub_type": "trap", "amount": -0.15, "rule_type": "always"},
+     {"id": "syn_def_up", "stat_type": "combat_stat_add", "stat_sub_type": "defense_rating", "amount": 0.1, "rule_type": "always"},
+     {"id": "syn_poison_chance", "stat_type": "poison_chance", "stat_sub_type": "", "amount": 0.1, "rule_type": "always"},
+     {"id": "syn_stun_up", "stat_type": "resistance", "stat_sub_type": "stun", "amount": 0.25, "rule_type": "always"},
+     {"id": "syn_prot_virtued", "stat_type": "combat_stat_add", "stat_sub_type": "protection_rating", "amount": 0.15, "rule_type": "virtued"}
     ]}"#;
     for b in dd_data::buffs::parse_buffs(buffs, &mut d) {
         g.buffs.insert(b.id.clone(), b);
@@ -702,10 +711,23 @@ fn hp_content() -> Content {
      {"id": "syn_fragile", "is_positive": false, "is_disease": false, "buffs": ["syn_maxhp_down"]},
      {"id": "syn_soft", "is_positive": false, "is_disease": false, "buffs": ["syn_maxhp_bit"]},
      {"id": "syn_lit", "is_positive": true, "is_disease": false, "buffs": ["syn_maxhp_lit"]},
-     {"id": "syn_runs", "is_positive": false, "is_disease": true, "buffs": ["syn_maxhp_down"], "random_chance": 1}
+     {"id": "syn_runs", "is_positive": false, "is_disease": true, "buffs": ["syn_maxhp_down"], "random_chance": 1},
+     {"id": "syn_natural", "is_positive": true, "is_disease": false, "buffs": ["syn_maxhp_bare"]}
     ]}"#;
     for q in dd_data::quirks::parse_quirks(quirks, &mut d) {
         g.quirks.insert(q.id.clone(), q);
+    }
+    // Shaped like the data's `fearful` (affliction: -10 % max HP, -15 %
+    // stun and trap resistance, +10 % dodge) and `stalwart` (virtue: +25 %
+    // stun resistance, +15 % PROT under `virtued`); `syn_odd` has a buff
+    // the simulator does not model.
+    let traits = r#"{"traits": [
+     {"id": "syn_fearful", "overstress_type": "affliction", "buff_ids": ["syn_maxhp_down", "syn_stun_down", "syn_trap_down", "syn_def_up"], "combat_start_turn_act_outs": [], "reaction_act_outs": []},
+     {"id": "syn_stalwart", "overstress_type": "virtue", "buff_ids": ["syn_stun_up", "syn_prot_virtued"], "combat_start_turn_act_outs": [], "reaction_act_outs": []},
+     {"id": "syn_odd", "overstress_type": "affliction", "buff_ids": ["syn_maxhp_down", "syn_poison_chance"], "combat_start_turn_act_outs": [], "reaction_act_outs": []}
+    ]}"#;
+    for t in dd_data::traits::parse_traits(traits, &mut d) {
+        g.traits.insert(t.id.clone(), t);
     }
     let mut c = Content::from_game_data(&g, SimRules::fallback());
     for (class, hp) in [
@@ -720,11 +742,11 @@ fn hp_content() -> Content {
     c
 }
 
-/// Wiring test shaped on the live run of 2026-12-13 (profile_1). Only the
-/// crusader's maximum (40, armour 33) and current HP (25) are observed game
-/// values; the other heroes' maxima (21, 21, 24), their current HP and all
-/// modifiers (a +10 % district buff in the save, `tough`, `fragile`,
-/// `soft`) are invented to exercise the code paths. No real save content.
+/// Wiring test of quirk and save-buff multipliers: all modifiers (a +10 %
+/// district buff in the save, `tough`, `fragile`, `soft`) are invented to
+/// exercise the code paths; the real profile_1 crusader got its 40 from the
+/// `natural` quirk (see `profile_1_shaped_party_matches_the_game_bars`).
+/// No real save content.
 fn hp_snapshot() -> BattleSnapshot {
     let mut snap = snapshot();
     let hp = [24.6, 11.0, 8.0, 7.0];
@@ -818,4 +840,119 @@ fn a_disease_the_hero_has_counts_once_and_trinkets_are_reported() {
     plain.heroes[0].quirks = vec!["syn_tough".into()];
     let omitted = battle_state(&c, &plain, 1).unwrap().omitted;
     assert!(!omitted.contains(&"quirk max HP conditions"));
+}
+
+/// Shaped like the profile_1 party of the live run of 2026-12-13 (no real
+/// save content): a crusader with a `natural`-like quirk (+20 % max HP
+/// under `no_trinkets`) and no trinkets, two `fearful`-like afflicted
+/// heroes (-10 %), one `stalwart`-like virtuous hero. The game's bars gave
+/// maxima 40 / ~20.7 / ~19.8 / 24 for current HP 24.6 / 11 / 8 / 7.
+fn profile_1_shaped() -> BattleSnapshot {
+    let mut snap = snapshot();
+    let hp = [24.6, 11.0, 8.0, 7.0];
+    for (i, h) in snap.heroes.iter_mut().enumerate() {
+        h.hp = Some(hp[i]);
+    }
+    snap.heroes[0].quirks = vec!["syn_natural".into()];
+    snap.heroes[1].affliction = Some("syn_fearful".into());
+    snap.heroes[2].affliction = Some("syn_fearful".into());
+    snap.heroes[3].virtue = Some("syn_stalwart".into());
+    snap
+}
+
+#[test]
+fn profile_1_shaped_party_matches_the_game_bars() {
+    let c = hp_content();
+    let snap = profile_1_shaped();
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    let s = &live.state;
+    // 33 x 1.2 = 39.6, 23 x 0.9 = 20.7, 22 x 0.9 = 19.8, 24.
+    assert_eq!(s.max_hp[..4], [40, 21, 20, 24]);
+    assert_eq!(s.hp[..4], [25, 11, 8, 7]);
+    assert!(s.has(1, flag::AFFLICTED) && s.has(2, flag::AFFLICTED));
+    assert!(s.has(3, flag::VIRTUOUS) && !s.has(0, flag::AFFLICTED | flag::VIRTUOUS));
+    // Modelled trait buffs are on the heroes for the whole battle: stun
+    // resistance -15 % and dodge +10 % for the afflicted, stun +25 % and
+    // PROT +15 % (`virtued`) for the virtuous; trap resistance is dropped.
+    let stats = |slot: usize| -> Vec<(dd_sim::content::StatKind, f32)> {
+        s.buffs[slot]
+            .iter()
+            .flatten()
+            .map(|b| (b.stat, b.amount))
+            .collect()
+    };
+    use dd_sim::content::StatKind;
+    assert_eq!(
+        stats(1),
+        [(StatKind::ResStun, -0.15), (StatKind::Dodge, 0.1)]
+    );
+    assert_eq!(
+        stats(3),
+        [(StatKind::ResStun, 0.25), (StatKind::Prot, 0.15)]
+    );
+    assert!(stats(0).is_empty());
+    assert!(live.omitted.contains(&"affliction act-outs"));
+    assert!(
+        !live
+            .omitted
+            .contains(&"affliction/virtue effects (partial)")
+    );
+    assert!(!live.omitted.contains(&"quirk max HP conditions"));
+    // The game's bars (pixel fills of the live run) agree with these maxima.
+    let r = ScreenRead {
+        context: Context::Combat,
+        hero_hp: [
+            Some(42.0 / 67.0),
+            Some(35.0 / 66.0),
+            Some(27.0 / 66.0),
+            Some(19.0 / 66.0),
+        ],
+        enemy_hp: [None; 4],
+        acting_hero_rank: Some(2),
+        selected_slot: None,
+        portrait: None,
+    };
+    let chk = screen_vs_save(&c, &snap, &r);
+    assert_eq!(chk.hp.len(), 4);
+    for (u, screen, save) in &chk.hp {
+        assert!((screen - save).abs() <= 0.02, "{u}: {screen} vs {save}");
+    }
+    // Without the trait and the quirk the bars disagree (the gate's
+    // party_mismatch of the live run).
+    let mut plain = snap.clone();
+    for h in &mut plain.heroes {
+        h.quirks.clear();
+        h.affliction = None;
+        h.virtue = None;
+    }
+    assert!(screen_vs_save(&c, &plain, &r).hp_mismatches > 0);
+}
+
+#[test]
+fn no_trinkets_rule_and_unknown_trait_effects_are_handled() {
+    let c = hp_content();
+    // With a trinket the `no_trinkets` bonus does not apply (and trinkets
+    // are reported as unresolved).
+    let mut snap = profile_1_shaped();
+    snap.heroes[0].trinkets = vec!["syn_charm".into()];
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[0], 33);
+    assert!(live.omitted.contains(&"trinkets"));
+    // A trait buff the simulator does not model, and an unknown trait id.
+    let mut snap = profile_1_shaped();
+    snap.heroes[1].affliction = Some("syn_odd".into());
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[1], 21);
+    assert!(
+        live.omitted
+            .contains(&"affliction/virtue effects (partial)")
+    );
+    let mut snap = profile_1_shaped();
+    snap.heroes[2].affliction = Some("syn_unknown".into());
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[2], 22);
+    assert!(
+        live.omitted
+            .contains(&"affliction/virtue effects (partial)")
+    );
 }
