@@ -18,9 +18,9 @@
 #    raid write after our previous action, a running dd-advisor). With the
 #    game in the background the advisor needs --capture-in-background,
 #    otherwise the heartbeat has no screen and every click is refused.
-# Dropped for this experiment (D-063): the game in front, the user idle and
-# the window under the point; there is no cursor, the message goes to the
-# game window only.
+# Changed for this experiment (D-063): no "game in front" and no "window
+# under the point" (there is no cursor; the messages go to the game window
+# only). The user-idle rule applies only while the game is in front.
 param(
   [ValidateSet("click", "shot")][string]$a = "shot",
   [int]$x = -1, [int]$y = -1, [int]$x2 = -1, [int]$y2 = -1,
@@ -37,6 +37,12 @@ public class DdMsg {
  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LII l);
+ [DllImport("kernel32.dll")] static extern uint GetTickCount();
+ [StructLayout(LayoutKind.Sequential)] struct LII { public uint cb; public uint t; }
+ // Milliseconds since the last input (unsigned, wrap-safe); -1 if unknown.
+ public static long IdleMs() { var l = new LII(); l.cb = 8; if (!GetLastInputInfo(ref l)) { return -1; } unchecked { return (long)(uint)(GetTickCount() - l.t); } }
  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
@@ -141,10 +147,24 @@ function LastDone {
   if (-not $l) { return [int64]0 }
   return [int64]($l -split ' ')[0]
 }
+# The act2.ps1 idle rule applies whenever the game IS in front (the user may
+# be playing it): refuse unless the user has been idle 60 s or the last input
+# was ours. With the game in the background the user's own activity does not
+# block (D-063: the user keeps using the PC).
+function UserAwayIfGameInFront([IntPtr]$h, [int64]$ourLast) {
+  if ([DdMsg]::GetForegroundWindow() -ne $h) { return }
+  $idle = [DdMsg]::IdleMs()
+  if ($idle -lt 0) { Fail "cannot read the last input time (GetLastInputInfo failed)" }
+  if ($idle -ge 60000) { return }
+  $lastInput = (NowMs) - $idle
+  if ($ourLast -gt 0 -and $lastInput -le $ourLast + 700) { return }
+  Fail "the game is in front and the user's input was $idle ms ago"
+}
 function Checks([IntPtr]$h, [bool]$first) {
   if (Test-Path (Join-Path $watch "STOP")) { Fail "STOP file present" }
   Heartbeat
   $last = LastDone
+  UserAwayIfGameInFront $h $last
   if ($first) {
     $tail = Get-Content $actLog -Tail 1 -ErrorAction SilentlyContinue
     if ($tail -match '^\d+ (INTENT|STEP)') { Fail "the previous action has no DONE line in $actLog (check what happened before going on)" }
@@ -154,20 +174,44 @@ function Checks([IntPtr]$h, [bool]$first) {
     if ($n -ge 150) { Fail "action cap reached (150 in 3 h)" }
   }
 }
-function Click([IntPtr]$h, [int]$cx, [int]$cy) {
+function CheckPoint([int]$cx, [int]$cy) {
   if ($cx -lt 0 -or $cy -lt 0 -or $cx -ge 1280 -or $cy -ge 720) { Fail "point $cx,$cy outside the 1280x720 client" }
-  # Right before the messages: no STOP, still the verified game window.
-  if (Test-Path (Join-Path $watch "STOP")) { Fail "STOP file present" }
+}
+# Right before EACH message: no STOP, still exactly one verified game window.
+function PreSend([IntPtr]$h) {
+  if (Test-Path (Join-Path $watch "STOP")) { return "STOP file present" }
   $procs = @(Get-Process -Name Darkest -ErrorAction SilentlyContinue)
-  if ($procs.Count -ne 1 -or $procs[0].MainWindowHandle -ne $h) { Fail "the game window changed" }
+  if ($procs.Count -ne 1 -or $procs[0].MainWindowHandle -ne $h) { return "the game window changed" }
   VerifyTarget $h $procs[0].Id
+  return $null
+}
+function Click([IntPtr]$h, [int]$cx, [int]$cy) {
+  CheckPoint $cx $cy
   # lParam = client y << 16 | client x; wParam MK_LBUTTON while down.
   $lp = [IntPtr](($cy -shl 16) -bor $cx)
+  $why = PreSend $h; if ($why) { Fail $why }
   [DdMsg]::PostMessage($h, 0x0200, [IntPtr]::Zero, $lp) | Out-Null   # WM_MOUSEMOVE
   Start-Sleep -Milliseconds 60
-  [DdMsg]::PostMessage($h, 0x0201, [IntPtr]1, $lp) | Out-Null        # WM_LBUTTONDOWN
-  Start-Sleep -Milliseconds 90
-  [DdMsg]::PostMessage($h, 0x0202, [IntPtr]::Zero, $lp) | Out-Null   # WM_LBUTTONUP
+  $why = PreSend $h; if ($why) { Fail $why }
+  $down = $false
+  $stopped = $null
+  try {
+    [DdMsg]::PostMessage($h, 0x0201, [IntPtr]1, $lp) | Out-Null      # WM_LBUTTONDOWN
+    $down = $true
+    Start-Sleep -Milliseconds 90
+    $stopped = PreSend $h
+  }
+  finally {
+    # A button that went down always goes up (also on STOP or an error),
+    # unless the window is no longer the verified game window.
+    if ($down) {
+      $procs = @(Get-Process -Name Darkest -ErrorAction SilentlyContinue)
+      if ($procs.Count -eq 1 -and $procs[0].MainWindowHandle -eq $h) {
+        [DdMsg]::PostMessage($h, 0x0202, [IntPtr]::Zero, $lp) | Out-Null   # WM_LBUTTONUP
+      }
+    }
+  }
+  if ($stopped) { Fail "button released early: $stopped" }
 }
 
 # --- main ----------------------------------------------------------------------------
@@ -181,6 +225,10 @@ if ($a -ne "shot") {
   $recent = @(Get-Content $actLog -Tail 200 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\d+ INTENT .* reason=(.*)$' } |
       ForEach-Object { if ($_ -match ' reason=(.*)$') { $Matches[1].Trim().ToLowerInvariant() } } | Select-Object -Last 10)
   if ($recent -contains $r.ToLowerInvariant()) { Fail "the same reason was used for one of the last 10 actions; give this action's own reason" }
+  if ($a -eq "click") {
+    CheckPoint $x $y
+    if ($x2 -ge 0 -or $y2 -ge 0) { CheckPoint $x2 $y2 }
+  }
   Checks $h $true
   try { Log "INTENT msg_$a x=$x y=$y x2=$x2 y2=$y2 label=$name reason=$($r -replace '[\r\n]', ' ')" }
   catch { Fail "cannot write $actLog; nothing sent" }

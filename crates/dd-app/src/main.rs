@@ -61,6 +61,8 @@ struct Args {
     settle_ms: u64,
     overlay: bool,
     hide_in_background: bool,
+    /// `--show-in-background` given explicitly.
+    show_in_background_explicit: bool,
     locale: String,
     /// Read the game screen (overlay mode) as the fast live source.
     screen: bool,
@@ -162,6 +164,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         settle_ms: 250,
         overlay: false,
         hide_in_background: false,
+        show_in_background_explicit: false,
         locale: "en".into(),
         screen: true,
         dump_frames: 0,
@@ -193,7 +196,10 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 a.settle_ms = val("--settle-ms")?.parse().map_err(|_| "bad --settle-ms")?
             }
             "--overlay" => a.overlay = true,
-            "--show-in-background" => a.hide_in_background = false,
+            "--show-in-background" => {
+                a.hide_in_background = false;
+                a.show_in_background_explicit = true;
+            }
             "--hide-in-background" => a.hide_in_background = true,
             "--locale" => a.locale = val("--locale")?,
             "--no-screen" => a.screen = false,
@@ -207,6 +213,12 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
+    // Capturing in the background hides the panel in the background unless
+    // the user asked to show it (review of #24: a topmost panel would sit
+    // over the user's own work).
+    if a.capture_in_background && !a.show_in_background_explicit {
+        a.hide_in_background = true;
+    }
     if a.save_dir.is_some() == a.once.is_some() {
         return Err("give exactly one of --save-dir and --once".into());
     }
@@ -216,6 +228,19 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
 fn tiny_skia_from(rgba: Vec<u8>, w: u32, h: u32) -> Option<dd_ui::Pixmap> {
     let size = dd_ui::tiny_skia_size(w, h)?;
     dd_ui::Pixmap::from_vec(rgba, size)
+}
+
+/// A hash of a captured frame (every 7th byte; idle animations change many
+/// pixels each frame) to tell a fresh frame from a repeated one.
+#[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+fn frame_hash(px: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    px.len().hash(&mut h);
+    for b in px.iter().step_by(7) {
+        b.hash(&mut h);
+    }
+    h.finish()
 }
 
 /// One `heartbeat` line (see `Session::heartbeat`).
@@ -1169,6 +1194,11 @@ fn overlay(
     session.borrow_mut().defer_log = true;
     let use_screen = args.screen;
     let in_background = args.capture_in_background;
+    // Background frames must be fresh: a frame identical to the previous
+    // one (PrintWindow of an occluded window can return a stale image) is
+    // not read, so a stale battle frame never keeps the heartbeat on
+    // "combat" (it falls back to "none" after 2 s).
+    let mut last_frame_hash: Option<u64> = None;
     let tick_session = Rc::clone(&session);
     // Each poll: the save watcher, then (game in front only) one read-only
     // capture of the client area through the screen reader.
@@ -1219,6 +1249,15 @@ fn overlay(
             }
             Some(Err(_)) => return Some(dirty),
         };
+        if !in_front {
+            let h = frame_hash(&px);
+            if last_frame_hash == Some(h) {
+                return Some(dirty);
+            }
+            last_frame_hash = Some(h);
+        } else {
+            last_frame_hash = None;
+        }
         let capture_ms = t0.elapsed().as_secs_f32() * 1000.0;
         let t1 = Instant::now();
         let frame = screen::Frame {
@@ -1383,6 +1422,27 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identical_frames_hash_alike_and_changed_frames_differ() {
+        let a = vec![7u8; 4096];
+        let mut b = a.clone();
+        assert_eq!(frame_hash(&a), frame_hash(&b));
+        b[700] = 8; // a sampled byte (multiple of 7)
+        assert_ne!(frame_hash(&a), frame_hash(&b));
+    }
+
+    #[test]
+    fn capture_in_background_hides_the_panel_in_background_unless_shown() {
+        let base = ["--save-dir", "X:/s/profile_1"];
+        let args = |extra: &[&str]| {
+            let v: Vec<String> = base.iter().chain(extra).map(|s| s.to_string()).collect();
+            parse(v.into_iter()).unwrap()
+        };
+        assert!(!args(&[]).hide_in_background);
+        assert!(args(&["--capture-in-background"]).hide_in_background);
+        assert!(!args(&["--capture-in-background", "--show-in-background"]).hide_in_background);
+    }
 
     #[test]
     fn heartbeat_line_is_json_with_slot_and_screen() {
