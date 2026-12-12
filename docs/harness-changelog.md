@@ -2,6 +2,14 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-13 D-065 accepted: first-click raid-age limit 6 h, stricter identity proof
+- [meaning][user-approved] In the head session on 2026-12-13, after the head asked the user to make one move because the first-click gate stayed closed (the battle's raid file was older than 15 minutes), the user wrote at 01:09 KST "행동을 너가 하라고" (translation: "you take the action, I said"), following the D-064 replies "알아서 하라고" (00:08) and "다 허가할테니 알아서해" (00:09).
+  - Recorded as D-065: the D-064 raid-age limit goes from 15 min to 6 h.
+  - In return, the strict party check uses an HP tolerance of 0.05 and must pass in 5 heartbeats in a row on an unchanged state.
+  - The watched slot itself must be idle since the advisor started.
+  - New blocker names: `party_not_stable`, `watched_slot_changed`.
+  - D-064 row unchanged; expires 2026-12-26 with D-064.
+
 ## 2026-12-13 D-064 accepted: first click of an already running battle
 - [meaning][user-approved] In the head session on 2026-12-13, after the head reported that the helpers cannot take the first action of a battle that was already running when the advisor started (`slot_live` waits for a raid write the game makes only after a hero acts) and asked the user to make one move: 00:08 KST "알아서 하라고" (translation: "decide it on your own, I said"); 00:09 KST "다 허가할테니 알아서해" (translation: "I'll permit all of it, so handle it on your own"), covering D-064 and the work to get it merged, not other rules. Recorded as D-064: only the first action of such a battle may go ahead without `slot_live`/`agree`, when dd-advisor's `first_click_ok` holds (profile_1, advisor up >= 30 s, battle screen in 5 heartbeats in a row, strict party check against the save including the acting hero, save in battle, raid file <= 15 min old, profile_0 without a raid file and unchanged since the advisor started, by entry names and times only) and no helper action happened since the battle appeared. Every other gate stays. Expires 2026-12-26 unless renewed.
 - Clarifications after the independent review of #27 (D-064 row unchanged):

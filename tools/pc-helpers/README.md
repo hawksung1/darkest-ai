@@ -77,6 +77,8 @@ A skill-then-target call is one action: its second click re-uses the first-click
 - `uptime`
 - `screen_streak`
 - `party_mismatch`
+- `party_not_stable` (D-065)
+- `watched_slot_changed` (D-065)
 - `save_not_in_battle`
 - `raid_age`
 - `save_folder_not_detected`
@@ -86,3 +88,9 @@ A skill-then-target call is one action: its second click re-uses the first-click
 - `save_written_in_battle`
 
 The list is for reporting only; it changes no condition. The live run on 2026-12-13 would have shown `["raid_age"]` (a save 51 minutes old).
+
+**D-065 (2026-12-13).** The first-click raid-file age limit is 6 hours instead of 15 minutes, so a battle left waiting for its first action can still be played. In return:
+- the strict party check uses HP within 0.05 and must pass in 5 heartbeats in a row on an unchanged screen state;
+- profile_1 itself must be idle: neither its folder nor any entry changed since the advisor started.
+
+All other conditions are unchanged.

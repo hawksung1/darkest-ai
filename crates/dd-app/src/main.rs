@@ -247,8 +247,15 @@ fn frame_hash(px: &[u8]) -> u64 {
 const FIRST_CLICK_EXPIRES_MS: u128 = 1_798_210_800_000;
 /// D-064: the advisor must have run this long before a first click.
 const FIRST_CLICK_MIN_UPTIME_MS: u128 = 30_000;
-/// D-064: the watched slot's raid file must be at most this old.
-const FIRST_CLICK_MAX_RAID_AGE_MS: u128 = 15 * 60 * 1000;
+/// D-064/D-065: the watched slot's raid file must be at most this old
+/// (D-065 raised it from 15 min to 6 h; the identity proof is carried by
+/// the stable strict party check and the idle watched slot instead).
+const FIRST_CLICK_MAX_RAID_AGE_MS: u128 = 6 * 60 * 60 * 1000;
+/// D-065: heartbeats in a row with the strict party check passing on an
+/// unchanged screen state.
+const FIRST_CLICK_PARTY_STREAK: u32 = 5;
+/// D-065: HP tolerance of the strict party check (was 0.10 under D-064).
+const FIRST_CLICK_HP_TOLERANCE: f32 = 0.05;
 /// D-064: heartbeats in a row that must show the battle screen.
 const FIRST_CLICK_COMBAT_STREAK: u32 = 5;
 
@@ -259,6 +266,12 @@ struct FirstClick {
     profile: Option<u8>,
     combat_streak: u32,
     party_matches: bool,
+    /// D-065: heartbeats in a row the strict check passed with the same
+    /// screen state (HP and acting hero unchanged).
+    party_stable_streak: u32,
+    /// D-065: the watched slot's own folder and entries did not change
+    /// since the advisor started (the game is idle on it).
+    watched_slot_idle: bool,
     save_in_battle: bool,
     raid_mtime_ms: Option<u128>,
     slot_root_detected: bool,
@@ -307,6 +320,11 @@ fn first_click_blockers(f: &FirstClick) -> Vec<&'static str> {
         "screen_streak",
     );
     need(f.party_matches, "party_mismatch");
+    need(
+        f.party_stable_streak >= FIRST_CLICK_PARTY_STREAK,
+        "party_not_stable",
+    );
+    need(f.watched_slot_idle, "watched_slot_changed");
     need(f.save_in_battle, "save_not_in_battle");
     need(
         f.raid_mtime_ms
@@ -346,6 +364,17 @@ fn detected_slot_root(save_dir: &Path) -> Option<PathBuf> {
         .then_some(parent)
 }
 
+/// D-065: heartbeats in a row the strict party check passed on an unchanged
+/// screen state (same HP percentages and acting hero). A failed check
+/// resets to 0; a changed state starts again at 1.
+fn next_party_streak(prev: u32, ok: bool, sig: Option<&[i32]>, last: Option<&[i32]>) -> u32 {
+    match (ok, sig) {
+        (false, _) | (true, None) => 0,
+        (true, Some(s)) if last == Some(s) => prev.saturating_add(1),
+        (true, Some(_)) => 1,
+    }
+}
+
 /// D-064 strict party check (no learned portraits needed).
 fn first_party_matches(
     screen_bars: usize,
@@ -358,7 +387,9 @@ fn first_party_matches(
     n > 0
         && screen_bars == n
         && hero_hp.len() == n
-        && hero_hp.iter().all(|(a, b)| (a - b).abs() <= 0.10)
+        && hero_hp
+            .iter()
+            .all(|(a, b)| (a - b).abs() <= FIRST_CLICK_HP_TOLERANCE)
         && screen_actor.is_some()
         && screen_actor == save_actor
 }
@@ -555,6 +586,11 @@ struct Session {
     started_at: Instant,
     combat_streak: u32,
     first_party: Option<(bool, Instant)>,
+    /// D-065: the screen state of the last strict check (HP in percent and
+    /// the acting hero), and heartbeats in a row it passed unchanged.
+    first_party_sig: Option<Vec<i32>>,
+    last_streak_sig: Option<Vec<i32>>,
+    party_stable_streak: u32,
     /// The Steam account's save folder (the watched slot's parent) when it
     /// is the one Steam detection reports; otherwise None and the first-click
     /// gate never opens (D-064 review). Plus the first battle seen.
@@ -655,6 +691,9 @@ impl Session {
             started_at: Instant::now(),
             combat_streak: 0,
             first_party: None,
+            first_party_sig: None,
+            last_streak_sig: None,
+            party_stable_streak: 0,
             slot_root: args.save_dir.as_deref().and_then(detected_slot_root),
             first_battle_ms: None,
         })
@@ -816,14 +855,26 @@ impl Session {
         } else {
             0
         };
+        let party_ok = self
+            .first_party
+            .is_some_and(|(ok, at)| ok && at.elapsed() < Duration::from_secs(10));
+        self.party_stable_streak = next_party_streak(
+            self.party_stable_streak,
+            party_ok,
+            self.first_party_sig.as_deref(),
+            self.last_streak_sig.as_deref(),
+        );
+        self.last_streak_sig = self.first_party_sig.clone();
         let blockers = first_click_blockers(&FirstClick {
             now_ms: now,
             uptime_ms: self.started_at.elapsed().as_millis(),
             profile: self.profile,
             combat_streak: self.combat_streak,
-            party_matches: self
-                .first_party
-                .is_some_and(|(ok, at)| ok && at.elapsed() < Duration::from_secs(10)),
+            party_matches: party_ok,
+            party_stable_streak: self.party_stable_streak,
+            watched_slot_idle: self.slot_root.as_deref().is_some_and(|root| {
+                dd_app::slot_quiet::watched_slot_idle(&root.join("profile_1"), self.started_ms)
+            }),
             save_in_battle: self.save.as_ref().is_some_and(|w| w.snapshot.is_live()),
             raid_mtime_ms: raid_mtime,
             slot_root_detected: self.slot_root.is_some(),
@@ -938,6 +989,12 @@ impl Session {
             save_actor,
         );
         self.first_party = Some((first, Instant::now()));
+        let mut sig: Vec<i32> = hero_hp
+            .iter()
+            .map(|(a, _)| (a * 100.0).round() as i32)
+            .collect();
+        sig.push(r.acting_hero_rank.map_or(-1, i32::from));
+        self.first_party_sig = Some(sig);
     }
 
     fn screen_context(&self) -> &'static str {
@@ -1670,6 +1727,8 @@ mod tests {
             profile: Some(1),
             combat_streak: 5,
             party_matches: true,
+            party_stable_streak: 5,
+            watched_slot_idle: true,
             save_in_battle: true,
             raid_mtime_ms: Some(now - 60_000),
             slot_root_detected: true,
@@ -1702,10 +1761,15 @@ mod tests {
             ("uptime", Box::new(|f| f.uptime_ms = 29_999)),
             ("screen_streak", Box::new(|f| f.combat_streak = 4)),
             ("party_mismatch", Box::new(|f| f.party_matches = false)),
+            ("party_not_stable", Box::new(|f| f.party_stable_streak = 4)),
+            (
+                "watched_slot_changed",
+                Box::new(|f| f.watched_slot_idle = false),
+            ),
             ("save_not_in_battle", Box::new(|f| f.save_in_battle = false)),
             (
                 "raid_age",
-                Box::new(|f| f.raid_mtime_ms = Some(f.now_ms - 15 * 60_000 - 1)),
+                Box::new(|f| f.raid_mtime_ms = Some(f.now_ms - FIRST_CLICK_MAX_RAID_AGE_MS - 1)),
             ),
             (
                 "save_folder_not_detected",
@@ -1744,16 +1808,43 @@ mod tests {
         let mut f = first_click_base();
         f.battle_seen_ms = None;
         assert_eq!(first_click_blockers(&f), vec!["battle_start_unknown"]);
-        // Live run 2026-12-13: a 51-minute-old save, the rest as observed.
+        // D-065: the limit is 6 h. Live run 2026-12-13 (a 51-minute-old
+        // save) passes the age now; exactly 6 h passes, 6 h + 1 ms not.
+        assert_eq!(FIRST_CLICK_MAX_RAID_AGE_MS, 6 * 60 * 60 * 1000);
         let mut f = first_click_base();
         f.raid_mtime_ms = Some(f.now_ms - 51 * 60_000);
+        assert!(first_click_blockers(&f).is_empty());
+        f.raid_mtime_ms = Some(f.now_ms - FIRST_CLICK_MAX_RAID_AGE_MS);
+        assert!(first_click_blockers(&f).is_empty());
+        f.raid_mtime_ms = Some(f.now_ms - FIRST_CLICK_MAX_RAID_AGE_MS - 1);
         assert_eq!(first_click_blockers(&f), vec!["raid_age"]);
     }
 
     #[test]
+    fn party_streak_counts_only_passing_checks_on_an_unchanged_state() {
+        let a = [62, 39, 29, 53, 1];
+        let b = [62, 39, 29, 50, 1];
+        let mut n = 0;
+        let mut last: Option<&[i32]> = None;
+        for _ in 0..5 {
+            n = next_party_streak(n, true, Some(&a), last);
+            last = Some(&a);
+        }
+        assert_eq!(n, 5);
+        // HP moved: start again.
+        assert_eq!(next_party_streak(n, true, Some(&b), Some(&a)), 1);
+        // A failed check or no state: 0.
+        assert_eq!(next_party_streak(n, false, Some(&a), Some(&a)), 0);
+        assert_eq!(next_party_streak(n, true, None, Some(&a)), 0);
+    }
+
+    #[test]
     fn first_click_party_check_needs_count_hp_and_the_save_actor() {
-        let hp = [(0.62, 0.66), (0.39, 0.36), (0.29, 0.29), (0.53, 0.48)];
+        let hp = [(0.62, 0.66), (0.39, 0.36), (0.29, 0.29), (0.53, 0.49)];
         assert!(first_party_matches(4, 4, &hp, Some(1), Some(1)));
+        // D-065: 0.05 tolerance (0.06 off fails).
+        let off6 = [(0.62, 0.68), (0.39, 0.36), (0.29, 0.29), (0.53, 0.49)];
+        assert!(!first_party_matches(4, 4, &off6, Some(1), Some(1)));
         assert!(!first_party_matches(3, 4, &hp[..3], Some(1), Some(1)));
         assert!(!first_party_matches(4, 4, &hp, Some(2), Some(1)));
         assert!(!first_party_matches(4, 4, &hp, None, Some(1)));
