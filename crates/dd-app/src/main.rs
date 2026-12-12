@@ -211,12 +211,55 @@ fn tiny_skia_from(rgba: Vec<u8>, w: u32, h: u32) -> Option<dd_ui::Pixmap> {
     dd_ui::Pixmap::from_vec(rgba, size)
 }
 
-fn heartbeat_line(unix_ms: u128, profile: Option<u8>, screen: &str) -> String {
+/// One `heartbeat` line (see `Session::heartbeat`).
+fn heartbeat_line(
+    unix_ms: u128,
+    profile: Option<u8>,
+    screen: &str,
+    slot_live: bool,
+    agree: Option<(bool, u128)>,
+) -> String {
     format!(
-        "{{\"kind\":\"heartbeat\",\"unix_ms\":{unix_ms},\"profile\":{},\"screen\":\"{screen}\",\"pid\":{}}}",
+        "{{\"kind\":\"heartbeat\",\"unix_ms\":{unix_ms},\"profile\":{},\"screen\":\"{screen}\",\"slot_live\":{slot_live},\"agree\":{},\"agree_age_ms\":{},\"pid\":{}}}",
         profile.map_or("null".into(), |p| p.to_string()),
+        agree.is_some_and(|(a, _)| a),
+        agree.map_or("null".into(), |(_, age)| age.to_string()),
         std::process::id()
     )
+}
+
+/// Max age of the watched slot's raid file for the slot to count as the one
+/// the game is playing: the game rewrites it on every battle turn and room
+/// move of an expedition.
+const SLOT_LIVE_MAX_AGE_MS: u128 = 10 * 60 * 1000;
+/// HP tolerance of the screen-vs-save party check behind `agree`.
+const AGREE_HP_TOLERANCE: f32 = 0.15;
+
+/// Whether the party on screen is the watched slot's party (review P15-B3):
+/// as many hero bars as the save has heroes (at most 4), every hero's HP
+/// within [`AGREE_HP_TOLERANCE`] of the save, and in a battle the acting
+/// hero's skill-bar portrait must be one learned for a hero of this slot
+/// (`portrait_ok`: `None` = no acting hero on screen, e.g. a monster turn,
+/// which is not evidence either way and so not agreement). The screen
+/// reader does not read classes; the learned portrait stands in for them.
+fn party_agrees(
+    screen_bars: usize,
+    save_heroes: usize,
+    hero_hp: &[(f32, f32)],
+    combat: bool,
+    portrait_ok: Option<bool>,
+) -> bool {
+    let n = save_heroes.min(4);
+    if n == 0 || screen_bars != n || hero_hp.len() != n {
+        return false;
+    }
+    if hero_hp
+        .iter()
+        .any(|(a, b)| (a - b).abs() > AGREE_HP_TOLERANCE)
+    {
+        return false;
+    }
+    !combat || portrait_ok == Some(true)
 }
 
 fn unix_ms() -> u128 {
@@ -319,6 +362,8 @@ struct Session {
     /// line was written (see `heartbeat`).
     profile: Option<u8>,
     last_heartbeat: Option<Instant>,
+    /// Last screen-vs-save party check (`party_agrees`) and when.
+    agree: Option<(bool, Instant)>,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -407,6 +452,7 @@ impl Session {
                 .and_then(dd_save::ProfileId::from_dir_name)
                 .map(|p| p.0),
             last_heartbeat: None,
+            agree: None,
         })
     }
 
@@ -551,10 +597,56 @@ impl Session {
             return;
         }
         self.last_heartbeat = Some(Instant::now());
-        let line = heartbeat_line(unix_ms(), self.profile, self.screen_context());
+        let now = unix_ms();
+        let screen = self.screen_context();
+        // The watched slot is the one being played: its raid file was
+        // written during this expedition (recently), and when the screen
+        // shows a battle, the save says a battle is running.
+        let slot_live = self.save.as_ref().is_some_and(|w| {
+            w.raid_mtime_ms
+                .is_some_and(|m| now.saturating_sub(m) <= SLOT_LIVE_MAX_AGE_MS)
+                && !w.snapshot.heroes.is_empty()
+                && (screen != "combat" || w.snapshot.is_live())
+        });
+        let agree = self.agree.map(|(a, at)| (a, at.elapsed().as_millis()));
+        let line = heartbeat_line(now, self.profile, screen, slot_live, agree);
         if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
         }
+    }
+
+    /// Screen-vs-save party check for the heartbeat's `agree`.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn check_party(&mut self, r: &ScreenRead) {
+        let combat = r.context == screen::Context::Combat;
+        if !combat && r.context != screen::Context::DungeonExplore {
+            self.agree = Some((false, Instant::now()));
+            return;
+        }
+        let Some(w) = &self.save else {
+            self.agree = Some((false, Instant::now()));
+            return;
+        };
+        let snap = &w.snapshot;
+        let check = live::screen_vs_save(self.content.as_ref(), snap, r);
+        let hero_hp: Vec<(f32, f32)> = check
+            .hp
+            .iter()
+            .filter(|(u, _, _)| u.starts_with("hero_"))
+            .map(|(_, a, b)| (*a, *b))
+            .collect();
+        let bars = r.hero_hp.iter().filter(|h| h.is_some()).count();
+        let portrait_ok = match (r.portrait, r.acting_hero_rank) {
+            (Some(p), Some(rank)) => Some(
+                self.portraits
+                    .identify(&p)
+                    .and_then(|g| snap.heroes.iter().take(4).position(|h| h.guid == g))
+                    .is_some_and(|i| i as u8 + 1 == rank),
+            ),
+            _ => None,
+        };
+        let ok = party_agrees(bars, snap.heroes.len(), &hero_hp, combat, portrait_ok);
+        self.agree = Some((ok, Instant::now()));
     }
 
     fn screen_context(&self) -> &'static str {
@@ -612,6 +704,7 @@ impl Session {
         // for 40 s while a third hero was acting). Only an actor seen in
         // 3 consecutive reads is used; until then the screen gives no
         // actor and the save decides.
+        self.check_party(&r);
         let mut r = r;
         if r.acting_hero_rank == self.actor_streak.0 {
             self.actor_streak.1 = self.actor_streak.1.saturating_add(1);
@@ -1216,14 +1309,43 @@ mod tests {
 
     #[test]
     fn heartbeat_line_is_json_with_slot_and_screen() {
-        let l = heartbeat_line(1_797_000_000_000, Some(1), "combat");
+        let l = heartbeat_line(
+            1_797_000_000_000,
+            Some(1),
+            "combat",
+            true,
+            Some((true, 120)),
+        );
         let v: serde_json::Value = serde_json::from_str(&l).unwrap();
         assert_eq!(v["kind"], "heartbeat");
         assert_eq!(v["profile"], 1);
         assert_eq!(v["screen"], "combat");
+        assert_eq!(v["slot_live"], true);
+        assert_eq!(v["agree"], true);
+        assert_eq!(v["agree_age_ms"], 120);
         assert!(v["pid"].as_u64().is_some());
-        let v: serde_json::Value = serde_json::from_str(&heartbeat_line(1, None, "none")).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&heartbeat_line(1, None, "none", false, None)).unwrap();
         assert!(v["profile"].is_null());
+        assert_eq!(v["agree"], false);
+        assert!(v["agree_age_ms"].is_null());
+    }
+
+    /// Review P15-B3 scenario: the user loads profile_0, plays into a
+    /// battle and walks away while the advisor still watches profile_1. The
+    /// party on screen is not the watched slot's, so `agree` is false.
+    #[test]
+    fn party_agreement_needs_count_hp_and_a_learned_portrait_in_battle() {
+        let same = [(0.5, 0.52), (1.0, 1.0), (0.3, 0.28), (0.9, 0.95)];
+        assert!(party_agrees(4, 4, &same, true, Some(true)));
+        assert!(party_agrees(4, 4, &same, false, None));
+        // Other party: an unknown portrait, a different hero count, HP far off.
+        assert!(!party_agrees(4, 4, &same, true, Some(false)));
+        assert!(!party_agrees(4, 4, &same, true, None));
+        assert!(!party_agrees(3, 4, &same[..3], false, None));
+        let other = [(0.5, 0.9), (1.0, 1.0), (0.3, 0.28), (0.9, 0.95)];
+        assert!(!party_agrees(4, 4, &other, false, None));
+        assert!(!party_agrees(0, 0, &[], false, None));
     }
 
     #[test]

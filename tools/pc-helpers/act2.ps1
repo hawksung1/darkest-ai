@@ -4,15 +4,20 @@
 #
 #  * STOP file:   %USERPROFILE%\dd-watch\STOP halts every helper (the user
 #                 can create it at any time; delete it to allow input again).
-#  * reason:      a meaningful reason is mandatory for every input action.
+#  * reason:      a meaningful reason is mandatory for every input action,
+#                 and may not repeat one of the last 10 actions' reasons.
 #  * the game:    exactly one Darkest process, and its image is
 #                 <detected Steam library>\steamapps\common\DarkestDungeon\
 #                 _windows\win64\Darkest.exe; its window is already in front
 #                 (never focused by us) with a 1280x720 client area.
-#  * live session on a spare slot: the newest `heartbeat` line of the
-#                 advisor log (-log) is at most 5 s old, names a profile other
-#                 than 0 and a battle or dungeon screen (never the title or
-#                 profile screen), and its process is a running dd-advisor.
+#  * live session on a spare slot that the game is playing: the newest
+#                 `heartbeat` line of the advisor log (-log) is at most 5 s
+#                 old, names a profile other than 0 and a battle or dungeon
+#                 screen (never the title or profile screen), has
+#                 `slot_live` (the slot's raid file written during this
+#                 expedition) and `agree` (the party on screen is that slot's
+#                 party, checked within 10 s), and its process is a running
+#                 dd-advisor.
 #  * user away:   the last input on the PC was ours (within 700 ms after our
 #                 last action) or at least 60 s ago.
 #  * human pace:  at least 5 s since our previous action; at most 150 actions
@@ -20,7 +25,9 @@
 #  * the point:   inside the client area, and the window under it (root
 #                 ancestor) is the game's window, checked right before the
 #                 mouse button goes down.
-#  * keys:        only the game's own movement/interaction keys A, D, W.
+#  * keys:        only the game's own movement/interaction keys A, D, W,
+#                 held at most 3 s, STOP polled during the hold, always
+#                 released (try/finally) and DONE/ABORTED logged.
 #  * logging:     the intent is logged before and the result after each
 #                 action; if the log cannot be written, nothing is sent.
 # A second click (-x2/-y2, e.g. skill then target) re-runs the checks first.
@@ -36,6 +43,7 @@ param(
   [int]$wait = 1500
 )
 $ErrorActionPreference = "Stop"
+$hold = [Math]::Max(50, [Math]::Min($hold, 3000))
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;
@@ -116,6 +124,12 @@ function Heartbeat {
   if ($age -gt 5000) { Fail "advisor heartbeat is $age ms old" }
   if ($null -eq $j.profile -or [int]$j.profile -eq 0) { Fail "advisor is not watching a spare slot" }
   if ($j.screen -notin @("combat", "dungeon_explore")) { Fail "screen is '$($j.screen)': input only in a battle or the dungeon" }
+  # The game must be playing the watched slot (review P15-B3): the slot's
+  # raid file was written during this expedition, and the party on screen
+  # (hero count, HP, the acting hero's learned portrait in a battle) is that
+  # slot's party, checked within the last 10 s.
+  if ($j.slot_live -ne $true) { Fail "the watched slot is not the one being played (slot_live false)" }
+  if ($j.agree -ne $true -or $null -eq $j.agree_age_ms -or [int64]$j.agree_age_ms -gt 10000) { Fail "the party on screen does not match the watched slot (agree false or older than 10 s)" }
   $adv = Get-Process -Id ([int]$j.pid) -ErrorAction SilentlyContinue
   if (-not $adv -or $adv.Name -ne "dd-advisor") { Fail "heartbeat process is not a running dd-advisor" }
 }
@@ -176,6 +190,9 @@ if ($a -ne "shot") {
   if ($r.Length -lt 12 -or @($r -split '\s+' | Where-Object { $_ }).Count -lt 3 -or $r -match '^(x+|test|same|ok|advice|advised|follow|auto|hud|top)\b') {
     Fail "give a meaningful reason (12+ characters, 3+ words, the agent's own judgement)"
   }
+  $recent = @(Get-Content $actLog -Tail 200 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\d+ INTENT .* reason=(.*)$' } |
+      ForEach-Object { if ($_ -match ' reason=(.*)$') { $Matches[1].Trim().ToLowerInvariant() } } | Select-Object -Last 10)
+  if ($recent -contains $r.ToLowerInvariant()) { Fail "the same reason was used for one of the last 10 actions; give this action's own reason" }
   Checks $h $true
   try { Log "INTENT $a x=$x y=$y x2=$x2 y2=$y2 key=$key hold_ms=$hold label=$name reason=$($r -replace '[\r\n]', ' ')" }
   catch { Fail "cannot write $actLog; nothing sent" }
@@ -193,12 +210,24 @@ if ($a -ne "shot") {
     "key" {
       $map = @{ "A" = @(0x41, 0x1E); "D" = @(0x44, 0x20); "W" = @(0x57, 0x11) }
       if (-not $key) { Fail "-key A|D|W required" }
-      $hold = [Math]::Max(50, [Math]::Min($hold, 15000))
+      $hold = [Math]::Max(50, [Math]::Min($hold, 3000))
       if ([DdInput]::GetForegroundWindow() -ne $h) { Fail "the game lost the foreground" }
       $k = $map[$key]
-      [DdInput]::keybd_event([byte]$k[0], [byte]$k[1], 0, [UIntPtr]::Zero)
-      Start-Sleep -Milliseconds $hold
-      [DdInput]::keybd_event([byte]$k[0], [byte]$k[1], 2, [UIntPtr]::Zero)
+      $stopped = $null
+      try {
+        [DdInput]::keybd_event([byte]$k[0], [byte]$k[1], 0, [UIntPtr]::Zero)
+        $until = (NowMs) + $hold
+        while ((NowMs) -lt $until) {
+          Start-Sleep -Milliseconds 50
+          if (Test-Path (Join-Path $watch "STOP")) { $stopped = "STOP file present"; break }
+          if ([DdInput]::GetForegroundWindow() -ne $h) { $stopped = "the game lost the foreground"; break }
+        }
+      }
+      finally {
+        # The key is released on every exit path (STOP, focus loss, error).
+        [DdInput]::keybd_event([byte]$k[0], [byte]$k[1], 2, [UIntPtr]::Zero)
+      }
+      if ($stopped) { Fail "key released early: $stopped" }
     }
   }
   try { Log "DONE $a label=$name" } catch { "WARNING: action sent but DONE not logged; the next call refuses until the log is fixed"; exit 3 }
