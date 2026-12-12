@@ -92,5 +92,7 @@ CheckLike "first_click_ok false: refused" (Gate $hist $hbNotOk $now $proc 0 ([in
 $hbP2 = [pscustomobject]@{ slot_live = $false; first_click_ok = $true; profile = 2; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1003000 }
 CheckLike "another profile: refused" (Gate $hist $hbP2 $now $proc 0 ([int64]3020000)) "refused: not profile_1"
 CheckLike "expired: refused" (Gate $hist $hbFc ([int64]1798210800000) $proc 0 ([int64]3020000)) "refused: D-064 expired"
-Check "first_click in the reason is not read" (@(Get-FirstClickIntents @("1 INTENT click first_click=False x=1 label=a reason= first_click=True ") 0).Count) 0
+$fcr = Get-FirstClickIntents @("1 INTENT click first_click=False x=1 label=a reason= first_click=True ", "2 INTENT click first_click=True x=1 label=b reason=x") 0
+Check "first_click in the reason is not read" ($fcr.Count) 1
+Check "the prefix field is read" ($fcr[0]) 2
 exit $fail
