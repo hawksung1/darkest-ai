@@ -16,26 +16,26 @@ fn build_tree() -> PathBuf {
         fs::create_dir_all(remote.join(p)).unwrap();
     }
     fs::create_dir_all(steam.join("steamapps/common/DarkestDungeon")).unwrap();
-    fs::write(
-        steam.join("steamapps/appmanifest_262060.acf"),
-        r#""AppState" { "appid" "262060" "installdir" "DarkestDungeon" }"#,
-    )
-    .unwrap();
-    fs::write(
-        steam.join("steamapps/libraryfolders.vdf"),
-        format!(
-            r#""libraryfolders" {{ "0" {{ "path" "{}" "apps" {{ "262060" "1" }} }} }}"#,
-            steam.to_string_lossy().replace('\\', "\\\\")
-        ),
-    )
-    .unwrap();
+    common::retry_io("write the app manifest", || {
+        fs::write(
+            steam.join("steamapps/appmanifest_262060.acf"),
+            r#""AppState" { "appid" "262060" "installdir" "DarkestDungeon" }"#,
+        )
+    });
+    let vdf = format!(
+        r#""libraryfolders" {{ "0" {{ "path" "{}" "apps" {{ "262060" "1" }} }} }}"#,
+        steam.to_string_lossy().replace('\\', "\\\\")
+    );
+    common::retry_io("write libraryfolders.vdf", || {
+        fs::write(steam.join("steamapps/libraryfolders.vdf"), &vdf)
+    });
     // A save in each profile.
     for p in ["profile_0", "profile_1"] {
-        fs::copy(
+        let (from, to) = (
             common::fixture_path("profile1", "persist.game.json"),
             remote.join(p).join("persist.game.json"),
-        )
-        .unwrap();
+        );
+        common::retry_io("copy the fixture save", || fs::copy(&from, &to));
     }
     root
 }
