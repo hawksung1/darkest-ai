@@ -76,8 +76,15 @@ pub struct ScreenRead {
     pub enemy_hp: [Option<f32>; 4],
     /// Rank (1-4) of the hero with the gold "acting" bracket.
     pub acting_hero_rank: Option<u8>,
-    /// Skill slot (1-4) with the gold "selected" frame; 5 = move.
+    /// Skill slot (1-4) read as selected; 5 = move. `None` when no slot
+    /// reads as selected or when the reading is unsure (then
+    /// `selection_unknown` is set).
     pub selected_slot: Option<u8>,
+    /// The skill bar shows coloured frames that do not single out one slot
+    /// (live run 2026-12-13: a gold frame on dazzling light next to green
+    /// frames on the heals, with no skill selected), so the selection is
+    /// unknown. The click flow then starts with the skill.
+    pub selection_unknown: bool,
     /// Fingerprint of the portrait left of the skill bar (the hero whose
     /// skills are shown, i.e. the acting hero during a hero turn): mean
     /// colour of a 6x6 grid. Matched against portraits learned at run
@@ -195,7 +202,11 @@ impl ScreenRead {
             self.hero_hp.map(q),
             self.enemy_hp.map(q),
             self.acting_hero_rank.unwrap_or(0),
-            self.selected_slot.unwrap_or(0),
+            if self.selection_unknown {
+                255
+            } else {
+                self.selected_slot.unwrap_or(0)
+            },
         )
     }
 }
@@ -229,6 +240,16 @@ fn is_red((r, g, b): (u8, u8, u8)) -> bool {
 /// The empty part of an HP bar: neutral dark gray (23,23,23 observed).
 fn is_bar_empty((r, g, b): (u8, u8, u8)) -> bool {
     (17..=34).contains(&r) && r.abs_diff(g) <= 3 && r.abs_diff(b) <= 3
+}
+
+/// Green skill frame (heal skills; 67,171,64 measured).
+fn is_frame_green((r, g, b): (u8, u8, u8)) -> bool {
+    g > 120 && g > r.saturating_add(50) && g > b.saturating_add(50)
+}
+
+/// Cyan skill frame (142,204,198 measured).
+fn is_frame_cyan((r, g, b): (u8, u8, u8)) -> bool {
+    g > 170 && b > 160 && g > r.saturating_add(40) && b > r.saturating_add(40)
 }
 
 fn is_gold((r, g, b): (u8, u8, u8)) -> bool {
@@ -426,6 +447,7 @@ pub fn read(f: &Frame) -> ScreenRead {
         enemy_hp: [None; 4],
         acting_hero_rank: None,
         selected_slot: None,
+        selection_unknown: false,
         portrait: None,
     };
     if f.height == 0 || f.pixels.len() < (f.width as usize) * (f.height as usize) * 4 {
@@ -490,23 +512,44 @@ pub fn read(f: &Frame) -> ScreenRead {
     });
     if out.context == Context::Combat {
         out.portrait = portrait(f, &s);
-        // The frame pulses: some frames show three gold rows at the top
-        // edge, others one (play-test probes: rows 504-506 for one hero,
-        // only 506 for another). The best row of the top band decides.
-        let mut sel = (0u32, 0u8);
+        // Each skill button has a frame whose top edge lies in a short
+        // band (it pulses: one to three rows). A gold frame was taken as
+        // "selected", but the live run of 2026-12-13 showed gold, green
+        // (heals) and cyan frames on several buttons at once with no skill
+        // selected. So a slot is read as selected only when it is the ONLY
+        // button with a coloured (non-gray) frame and that frame is gold;
+        // two or more coloured frames, or a lone non-gold one, make the
+        // selection unknown [unverified: no frame with a known selection
+        // and several coloured frames has been measured].
+        let mut coloured: Vec<(u8, bool)> = Vec::new();
         for (k, &x0) in SLOT_X.iter().enumerate() {
-            let mut best_row = 0u32;
-            let mut width = 0u32;
-            for row in SLOT_TOP_BAND {
-                let (h, m) = count_row(f, &s, row, x0 + 4.0, SLOT_W - 8.0, is_gold);
-                best_row = best_row.max(h);
-                width = width.max(m);
+            let mut frame = None;
+            for (pred, gold) in [
+                (is_gold as fn(_) -> bool, true),
+                (is_frame_green, false),
+                (is_frame_cyan, false),
+            ] {
+                let mut best_row = 0u32;
+                let mut width = 0u32;
+                for row in SLOT_TOP_BAND {
+                    let (h, m) = count_row(f, &s, row, x0 + 4.0, SLOT_W - 8.0, pred);
+                    best_row = best_row.max(h);
+                    width = width.max(m);
+                }
+                if width > 0 && best_row * 10 >= width * 6 {
+                    frame = Some(gold);
+                    break;
+                }
             }
-            if width > 0 && best_row * 10 >= width * 6 && best_row > sel.0 {
-                sel = (best_row, k as u8 + 1);
+            if let Some(gold) = frame {
+                coloured.push((k as u8 + 1, gold));
             }
         }
-        out.selected_slot = (sel.1 > 0).then_some(sel.1);
+        match coloured.as_slice() {
+            [] => {}
+            [(k, true)] => out.selected_slot = Some(*k),
+            _ => out.selection_unknown = true,
+        }
     }
     out
 }
@@ -599,6 +642,20 @@ pub(crate) mod tests {
             for y in [506.0, 548.0] {
                 for i in 0..45 {
                     self.put(x0 + i as f32, y, (230, 180, 90));
+                }
+            }
+        }
+        /// The top edge of a skill button's frame in `colour` (row 506,
+        /// the row measured on the live-run frames), with `art` rows of
+        /// the same colour below it inside the button (bright icon art).
+        pub(crate) fn slot_frame(&mut self, slot: usize, colour: (u8, u8, u8), art: u32) {
+            let x0 = SLOT_X[slot - 1];
+            for i in 0..45 {
+                self.put(x0 + i as f32, 506.0, colour);
+            }
+            for row in 0..art {
+                for i in 8..30 {
+                    self.put(x0 + i as f32, 507.0 + row as f32, colour);
                 }
             }
         }
@@ -841,6 +898,74 @@ pub(crate) mod tests {
         // Two identical learned faces: ambiguous.
         book.learn(3, a);
         assert_eq!(book.identify(&a), None);
+    }
+
+    /// Skill-bar frames measured on the live run of 2026-12-13 (colours
+    /// only; no game image is stored): no skill was selected in either.
+    const GRAY_DIM: (u8, u8, u8) = (49, 49, 49);
+    const GRAY: (u8, u8, u8) = (123, 120, 107);
+    const GOLD: (u8, u8, u8) = (214, 182, 75);
+    const GREEN: (u8, u8, u8) = (67, 171, 64);
+    const CYAN: (u8, u8, u8) = (142, 204, 198);
+    const TEAL: (u8, u8, u8) = (42, 72, 70);
+
+    fn combat_painter() -> Painter {
+        let mut p = Painter::new(1280, 720);
+        for r in 1..=4 {
+            p.hero(r, 0.5);
+        }
+        p.enemy(1, 0.3);
+        p.acting(3);
+        p
+    }
+
+    #[test]
+    fn several_coloured_skill_frames_make_the_selection_unknown() {
+        // Vestal's turn: unusable skill 1 dim, dazzling light gold with
+        // bright icon art below, two heals green, move teal.
+        let mut p = combat_painter();
+        for (slot, c, art) in [
+            (1, GRAY_DIM, 0),
+            (2, GOLD, 11),
+            (3, GREEN, 0),
+            (4, GREEN, 0),
+            (5, TEAL, 0),
+        ] {
+            p.slot_frame(slot, c, art);
+        }
+        let r = read(&p.frame());
+        assert_eq!(r.context, Context::Combat);
+        assert_eq!(r.selected_slot, None);
+        assert!(r.selection_unknown);
+        // Crusader's turn: two gray frames, one gold, one cyan.
+        let mut p = combat_painter();
+        for (slot, c) in [(1, GRAY), (2, GRAY), (3, GOLD), (4, CYAN), (5, TEAL)] {
+            p.slot_frame(slot, c, 0);
+        }
+        let r = read(&p.frame());
+        assert_eq!(r.selected_slot, None);
+        assert!(r.selection_unknown);
+        assert_ne!(r.key().4, 0, "unknown is its own cache key");
+    }
+
+    #[test]
+    fn gray_frames_only_read_as_nothing_selected_and_a_lone_gold_frame_as_selected() {
+        let mut p = combat_painter();
+        for (slot, c) in [(1, GRAY), (2, GRAY), (3, GRAY_DIM), (4, GRAY), (5, TEAL)] {
+            p.slot_frame(slot, c, 0);
+        }
+        let r = read(&p.frame());
+        assert_eq!(r.selected_slot, None);
+        assert!(!r.selection_unknown);
+        p.slot_frame(4, GOLD, 0);
+        let r = read(&p.frame());
+        assert_eq!(r.selected_slot, Some(4));
+        assert!(!r.selection_unknown);
+        // A lone green frame is not taken as a selection.
+        p.slot_frame(4, GREEN, 0);
+        let r = read(&p.frame());
+        assert_eq!(r.selected_slot, None);
+        assert!(r.selection_unknown);
     }
 
     #[test]

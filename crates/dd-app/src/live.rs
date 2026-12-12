@@ -853,7 +853,11 @@ impl AdviceRecord {
                     bars(&r.hero_hp),
                     bars(&r.enemy_hp),
                     json_opt(r.acting_hero_rank),
-                    json_opt(r.selected_slot)
+                    if r.selection_unknown {
+                        json_str("unknown")
+                    } else {
+                        json_opt(r.selected_slot)
+                    }
                 )
             }
             None => "null".into(),
@@ -1146,7 +1150,12 @@ pub fn advise_live<B: Brain + ?Sized>(
     rec.status = AdviceStatus::Advised;
     // Click flow: badges for the step seen on screen (no screen: the first
     // click), at most three, the best always among them.
-    let step = match screen.and_then(|r| r.selected_slot) {
+    // An unknown selection starts with the skill (never a target-only
+    // click on a guess).
+    let step = match screen
+        .filter(|r| !r.selection_unknown)
+        .and_then(|r| r.selected_slot)
+    {
         Some(k @ 1..=4) => ClickStep::ChooseTarget { slot: k },
         _ => ClickStep::ChooseCommand,
     };
