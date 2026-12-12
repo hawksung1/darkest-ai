@@ -2,6 +2,13 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-13 D-067 accepted: first-click raid-write check scoped to the advisor run
+- [meaning][head-approved under the user's standing delegation; user informed, may veto] The live run on build ccadf04 was blocked. The new advisor run's first click was refused: the last DONE in the actions log was `t02`, a target-only click of the previous advisor run that the game ignored, and it had no raid write after it. The head applied the user's earlier words as a general delegation: 00:08 KST "알아서 하라고" ("decide it on your own, I said") and 00:09 KST "다 허가할테니 알아서해" ("I'll permit all of it, so handle it on your own"), both recorded under D-064 for D-064 only; 01:09 KST "행동을 너가 하라고" ("you take the action, I said"), recorded under D-065.
+  - Recorded as D-067: on the D-064 first-click path, the "raid write after our previous action" check counts only DONE lines at or after this advisor run's first-battle start.
+  - Unchanged: one first click per advisor run, used up by any INTENT, STEP, DONE or ABORTED line at or after that start; the ordinary path keeps the full check; D-066 never applies on the first-click path; `act_msg.ps1` scoped the same way.
+  - Expires 2026-12-26. Other decision rows unchanged.
+  - Review of #36: the lower bound is the OS start time of the verified advisor process, not the heartbeat's `battle_seen_ms`. A `battle_seen_ms` in the future or before the process start is refused. Restart loop: another run's first click needs a raid write after the previous first-click action, with at most 3 per hour. Clarification (row unchanged): of "a fresh advice record", only an advice record of this advisor process is enforced, with no age limit; the README gives the reason.
+
 ## 2026-12-13 D-066 accepted: one retry after a click the game ignored
 - [meaning][head-approved under the user's standing delegation; user informed, may veto] The live run of 2026-12-13 was blocked. A target-only click the game ignored left no raid write, so the D-061 raid-write rule refused every further click. The head applied the user's earlier words as a general delegation to this narrow rule: 00:08 KST "알아서 하라고" ("decide it on your own, I said") and 00:09 KST "다 허가할테니 알아서해" ("I'll permit all of it, so handle it on your own"), both recorded under D-064 for D-064 only; 01:09 KST "행동을 너가 하라고" ("you take the action, I said"), recorded under D-065.
   - Recorded as D-066: ONE retry after a selection or info click. Conditions:

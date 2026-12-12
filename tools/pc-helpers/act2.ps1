@@ -87,6 +87,7 @@ $actLog = Join-Path $watch "actions.log"
 . (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "noop.ps1")
 $script:noopRetry = $false
 $script:hb = $null
+$script:procStartMs = [int64]0
 function NowMs { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 $script:intent = $false
 function Fail($why) {
@@ -160,24 +161,24 @@ function Heartbeat {
   # After it, slot_live and agree apply as before.
   $firstClick = $false
   if ($j.slot_live -ne $true) {
-    $expired = (NowMs) -ge 1798210800000
-    # The first click is consumed by ANY action line (INTENT, STEP, DONE,
-    # ABORTED) at or after the start of this battle.
-    $used = $true
-    if ($null -ne $j.battle_seen_ms) {
-      $own = if ($script:intent -and $script:firstClickUsed) { [int64]$script:callStartMs } else { [int64]0 }
-      $used = Test-FirstClickUsed (ActLines) ([int64]$j.battle_seen_ms) $own
-    }
-    if (-not $expired -and -not $used -and $j.first_click_ok -eq $true -and [int]$j.profile -eq 1 -and $null -ne $j.battle_seen_ms) {
-      $firstClick = $true
-      $script:firstClickUsed = $true
-    } else {
-      Fail "the watched slot is not the one being played (slot_live false)"
-    }
+    # D-064/D-067: the advisor process's OS start time bounds both the
+    # first-click consumption and the raid-write scoping (review of #36).
+    $advP = Get-Process -Id ([int]$j.pid) -ErrorAction SilentlyContinue
+    if (-not $advP -or $advP.Name -ne "dd-advisor") { Fail "heartbeat process is not a running dd-advisor" }
+    $script:procStartMs = [DateTimeOffset]::new($advP.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+    $own = if ($script:intent -and $script:firstClickUsed) { [int64]$script:callStartMs } else { [int64]0 }
+    $rec = Get-Content $f -Tail 400 | Where-Object { $_ -like '{"decision_id":*' } | Select-Object -Last 1
+    $recMs = $null
+    if ($rec -match '^\{"decision_id":\d+,"unix_ms":(\d+),') { $recMs = [int64]$Matches[1] }
+    $why = Test-FirstClickGate (ActLines) $j (NowMs) ([int64]$script:procStartMs) $own $recMs
+    if ($why) { Fail "the watched slot is not the one being played (slot_live false; first click refused: $why)" }
+    $firstClick = $true
+    $script:firstClickUsed = $true
   }
   # Every hero action writes the raid file: after our previous action the
   # slot must have been written again, else the game is not playing it.
-  $prevDone = LastDoneOnly
+  # D-067: on the first-click path only this advisor process's actions count.
+  $prevDone = Get-LastDoneForRaidCheck (ActLines) $firstClick ([int64]$script:procStartMs)
   if ($prevDone -gt 0 -and ($null -eq $j.raid_mtime_ms -or [int64]$j.raid_mtime_ms -le $prevDone)) {
     # D-066 (expires 2026-12-26): ONE retry after a click the game ignored
     # (noop.ps1 lists the conditions). Granted once per call: this call's
@@ -225,7 +226,6 @@ function LastOf([string]$kinds) {
   if (-not $l) { return [int64]0 }
   return [int64]($l -split ' ')[0]
 }
-function LastDoneOnly { return LastOf "DONE" }
 function LastDone { return LastOf "DONE|STEP" }
 function UserAway([int64]$ourLast) {
   $idle = [DdInput]::IdleMs()

@@ -8,6 +8,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - Advice mode: second acting-hero signal (skill-bar portrait learned during the run), explicit "unsure" state that falls back to the save, screen actor timeline in the log, per-hero HP lost and death rate, precompute on a worker thread.
 
 ### Changed
+- PC helpers (D-067, expires 2026-12-26): on the D-064 first-click path the raid-write-after-previous-action check counts only actions since the verified advisor process started (its OS start time also bounds the first click); a click an earlier run sent and the game ignored no longer blocks a new run. Restart loop: another run's first click needs a raid write after the previous first-click action, at most 3 first clicks per hour; `battle_seen_ms` outside [process start, now] is refused. Clarification: of the D-067 row's "fresh advice record", only "an advice record of this advisor process" is enforced (no age limit; see the pc-helpers README).
 - PC helpers (D-066, expires 2026-12-26): one retry after a click the game ignored (selection or info click, battle state unchanged for 2 s, identity proven before), at most once per raid write; the advisor heartbeat carries `state_sig` / `state_sig_since_ms` and the `INTENT` line `slot_live`, `agree`, `sig`, `retry`.
 
 ### Fixed

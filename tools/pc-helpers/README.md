@@ -101,6 +101,18 @@ What the identity proof rests on (review of #29): with the 6-hour limit, the rai
 
 profile_1 being idle since the start is consistent with a battle waiting for its first action. It does not prove more.
 
+**First-click raid-write check scoped to the advisor run (D-067, expires 2026-12-26).** On the D-064 first-click path, the "raid write after our previous action" check counts only `DONE` lines at or after the OS start time of the verified advisor process the heartbeat names. A new advisor run proves the slot's identity afresh, so a click an earlier run sent and the game ignored no longer blocks it. Live run 2026-12-13: `t02` of the previous run blocked the first click of the run on ccadf04.
+
+The same process start time bounds the first click itself (review of #36). Refusals, all fail closed:
+- the first click is used up by any `INTENT`, `STEP`, `DONE` or `ABORTED` line at or after the process start.
+- `battle_seen_ms` in the future, or earlier than the process start.
+- no advice record written by this advisor process (a decision record newer than its start).
+- restart loop: the `INTENT ... first_click=True` lines of the whole log are counted. Another advisor run's first click needs a raid write of the watched slot after the previous first-click action, and there may be at most 3 first clicks in any hour.
+
+The ordinary (`slot_live`) path keeps the full check, and D-066 never applies on the first-click path. `act_msg.ps1` is scoped the same way. Code: `Test-FirstClickGate` and `Get-LastDoneForRaidCheck` in `firstclick.ps1`. Tests in `tests/firstclick.tests.ps1` replay the heartbeat path: the first-click path, the call's own pair re-check, then the ordinary path; restarts; forged times.
+
+Clarification (the D-067 row stays as written): the row names "a fresh advice record" among the identity proofs. The helpers enforce only that an advice record of this advisor process exists. They do not enforce an age limit such as 10 s: the advisor writes a record only when the save or the screen state changes, so on a battle screen waiting for input the latest record can be much older (39 s in the run on ccadf04). Freshness rests on the heartbeat, which must be at most 5 s old and carry `first_click_ok`; the advisor recomputes that every heartbeat from the strict party check of the last 10 s.
+
 **One retry after a click the game ignored (D-066, expires 2026-12-26).** Every hero action writes the raid file, so the helpers refuse every action until the watched slot's raid file has been written after our previous action (D-061). A click the game ignores writes nothing: a skill click alone, or a target-only click when no skill was selected (live run 2026-12-13: the reader took a gold skill frame for a selection, and the target-only click only opened the enemy panel). Without a retry rule, that blocks every later click. `act2.ps1` now allows ONE retry (`noop.ps1`, tests in `tests/noop.tests.ps1`) when all of these hold:
 - the previous call's `INTENT` line records `slot_live=True` and `agree=True`: identity was already proven by an earlier raid write. Never after, and never as, a first-click (D-064) action.
 - the previous call was a selection or info click: either a single click that ended with `DONE` (`x2=-1`), or a skill-then-target call that stopped after `STEP` (`ABORTED`, no `DONE`). A completed skill-then-target call never qualifies.
