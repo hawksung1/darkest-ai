@@ -31,7 +31,7 @@ use std::time::Instant;
 use dd_brain::{Brain, ranked_actions};
 use dd_core::{Observation, ParamValue, Phase, Unit};
 use dd_save::views::{
-    BattleSnapshot, RaidView, RosterView, SnapshotIssue, SnapshotStatus, UnitKey,
+    BattleSnapshot, GameView, RaidView, RosterView, SnapshotIssue, SnapshotStatus, UnitKey,
 };
 use dd_save::{Document, ProfileSelector, SaveFolder, SaveKind};
 use dd_sim::content::{HeroRuleFacts, TraitDef};
@@ -104,7 +104,14 @@ pub fn read_snapshot(dir: &Path) -> Result<BattleSnapshot, String> {
     let roster_doc = folder
         .load(&SaveKind::Roster)
         .map_err(|e| format!("roster: {e:?}"))?;
-    snapshot_from_docs(&raid_doc, &roster_doc)
+    // The profile's campaign mode scales monster max HP; a missing or
+    // unreadable `persist.game` leaves it unknown (reported in `omitted`).
+    let mode = folder.load(&SaveKind::Game).ok();
+    let mode = mode
+        .as_ref()
+        .and_then(|d| GameView::new(d).ok())
+        .and_then(|g| g.game_mode().map(str::to_owned));
+    Ok(snapshot_from_docs(&raid_doc, &roster_doc)?.with_game_mode(mode.as_deref()))
 }
 
 /// [`BattleSnapshot`] from decoded raid and roster documents.
@@ -187,6 +194,19 @@ fn hero_traits<'c>(
         .cloned()
         .collect();
     ids.into_iter().filter_map(move |id| c.traits.get(&id))
+}
+
+/// A monster's max HP from its data value and the campaign mode's
+/// modifier (`None`: unknown mode, data value kept). Rounded to the
+/// nearest whole HP [unverified].
+pub fn enemy_max_hp(base: i16, mode_modifier: Option<f32>) -> i16 {
+    let m = mode_modifier.unwrap_or(0.0);
+    let v = (f32::from(base) * (1.0 + m)).round();
+    if v.is_finite() {
+        v.clamp(1.0, f32::from(i16::MAX)) as i16
+    } else {
+        base
+    }
 }
 
 /// Hit points from the save are floats; the simulator uses integers. A
@@ -349,9 +369,14 @@ pub fn battle_state_with(
             }
         }
     }
+    let mode_hp = c.monster_max_hp_modifier(snap.game_mode.as_deref());
     for (i, (e, class, hp)) in enemies.iter().enumerate() {
         let slot = SIDE + i;
-        let max = s.max_hp[slot];
+        // Campaign mode (bloodmoon / new_game_plus): data max HP x (1 +
+        // modifier) (live run 2026-12-13, bloodmoon: 15 in the data, 18 in
+        // the game).
+        let max = enemy_max_hp(s.max_hp[slot], mode_hp);
+        s.max_hp[slot] = max;
         s.hp[slot] = hp_i16(*hp).min(max.max(1)).max(1);
         if is_corpse_class(class) {
             s.flags[slot] |= flag::CORPSE;
@@ -441,6 +466,19 @@ pub fn battle_state_with(
     {
         // Affliction/virtue stats the simulator does not model.
         omitted.push("affliction/virtue effects (partial)");
+    }
+    match mode_hp {
+        None => {
+            // Unknown or unread campaign mode: monster max HP from the data
+            // alone.
+            omitted.push("monster HP mode scaling");
+        }
+        Some(m) if m != 0.0 => {
+            // Monsters summoned during the simulated fight keep the data
+            // max HP.
+            omitted.push("summoned monster HP mode scaling");
+        }
+        Some(_) => {}
     }
     if snap.heroes.iter().any(|h| h.affliction.is_some()) {
         // Affliction act-outs (refusing orders, stress to others, ...).
@@ -1324,7 +1362,8 @@ pub fn screen_vs_save(c: &Content, snap: &BattleSnapshot, r: &ScreenRead) -> Scr
             .monster_class
             .as_deref()
             .and_then(|m| c.monster(m))
-            .and_then(|m| c.monsters[m as usize].hp);
+            .and_then(|m| c.monsters[m as usize].hp)
+            .map(|b| enemy_max_hp(b, c.monster_max_hp_modifier(snap.game_mode.as_deref())));
         if let (Some(fill), Some(hp), Some(max)) = (r.enemy_hp[i], e.hp, max) {
             let save = (hp / f32::from(max)).clamp(0.0, 1.0);
             out.hp.push((format!("enemy_{}", i + 1), fill, save));

@@ -467,6 +467,54 @@ pub(crate) fn decode_text(bytes: &[u8], diag: &mut Diagnostics) -> Option<String
     }
 }
 
+/// `new_game_plus_monster_max_hp_modifier` of the campaign modes whose
+/// override layer the loader skips (see `SKIP_DIRS`), keyed by the save's
+/// `game_mode` word: `new_game_plus` from `modes/new_game_plus/shared/
+/// rules.json`, `bloodmoon` from `dlc/**/modes/bloodmoon/shared/rules.json`
+/// (the first found). Modes without a layer (`darkest`, `radiant`) are not
+/// listed; the caller decides what that means. Read-only; unreadable files
+/// are skipped.
+pub fn mode_monster_max_hp_modifiers(root: impl AsRef<Path>) -> BTreeMap<String, f64> {
+    let root = root.as_ref();
+    let mut out = BTreeMap::new();
+    let read = |p: &Path| -> Option<f64> {
+        let text = fs::read_to_string(p).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        v.get("new_game_plus_monster_max_hp_modifier")?.as_f64()
+    };
+    if let Some(m) = read(&root.join("modes/new_game_plus/shared/rules.json")) {
+        out.insert("new_game_plus".to_owned(), m);
+    }
+    // dlc/<dlc>/[features/<feature>/]modes/bloodmoon/shared/rules.json
+    let mut stack = vec![(root.join("dlc"), 0u8)];
+    let mut found = None;
+    while let Some((dir, depth)) = stack.pop() {
+        if found.is_some() || depth > 4 {
+            continue;
+        }
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        let mut subs: Vec<PathBuf> = rd
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.path())
+            .collect();
+        subs.sort();
+        for d in subs.into_iter().rev() {
+            if d.file_name().is_some_and(|n| n == "modes") {
+                if let Some(m) = read(&d.join("bloodmoon/shared/rules.json")) {
+                    found = Some(m);
+                }
+            } else {
+                stack.push((d, depth + 1));
+            }
+        }
+    }
+    if let Some(m) = found {
+        out.insert("bloodmoon".to_owned(), m);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,5 +595,40 @@ mod tests {
         if std::env::var_os(INSTALL_DIR_ENV).is_none() {
             assert_eq!(default_install_dir(), None);
         }
+    }
+
+    #[test]
+    fn mode_monster_max_hp_modifiers_read_the_skipped_mode_layers() {
+        let root = std::env::temp_dir().join(format!(
+            "dd-data-modes-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        assert!(mode_monster_max_hp_modifiers(&root).is_empty());
+        put(
+            "shared/rules.json",
+            r#"{"new_game_plus_monster_max_hp_modifier": 0.15}"#,
+        );
+        put(
+            "modes/new_game_plus/shared/rules.json",
+            r#"{"new_game_plus_monster_max_hp_modifier": 0.2}"#,
+        );
+        put(
+            "dlc/1_x/features/x/modes/bloodmoon/shared/rules.json",
+            r#"{"new_game_plus_monster_max_hp_modifier": 0.25}"#,
+        );
+        put("modes/radiant/shared/rules.json", r#"{"other": 1}"#);
+        let m = mode_monster_max_hp_modifiers(&root);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(m.len(), 2, "{m:?}");
+        assert_eq!(m["new_game_plus"], 0.2);
+        assert_eq!(m["bloodmoon"], 0.25);
     }
 }
