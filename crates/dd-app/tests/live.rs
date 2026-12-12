@@ -720,10 +720,11 @@ fn hp_content() -> Content {
     c
 }
 
-/// The live run of 2026-12-13 (profile_1), with invented modifiers that
-/// reproduce the game's maxima: crusader 24.6 HP of 40 (a +10 % district
-/// buff in the save and `tough`), highwayman 11 of 21 (`fragile`), plague
-/// doctor 8 of 21 (`soft`), vestal 7 of 24. No real save content.
+/// Wiring test shaped on the live run of 2026-12-13 (profile_1). Only the
+/// crusader's maximum (40, armour 33) and current HP (25) are observed game
+/// values; the other heroes' maxima (21, 21, 24), their current HP and all
+/// modifiers (a +10 % district buff in the save, `tough`, `fragile`,
+/// `soft`) are invented to exercise the code paths. No real save content.
 fn hp_snapshot() -> BattleSnapshot {
     let mut snap = snapshot();
     let hp = [24.6, 11.0, 8.0, 7.0];
@@ -764,6 +765,8 @@ fn hero_max_hp_includes_quirks_and_save_buffs_like_the_game() {
     let obs = dd_app::live::observation(&c, s);
     assert_eq!(obs.heroes[0].max_hp, 40);
     assert_eq!(obs.heroes[0].hp, 25);
+    // `syn_lit`'s max HP buff (rule `lightabove`) is dropped and reported.
+    assert!(live.omitted.contains(&"quirk max HP conditions"));
     // The screen check (first-click party gate) compares against the same
     // maxima: the game's bars agree; with the armour value alone the
     // crusader read 24.6/33 = 0.75 against the game's 0.625.
@@ -811,4 +814,8 @@ fn a_disease_the_hero_has_counts_once_and_trinkets_are_reported() {
             .omitted
             .contains(&"trinkets")
     );
+    let mut plain = hp_snapshot();
+    plain.heroes[0].quirks = vec!["syn_tough".into()];
+    let omitted = battle_state(&c, &plain, 1).unwrap().omitted;
+    assert!(!omitted.contains(&"quirk max HP conditions"));
 }

@@ -6,7 +6,7 @@
 //! `unsupported` reason on the skill/class it belongs to, so scenarios that
 //! touch it can be excluded instead of guessed (CLAUDE.md rule 3).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dd_data::brains::DesireKind;
 use dd_data::effects::EffectTarget;
@@ -542,6 +542,9 @@ pub struct Content {
     /// -0.1/-0.2). Used to resolve a hero's maximum HP from the save's quirk
     /// list; the save does not store these buffs.
     pub quirk_max_hp: BTreeMap<String, f32>,
+    /// Quirks with a max HP buff under a rule other than `always` (light,
+    /// stress, ...): not counted in [`Content::quirk_max_hp`].
+    pub quirk_max_hp_conditional: BTreeSet<String>,
 }
 
 impl Content {
@@ -552,6 +555,15 @@ impl Content {
             .into_iter()
             .filter_map(|q| self.quirk_max_hp.get(q))
             .sum()
+    }
+
+    /// Whether any of the given quirks has a max HP buff that is dropped
+    /// because of its rule.
+    pub fn quirks_have_conditional_max_hp<'q>(
+        &self,
+        mut quirks: impl Iterator<Item = &'q str>,
+    ) -> bool {
+        quirks.any(|q| self.quirk_max_hp_conditional.contains(q))
     }
 }
 
@@ -616,7 +628,7 @@ impl Content {
             diseases: Vec::new(),
         };
         b.diseases = b.compile_diseases();
-        let quirk_max_hp = b.compile_quirk_max_hp();
+        let (quirk_max_hp, quirk_max_hp_conditional) = b.compile_quirk_max_hp();
         let heroes: Vec<HeroDef> = data.heroes.values().map(|h| b.hero(h)).collect();
         let monsters: Vec<MonsterDef> = data.monsters.values().map(|m| b.monster(m)).collect();
         let has_auras = monsters.iter().any(|m| !m.aura.is_empty());
@@ -641,6 +653,7 @@ impl Content {
             diseases: b.diseases,
             has_auras,
             quirk_max_hp,
+            quirk_max_hp_conditional,
         }
     }
 
@@ -758,12 +771,23 @@ impl Builder<'_> {
         out
     }
 
-    /// Diseases from the quirk table. Buffs that only act outside combat
-    /// (camp healing, food) are dropped [design: no meaning inside one
-    /// fight]; any other unmodelled buff makes the disease unsupported.
-    fn compile_quirk_max_hp(&self) -> BTreeMap<String, f32> {
+    /// Max HP multiplier per quirk (rule `always` only), and the quirks
+    /// with a max HP buff under any other rule (dropped, reported).
+    fn compile_quirk_max_hp(&self) -> (BTreeMap<String, f32>, BTreeSet<String>) {
         let mut out = BTreeMap::new();
+        let mut conditional = BTreeSet::new();
         for q in self.data.quirks.values() {
+            let hp_buffs = q
+                .buffs
+                .iter()
+                .filter_map(|id| self.data.buffs.get(id))
+                .filter(|b| b.stat_sub_type.as_deref() == Some("max_hp"));
+            let dropped = hp_buffs.clone().any(|b| {
+                buff_delta(b).is_none_or(|d| d.stat != StatKind::MaxHp || d.stress_above.is_some())
+            });
+            if dropped {
+                conditional.insert(q.id.clone());
+            }
             let m: f32 = q
                 .buffs
                 .iter()
@@ -776,9 +800,12 @@ impl Builder<'_> {
                 out.insert(q.id.clone(), m);
             }
         }
-        out
+        (out, conditional)
     }
 
+    /// Diseases from the quirk table. Buffs that only act outside combat
+    /// (camp healing, food) are dropped [design: no meaning inside one
+    /// fight]; any other unmodelled buff makes the disease unsupported.
     fn compile_diseases(&self) -> Vec<DiseaseDef> {
         let mut out = Vec::new();
         for q in self.data.quirks.values() {
