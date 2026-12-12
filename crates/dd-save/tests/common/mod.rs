@@ -52,3 +52,17 @@ pub fn scratch_dir(label: &str) -> PathBuf {
     fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+/// Removes a scratch tree, retrying 3 times 100 ms apart: on Windows a
+/// scanner can hold a handle briefly ("Access is denied", CI flake). The
+/// assertions of a test are what it checks; a tree that still cannot be
+/// removed is left in the temp folder.
+#[allow(dead_code)]
+pub fn cleanup(root: &Path) {
+    for _ in 0..3 {
+        if fs::remove_dir_all(root).is_ok() || !root.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
