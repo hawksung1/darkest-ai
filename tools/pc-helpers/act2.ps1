@@ -1,0 +1,263 @@
+# The ONLY input gate of the PC play-test helpers (D-052, D-060): one plain
+# mouse or keyboard action on Darkest Dungeon per call, decided by the agent,
+# with every safety check done here, right before each input:
+#
+#  * STOP file:   %USERPROFILE%\dd-watch\STOP halts every helper (the user
+#                 can create it at any time; delete it to allow input again).
+#  * reason:      a meaningful reason is mandatory for every input action,
+#                 and may not repeat one of the last 10 actions' reasons.
+#  * the game:    exactly one Darkest process, and its image is
+#                 <detected Steam library>\steamapps\common\DarkestDungeon\
+#                 _windows\win64\Darkest.exe; its window is already in front
+#                 (never focused by us) with a 1280x720 client area.
+#  * a battle played in the watched spare slot: the newest `heartbeat` line
+#                 of the advisor log (-log) is at most 5 s old, names a
+#                 profile other than 0 and the battle screen (the dungeon,
+#                 title and profile screens are refused), has `slot_live`
+#                 (the slot's save says a battle is running and its raid
+#                 file was written since this battle appeared on screen),
+#                 a raid write after our previous action (each hero action
+#                 writes one), and `agree` (the party on screen is that
+#                 slot's party, checked within 10 s); its process is a
+#                 running dd-advisor.
+#  * user away:   the last input on the PC was ours (within 700 ms after our
+#                 last action) or at least 60 s ago.
+#  * human pace:  at least 5 s since our previous action; at most 150 actions
+#                 in 3 hours.
+#  * the point:   inside the client area, and the window under it (root
+#                 ancestor) is the game's window, checked right before the
+#                 mouse button goes down.
+#  * keys:        only the game's own movement/interaction keys A, D, W,
+#                 held at most 3 s, STOP polled during the hold, always
+#                 released (try/finally) and DONE/ABORTED logged.
+#  * logging:     the intent is logged before and the result after each
+#                 action; if the log cannot be written, nothing is sent.
+# A second click (-x2/-y2, e.g. skill then target) re-runs the checks first.
+# The screenshot afterwards uses PrintWindow on the game's window only.
+param(
+  [ValidateSet("click", "key", "shot")][string]$a = "shot",
+  [int]$x = -1, [int]$y = -1, [int]$x2 = -1, [int]$y2 = -1,
+  [ValidateSet("", "A", "D", "W")][string]$key = "",
+  [int]$hold = 90,
+  [string]$reason = "",
+  [string]$log = "advice-v7",
+  [string]$name = "x",
+  [int]$wait = 1500
+)
+$ErrorActionPreference = "Stop"
+$hold = [Math]::Max(50, [Math]::Min($hold, 3000))
+Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public class DdInput {
+ [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+ [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+ [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref PT p);
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(PT p);
+ [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+ [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+ [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+ [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, uint f, UIntPtr e);
+ [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+ [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LII l);
+ [DllImport("kernel32.dll")] static extern uint GetTickCount();
+ [StructLayout(LayoutKind.Sequential)] struct LII { public uint cb; public uint t; }
+ public struct RECT { public int L, T, R, B; }
+ public struct PT { public int X, Y; }
+ // Milliseconds since the last input, in unsigned 32-bit arithmetic so the
+ // 49.7-day wrap of the tick counter cannot give a negative idle time.
+ public static long IdleMs() { var l = new LII(); l.cb = 8; GetLastInputInfo(ref l); unchecked { return (long)(uint)(GetTickCount() - l.t); } }
+}
+"@
+[DdInput]::SetProcessDPIAware() | Out-Null
+$watch = Join-Path $env:USERPROFILE "dd-watch"
+$actLog = Join-Path $watch "actions.log"
+function NowMs { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
+$script:intent = $false
+function Fail($why) {
+  # An action stopped after its INTENT line is closed in the log, so the
+  # log never shows an open action that was not sent.
+  if ($script:intent) { try { Log "ABORTED $why" } catch { } }
+  "ABORT: $why"; exit 2
+}
+function Log($m) {
+  # Throws (and so stops the action before any input) when the log cannot be written.
+  Add-Content -Path $actLog -Value ("{0} {1}" -f (NowMs), $m) -ErrorAction Stop
+}
+
+# --- the game --------------------------------------------------------------------
+function ExpectedGameExe {
+  $steam = (Get-ItemProperty -Path "HKCU:\Software\Valve\Steam" -Name SteamPath -ErrorAction SilentlyContinue).SteamPath
+  if (-not $steam) { return $null }
+  $libs = @($steam)
+  $vdf = Join-Path $steam "steamapps\libraryfolders.vdf"
+  if (Test-Path $vdf) {
+    foreach ($m in [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"')) { $libs += ($m.Groups[1].Value -replace '\\\\', '\') }
+  }
+  $found = @($libs | ForEach-Object { Join-Path $_ "steamapps\common\DarkestDungeon\_windows\win64\Darkest.exe" } |
+      Where-Object { Test-Path $_ } | ForEach-Object { (Resolve-Path $_).Path.ToLowerInvariant() } | Select-Object -Unique)
+  if ($found.Count -ne 1) { return $null }
+  return $found[0]
+}
+function Game {
+  $exe = ExpectedGameExe
+  if (-not $exe) { Fail "Darkest Dungeon install not found in the Steam libraries (or found twice)" }
+  $procs = @(Get-Process -Name Darkest -ErrorAction SilentlyContinue)
+  if ($procs.Count -ne 1) { Fail "expected exactly one Darkest process, found $($procs.Count)" }
+  $p = $procs[0]
+  if (-not $p.Path -or $p.Path.ToLowerInvariant() -ne $exe) { Fail "Darkest process image is not the detected install" }
+  $h = $p.MainWindowHandle
+  if ($h -eq [IntPtr]::Zero) { Fail "the game has no main window" }
+  $r = New-Object DdInput+RECT; [DdInput]::GetClientRect($h, [ref]$r) | Out-Null
+  if ($r.R -ne 1280 -or $r.B -ne 720) { Fail "client area is $($r.R)x$($r.B), need 1280x720" }
+  return $h
+}
+function Origin($h) { $pt = New-Object DdInput+PT; [DdInput]::ClientToScreen($h, [ref]$pt) | Out-Null; return $pt }
+
+# --- live session on a spare slot --------------------------------------------------
+function Heartbeat {
+  $f = Join-Path (Join-Path $watch $log) "advice.jsonl"
+  if (-not (Test-Path $f)) { Fail "no advisor log at $f" }
+  $hb = Get-Content $f -Tail 200 | Where-Object { $_ -like '*"kind":"heartbeat"*' } | Select-Object -Last 1
+  if (-not $hb) { Fail "no advisor heartbeat (is dd-advisor running on the spare slot?)" }
+  $j = $hb | ConvertFrom-Json
+  $age = (NowMs) - [int64]$j.unix_ms
+  if ($age -gt 5000) { Fail "advisor heartbeat is $age ms old" }
+  if ($null -eq $j.profile -or [int]$j.profile -eq 0) { Fail "advisor is not watching a spare slot" }
+  # Battles only: the dungeon screen has no signal tied to the watched save
+  # strong enough to rule out another profile (review P15), so it is refused.
+  if ($j.screen -ne "combat") { Fail "screen is '$($j.screen)': input only in a battle" }
+  # The game must be playing the watched slot (review P15-B3): the slot's
+  # raid file was written during this expedition, and the party on screen
+  # (hero count, HP, the acting hero's learned portrait in a battle) is that
+  # slot's party, checked within the last 10 s.
+  if ($j.slot_live -ne $true) { Fail "the watched slot is not the one being played (slot_live false)" }
+  # Every hero action writes the raid file: after our previous action the
+  # slot must have been written again, else the game is not playing it.
+  $prevDone = LastDoneOnly
+  if ($prevDone -gt 0 -and ($null -eq $j.raid_mtime_ms -or [int64]$j.raid_mtime_ms -le $prevDone)) {
+    Fail "no raid write of the watched slot since our previous action"
+  }
+  if ($j.agree -ne $true -or $null -eq $j.agree_age_ms -or [int64]$j.agree_age_ms -gt 10000) { Fail "the party on screen does not match the watched slot (agree false or older than 10 s)" }
+  $adv = Get-Process -Id ([int]$j.pid) -ErrorAction SilentlyContinue
+  if (-not $adv -or $adv.Name -ne "dd-advisor") { Fail "heartbeat process is not a running dd-advisor" }
+}
+
+# --- user away, pace, cap -----------------------------------------------------------
+function LastDoneOnly {
+  if (-not (Test-Path $actLog)) { return [int64]0 }
+  $l = Get-Content $actLog -Tail 50 | Where-Object { $_ -match '^\d+ DONE' } | Select-Object -Last 1
+  if (-not $l) { return [int64]0 }
+  return [int64]($l -split ' ')[0]
+}
+function LastDone {
+  if (-not (Test-Path $actLog)) { return [int64]0 }
+  $l = Get-Content $actLog -Tail 50 | Where-Object { $_ -match '^\d+ (DONE|STEP)' } | Select-Object -Last 1
+  if (-not $l) { return [int64]0 }
+  return [int64]($l -split ' ')[0]
+}
+function UserAway([int64]$ourLast) {
+  $idle = [DdInput]::IdleMs()
+  $lastInput = (NowMs) - $idle
+  if ($idle -ge 60000) { return }
+  if ($ourLast -gt 0 -and $lastInput -le $ourLast + 700) { return }
+  Fail "user input $idle ms ago that was not ours"
+}
+function Checks([IntPtr]$h, [bool]$first) {
+  if (Test-Path (Join-Path $watch "STOP")) { Fail "STOP file present" }
+  if ([DdInput]::GetForegroundWindow() -ne $h) { Fail "the game is not the foreground window (focus is never taken)" }
+  Heartbeat
+  $last = LastDone
+  UserAway $last
+  if ($first) {
+    $tail = Get-Content $actLog -Tail 1 -ErrorAction SilentlyContinue
+    if ($tail -match '^\d+ (INTENT|STEP)') { Fail "the previous action has no DONE line in $actLog (check what happened before going on)" }
+    if ((NowMs) - $last -lt 5000) { Fail "previous action $((NowMs) - $last) ms ago (< 5000)" }
+    $since = (NowMs) - 3 * 3600 * 1000
+    $n = @(Get-Content $actLog -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(\d+) DONE' -and [int64]$Matches[1] -ge $since }).Count
+    if ($n -ge 150) { Fail "action cap reached (150 in 3 h)" }
+  }
+}
+function CheckPoint([IntPtr]$h, [int]$cx, [int]$cy) {
+  if ($cx -lt 0 -or $cy -lt 0 -or $cx -ge 1280 -or $cy -ge 720) { Fail "point $cx,$cy outside the 1280x720 client" }
+  $o = Origin $h
+  $pt = New-Object DdInput+PT; $pt.X = $o.X + $cx; $pt.Y = $o.Y + $cy
+  $w = [DdInput]::WindowFromPoint($pt)
+  if ([DdInput]::GetAncestor($w, 2) -ne $h) { Fail "the window at $cx,$cy is not the game's window" }
+  return $pt
+}
+function Click([IntPtr]$h, [int]$cx, [int]$cy) {
+  $pt = CheckPoint $h $cx $cy
+  [DdInput]::SetCursorPos($pt.X, $pt.Y) | Out-Null
+  Start-Sleep -Milliseconds 150
+  # Right before the button goes down: no STOP, still in front, still the game's window.
+  if (Test-Path (Join-Path $watch "STOP")) { Fail "STOP file present" }
+  if ([DdInput]::GetForegroundWindow() -ne $h) { Fail "the game lost the foreground" }
+  CheckPoint $h $cx $cy | Out-Null
+  [DdInput]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 90; [DdInput]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)
+}
+
+# --- main ----------------------------------------------------------------------------
+$h = Game
+$t0 = (Get-Date).ToUniversalTime().ToString("HH:mm:ss.fff")
+if ($a -ne "shot") {
+  $r = $reason.Trim()
+  if ($r.Length -lt 12 -or @($r -split '\s+' | Where-Object { $_ }).Count -lt 3 -or $r -match '^(x+|test|same|ok|advice|advised|follow|auto|hud|top)\b') {
+    Fail "give a meaningful reason (12+ characters, 3+ words, the agent's own judgement)"
+  }
+  $recent = @(Get-Content $actLog -Tail 200 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\d+ INTENT .* reason=(.*)$' } |
+      ForEach-Object { if ($_ -match ' reason=(.*)$') { $Matches[1].Trim().ToLowerInvariant() } } | Select-Object -Last 10)
+  if ($recent -contains $r.ToLowerInvariant()) { Fail "the same reason was used for one of the last 10 actions; give this action's own reason" }
+  Checks $h $true
+  try { Log "INTENT $a x=$x y=$y x2=$x2 y2=$y2 key=$key hold_ms=$hold label=$name reason=$($r -replace '[\r\n]', ' ')" }
+  catch { Fail "cannot write $actLog; nothing sent" }
+  $script:intent = $true
+  switch ($a) {
+    "click" {
+      Click $h $x $y
+      if ($x2 -ge 0) {
+        Start-Sleep -Milliseconds 350
+        try { Log "STEP first click done label=$name" } catch { Fail "cannot write $actLog; second click not sent" }
+        Checks $h $false
+        Click $h $x2 $y2
+      }
+    }
+    "key" {
+      $map = @{ "A" = @(0x41, 0x1E); "D" = @(0x44, 0x20); "W" = @(0x57, 0x11) }
+      if (-not $key) { Fail "-key A|D|W required" }
+      $hold = [Math]::Max(50, [Math]::Min($hold, 3000))
+      if ([DdInput]::GetForegroundWindow() -ne $h) { Fail "the game lost the foreground" }
+      $k = $map[$key]
+      $stopped = $null
+      try {
+        [DdInput]::keybd_event([byte]$k[0], [byte]$k[1], 0, [UIntPtr]::Zero)
+        $until = (NowMs) + $hold
+        while ((NowMs) -lt $until) {
+          Start-Sleep -Milliseconds 50
+          if (Test-Path (Join-Path $watch "STOP")) { $stopped = "STOP file present"; break }
+          if ([DdInput]::GetForegroundWindow() -ne $h) { $stopped = "the game lost the foreground"; break }
+        }
+      }
+      finally {
+        # The key is released on every exit path (STOP, focus loss, error).
+        [DdInput]::keybd_event([byte]$k[0], [byte]$k[1], 2, [UIntPtr]::Zero)
+      }
+      if ($stopped) { Fail "key released early: $stopped" }
+    }
+  }
+  try { Log "DONE $a label=$name" } catch { "WARNING: action sent but DONE not logged; the next call refuses until the log is fixed"; exit 3 }
+  $script:intent = $false
+}
+Start-Sleep -Milliseconds $wait
+# Screenshot of the game's own client area (PrintWindow, PW_CLIENTONLY |
+# PW_RENDERFULLCONTENT): never the screen, so no other window is captured.
+$bmp = New-Object System.Drawing.Bitmap 1280, 720
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$hdc = $g.GetHdc()
+$ok = [DdInput]::PrintWindow($h, $hdc, 3)
+$g.ReleaseHdc($hdc); $g.Dispose()
+$path = Join-Path $env:TEMP ("dd_" + $name + ".png")
+if ($ok) { $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png) } else { $path = "(PrintWindow failed; no screenshot)" }
+$bmp.Dispose()
+"action=$a utc_start=$t0 utc_shot=$((Get-Date).ToUniversalTime().ToString('HH:mm:ss.fff')) file=$path"

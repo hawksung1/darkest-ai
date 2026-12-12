@@ -33,6 +33,38 @@ jobs:
       - if: matrix.os == 'ubuntu-latest'
         run: cargo clippy -p dd-ui -p dd-app -p dd-memscan -p dd-save --features dd-ui/win32-typecheck,dd-app/win32-typecheck,dd-memscan/win32-typecheck,dd-save/win32-typecheck --all-targets -- -D warnings
       - run: cargo test --workspace --locked
+      # Input-sending and input-hooking calls (review P15): forbidden
+      # everywhere, with two narrow exemptions per call and per named file:
+      # mouse_event/keybd_event/SetCursorPos only in the PC helpers' single
+      # input gate, SetWindowsHookEx* only in the listen-only emergency-stop
+      # hook. Any other exemption needs security sign-off.
+      - if: matrix.os == 'ubuntu-latest'
+        name: input-sending calls only where exempted
+        run: |
+          bad=0
+          ex=(-- . ':!*.md' ':!.github/')
+          if git grep -nE "\b(SendInput|PostMessage[AW]?|SendMessage(Timeout)?[AW]?|SendNotifyMessage[AW]?|PostThreadMessage[AW]?)[[:space:]]*\(|SendKeys|SendWait|WScript\.Shell" "${ex[@]}"; then
+            echo "::error::input-sending call (allowed nowhere)"; bad=1
+          fi
+          if git grep -nE "\b(mouse_event|keybd_event|SetCursorPos)[[:space:]]*\(" "${ex[@]}" ':!tools/pc-helpers/act2.ps1'; then
+            echo "::error::mouse_event/keybd_event/SetCursorPos outside tools/pc-helpers/act2.ps1"; bad=1
+          fi
+          if git grep -nE "\bSetWindowsHookEx[AW]?[[:space:]]*\(" "${ex[@]}" ':!crates/dd-ui/src/win32/safety.rs'; then
+            echo "::error::SetWindowsHookEx outside crates/dd-ui/src/win32/safety.rs"; bad=1
+          fi
+          exit $bad
+      # The PC helpers must at least parse (they cannot run on CI).
+      - if: matrix.os == 'windows-latest'
+        name: PC helpers parse
+        shell: powershell
+        run: |
+          $bad = 0
+          Get-ChildItem tools/pc-helpers -Filter *.ps1 | ForEach-Object {
+            $errs = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errs) | Out-Null
+            if ($errs) { $errs | ForEach-Object { Write-Host "::error::$($_.Extent.File):$($_.Extent.StartLineNumber) $($_.Message)" }; $bad = 1 }
+          }
+          exit $bad
       # The release binaries must never enable dd-save's `test-profile-0`
       # (it unlocks the user's real campaign slot for tests only).
       - name: test-profile-0 is not in the release feature set
