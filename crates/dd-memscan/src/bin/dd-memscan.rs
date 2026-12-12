@@ -209,7 +209,7 @@ fn run(
     // signature hits exactly once, at an address holding its save hp, is
     // located without a value scan.
     let locator_path = out.with_file_name("locator.jsonl");
-    let mut pre: Vec<Option<u64>> = vec![None; hp0.len()];
+    let mut pre: Vec<Option<Vec<u64>>> = vec![None; hp0.len()];
     if use_locator && let Ok(text) = std::fs::read_to_string(&locator_path) {
         // Latest signature per hero of this game build only, all searched
         // in one heap walk, at most 20 s in total.
@@ -225,22 +225,28 @@ fn run(
             let Some(i) = hp0.iter().position(|(g, _)| *g == sig.hero_guid) else {
                 continue;
             };
-            let addr = (hits.len() == 1).then(|| hits[0] + 16);
-            let ok = addr.is_some_and(|a| {
-                proc_
-                    .read(a, 4)
-                    .and_then(|b| b.try_into().ok())
-                    .map(f32::from_le_bytes)
-                    .zip(values[i])
-                    .is_some_and(|(m, s)| (m - s).abs() <= 0.001)
-            });
+            // One hit, or up to MAX_AGREEING_COPIES hits that all hold the
+            // save's hp (copies of one value, see `agreed_value`).
+            let addrs: Vec<u64> = hits.iter().map(|h| h + 16).collect();
+            let readings: Vec<Option<f32>> = addrs
+                .iter()
+                .map(|&a| {
+                    proc_
+                        .read(a, 4)
+                        .and_then(|b| b.try_into().ok())
+                        .map(f32::from_le_bytes)
+                })
+                .collect();
+            let ok = dd_memscan::agreed_value(&readings, dd_memscan::MIN_AGREEING_NARROWS, 0.001)
+                .zip(values[i])
+                .is_some_and(|(m, s)| (m - s).abs() <= 0.001);
             emit(format!(
                 "{{\"kind\":\"refind\",\"hero_guid\":{},\"hits\":{},\"matches_save\":{ok}}}",
                 sig.hero_guid,
                 hits.len()
             ));
             if ok {
-                pre[i] = addr;
+                pre[i] = Some(addrs.clone());
             }
         }
         emit(format!(
@@ -262,7 +268,7 @@ fn run(
     };
     for (i, p) in pre.iter().enumerate() {
         if let Some(a) = p {
-            cands[i] = vec![*a];
+            cands[i] = a.clone();
         }
     }
     emit(format!(
@@ -287,6 +293,19 @@ fn run(
     let mut last_hp = hp0.clone();
     let mut last_mtime = mtime;
     let mut mem_seen: Vec<Option<(f32, SystemTime)>> = vec![None; hp0.len()];
+    // HP changes each hero's candidates have followed, and whether the
+    // hero is located (one address, or agreeing copies).
+    let mut narrows: Vec<u32> = pre
+        .iter()
+        .map(|p| {
+            if p.is_some() {
+                dd_memscan::MIN_AGREEING_NARROWS
+            } else {
+                0
+            }
+        })
+        .collect();
+    let mut located: Vec<bool> = pre.iter().map(Option::is_some).collect();
     let start = Instant::now();
     let mut last_save_poll = Instant::now();
     while start.elapsed() < dur {
@@ -295,8 +314,11 @@ fn run(
             break;
         }
         for (i, c) in cands.iter().enumerate() {
-            if c.len() == 1
-                && let Some(v) = read(c[0])
+            if !located[i] {
+                continue;
+            }
+            let readings: Vec<Option<f32>> = c.iter().map(|&a| read(a)).collect();
+            if let Some(v) = dd_memscan::agreed_value(&readings, narrows[i], 1e-3)
                 && mem_seen[i].is_none_or(|(old, _)| (old - v).abs() > 1e-3)
             {
                 let now = SystemTime::now();
@@ -326,14 +348,19 @@ fn run(
                         let (Some(v), Some(old)) = (by_guid(&hp, g), by_guid(&last_hp, g)) else {
                             continue;
                         };
-                        if (v - old).abs() > 1e-3 && c.len() > 1 {
+                        if (v - old).abs() > 1e-3 && !located[i] && !c.is_empty() {
                             let before = c.len();
                             c.retain(|&a| read(a).is_some_and(|x| (x - v).abs() <= 0.001));
+                            narrows[i] += 1;
+                            let readings: Vec<Option<f32>> = c.iter().map(|&a| read(a)).collect();
+                            let now_located =
+                                dd_memscan::agreed_value(&readings, narrows[i], 1e-3).is_some();
                             emit(format!(
                                 "{{\"kind\":\"narrow\",\"hero_guid\":{g},\"hp\":{v},\"from\":{before},\"to\":{}}}",
                                 c.len()
                             ));
-                            if c.len() == 1 {
+                            if now_located {
+                                located[i] = true;
                                 let region = proc_.around(c[0], 64, 64);
                                 let sig = region
                                     .as_ref()
@@ -359,7 +386,9 @@ fn run(
                                     })
                                     .unwrap_or_default();
                                 emit(format!(
-                                    "{{\"kind\":\"located\",\"hero_guid\":{g},\"near_f32\":{{{}}}}}",
+                                    "{{\"kind\":\"located\",\"hero_guid\":{g},\"copies\":{},\"narrows\":{},\"near_f32\":{{{}}}}}",
+                                    c.len(),
+                                    narrows[i],
                                     near.join(",")
                                 ));
                                 if let Some(p) = sig {

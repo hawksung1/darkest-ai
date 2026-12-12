@@ -121,6 +121,36 @@ pub fn narrow(regions: &[Region], candidates: &[u64], value: f32, tol: f32) -> V
         .collect()
 }
 
+/// Most copies of one hero's HP accepted as "the" address (play-test
+/// 2026-12-12: after 16 HP changes 2-4 candidates per hero remained and
+/// always changed together: copies of the same value, e.g. a model and a
+/// display field).
+pub const MAX_AGREEING_COPIES: usize = 4;
+/// HP changes a set of copies must have followed together before it is
+/// accepted (each change removes addresses that only held the old value by
+/// chance).
+pub const MIN_AGREEING_NARROWS: u32 = 3;
+
+/// A hero's remaining candidates are accepted when there are at most
+/// [`MAX_AGREEING_COPIES`], they have followed at least
+/// [`MIN_AGREEING_NARROWS`] HP changes from the save, and every one of
+/// them holds the same value now (`readings`, one per candidate; `None` =
+/// unreadable). Returns that value. One candidate is the old "unique
+/// address" case and needs no narrows beyond the one that made it unique.
+pub fn agreed_value(readings: &[Option<f32>], narrows: u32, tol: f32) -> Option<f32> {
+    let first = (*readings.first()?)?;
+    if readings.len() > MAX_AGREEING_COPIES {
+        return None;
+    }
+    if readings.len() > 1 && narrows < MIN_AGREEING_NARROWS {
+        return None;
+    }
+    readings
+        .iter()
+        .all(|r| r.is_some_and(|v| (v - first).abs() <= tol))
+        .then_some(first)
+}
+
 /// A byte pattern with wildcards (`None`), e.g. from "48 8B ?? 10".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pattern(pub Vec<Option<u8>>);
@@ -311,6 +341,47 @@ mod tests {
     fn set(r: &mut [Region], addr: u64, v: f32) {
         let o = (addr - r[0].base) as usize;
         r[0].bytes[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    #[test]
+    fn copies_that_follow_the_save_together_are_accepted() {
+        let tol = 0.001;
+        // One address: accepted at once.
+        assert_eq!(agreed_value(&[Some(14.0)], 1, tol), Some(14.0));
+        // Two copies, both 14, after three HP changes: accepted.
+        assert_eq!(agreed_value(&[Some(14.0), Some(14.0)], 3, tol), Some(14.0));
+        // Not enough changes followed yet.
+        assert_eq!(agreed_value(&[Some(14.0), Some(14.0)], 2, tol), None);
+        // The copies disagree (one is stale or unrelated): refused.
+        assert_eq!(agreed_value(&[Some(14.0), Some(20.0)], 5, tol), None);
+        // One unreadable (freed): refused.
+        assert_eq!(agreed_value(&[Some(14.0), None], 5, tol), None);
+        // Too many copies: not narrowed enough.
+        assert_eq!(agreed_value(&[Some(1.0); 5], 9, tol), None);
+        assert_eq!(agreed_value(&[], 9, tol), None);
+    }
+
+    /// The same value in two places that move together (scan, narrowing,
+    /// then acceptance), and an address that held it by chance dropping
+    /// out on the first change.
+    #[test]
+    fn two_copies_of_one_hp_are_found_and_tracked() {
+        let mut r = heap(&[20.0, 20.0, 12.0]);
+        let c = scan_f32(&r, 20.0, 0.01);
+        assert_eq!(c.len(), 2);
+        let mut cands = c.clone();
+        let mut narrows = 0;
+        for hp in [17.0, 15.0, 9.0] {
+            set(&mut r, c[0], hp);
+            set(&mut r, c[1], hp);
+            cands = narrow(&r, &cands, hp, 0.01);
+            narrows += 1;
+        }
+        let readings: Vec<Option<f32>> = cands.iter().map(|&a| read_f32(&r, a)).collect();
+        assert_eq!(agreed_value(&readings, narrows, 0.001), Some(9.0));
+        set(&mut r, c[1], 3.0);
+        let readings: Vec<Option<f32>> = cands.iter().map(|&a| read_f32(&r, a)).collect();
+        assert_eq!(agreed_value(&readings, narrows, 0.001), None);
     }
 
     #[test]
