@@ -45,8 +45,8 @@ jobs:
         run: |
           bad=0
           ex=(-- . ':!*.md' ':!.github/')
-          if git grep -nE "\b(SendInput|keybd_event|PostMessage[AW]?|SendMessage(Timeout)?[AW]?|SendNotifyMessage[AW]?|PostThreadMessage[AW]?|SendKeys|SendWait)\b|WScript\.Shell|EntryPoint[[:space:]]*=" "${ex[@]}"; then
-            echo "::error::input-sending API or DllImport EntryPoint renaming (allowed nowhere)"; bad=1
+          if git grep -nE "\b(SendInput|keybd_event|PostMessage[AW]?|SendMessage(Timeout)?[AW]?|SendNotifyMessage[AW]?|PostThreadMessage[AW]?|SendKeys|SendWait)\b|WScript\.Shell|EntryPoint[[:space:]]*=|Cursor\]::Position|InvokePattern|UIAutomation|AppActivate|nircmd|AutoHotkey|\.ahk\b|xdotool" "${ex[@]}"; then
+            echo "::error::input-sending API, DllImport EntryPoint renaming, cursor/UI-automation or input-tool use (allowed nowhere)"; bad=1
           fi
           if git grep -nE "\b(mouse_event|SetCursorPos)\b" "${ex[@]}" ':!tools/pc-helpers/act2.ps1'; then
             echo "::error::mouse_event/SetCursorPos outside tools/pc-helpers/act2.ps1"; bad=1
