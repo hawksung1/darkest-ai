@@ -12,7 +12,7 @@ use dd_core::{Action, LegalAction};
 use super::gate::{Gate, GateError, Permit};
 use super::scaled;
 use super::stop::StopEpoch;
-use crate::hotkeys::{VK_BACK, VK_CANCEL, VK_PAUSE};
+use crate::hotkeys::{VK_BACK, VK_CANCEL, VK_F7, VK_F12, VK_PAUSE};
 use crate::i18n::Message;
 
 /// One `perform` may take at most this long. When it is exceeded the
@@ -67,15 +67,19 @@ impl Held {
 }
 
 /// Keys an execution may never press: modifiers and Windows keys (so no
-/// Ctrl/Shift/Alt chord of ours can be formed: Confirm, cycle, settings,
-/// stop) and the stop keys themselves (review B-4).
+/// modifier chord of ours can be formed, e.g. the stop chords), the stop
+/// keys themselves (review B-4), and our own function keys F7-F11 (D-058:
+/// Confirm/single step is a bare F9, so an execution must never press it;
+/// injected presses are also refused as gestures, this is the second
+/// layer). F12 is Steam's and not ours to press either.
 fn forbidden(ev: InputEvent) -> bool {
     match ev {
         InputEvent::KeyDown(vk) | InputEvent::KeyUp(vk) => {
             matches!(
                 vk,
                 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C
-            ) || vk == VK_PAUSE
+            ) || (VK_F7..=VK_F12).contains(&vk)
+                || vk == VK_PAUSE
                 || vk == VK_CANCEL
                 || vk == VK_BACK
         }

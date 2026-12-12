@@ -83,9 +83,9 @@ safety-stop-deadline = Stopped: an action took too long
 safety-stop-forbidden-input = Stopped: the action tried a forbidden key
 safety-stop-slot = Stopped: a save slot other than the test slot changed ({ $detail })
 
-hotkey-toggle-hud = Show or hide the HUD
-hotkey-settings = Settings
-hotkey-assist-mode = Cycle assist mode
-hotkey-move-overlay = Move the HUD panel
-hotkey-confirm = Confirm the suggested action
+hotkey-toggle-hud = Show or hide the HUD (F8)
+hotkey-settings = Settings (F11)
+hotkey-assist-mode = Auto-play on/off (F10; turning it on needs F9)
+hotkey-move-overlay = Move the HUD panel (F7)
+hotkey-confirm = Single step: confirm and run the suggested action once (F9)
 hotkey-emergency-stop = Emergency stop

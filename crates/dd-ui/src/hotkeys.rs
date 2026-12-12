@@ -1,17 +1,20 @@
-//! Proposed default hotkeys, as data only. Nothing registers them yet;
-//! they are defaults **pending user approval** (D-039 "proposed, pending
-//! user"; design 11.6, `docs/design/dd-hud.md` section 6, review M-8).
+//! Default hotkeys (D-058, accepted by the user 2026-12-12; supersedes the
+//! D-039 Ctrl+Shift set). Function keys, like spire-advisor
+//! (`docs/design/dd-hud.md` section 6):
 //!
-//! - `Ctrl+Shift+H/A/Enter` as before; Settings `Ctrl+Shift+K` and Move
-//!   panel `Ctrl+Shift+P` replace `S`/`O`, which are AMD Software
-//!   (Adrenalin) defaults (save instant replay, performance overlay).
-//! - Non-stop chords are registered only while DD1 is in the foreground
-//!   ([`HotkeyAction::foreground_only`]), so they never swallow the same
-//!   chord in other apps.
-//! - Emergency stop: `Pause` under every modifier combination (a panicking
-//!   user may hold a modifier), `Ctrl+Break` (Ctrl+Pause arrives as
-//!   `VK_CANCEL`) under every modifier combination with Ctrl, and
-//!   `Ctrl+Shift+Backspace` for keyboards without Pause. Always
+//! - `F7` move the HUD panel, `F8` HUD on/off, `F9` single step / confirm
+//!   (a **hardware** F9 press confirms and runs the shown action once),
+//!   `F10` auto-play toggle (entering auto needs a hardware F9 confirmation;
+//!   the gate decides, this table only names the key), `F11` settings.
+//!   `F12` is left to Steam (in-game screenshot key). DD1's own bindings
+//!   use no function keys.
+//! - Non-stop keys take no modifiers and are registered only while DD1 is
+//!   in the foreground ([`HotkeyAction::foreground_only`]), so they never
+//!   swallow the same key in other apps.
+//! - Emergency stop (unchanged): `Pause` under every modifier combination
+//!   (a panicking user may hold a modifier), `Ctrl+Break` (Ctrl+Pause
+//!   arrives as `VK_CANCEL`) under every modifier combination with Ctrl,
+//!   and `Ctrl+Shift+Backspace` for keyboards without Pause. Always
 //!   registered, never reassignable. If any stop or Confirm chord fails to
 //!   register, single step and auto-play stay disabled
 //!   (`control::SafetyStatus`).
@@ -21,9 +24,11 @@
 pub enum HotkeyAction {
     ToggleHud,
     Settings,
+    /// Auto-play on/off (F10); entering auto needs a Confirm (gate).
     AssistMode,
     MoveOverlay,
-    /// Confirm a gated action / the single-step action (design 11.6).
+    /// Single step: confirm a gated action / run the shown action once
+    /// (F9; hardware presses only, see `control::gesture`).
     Confirm,
     EmergencyStop,
 }
@@ -90,15 +95,32 @@ pub const VK_PAUSE: u16 = 0x13;
 pub const VK_BACK: u16 = 0x08;
 /// Win32 `VK_RETURN`.
 pub const VK_RETURN: u16 = 0x0D;
+/// Win32 `VK_F7` .. `VK_F11` (F12 is left to Steam).
+pub const VK_F7: u16 = 0x76;
+pub const VK_F8: u16 = 0x77;
+pub const VK_F9: u16 = 0x78;
+pub const VK_F10: u16 = 0x79;
+pub const VK_F11: u16 = 0x7A;
+/// Win32 `VK_F12` (Steam's screenshot key; never ours).
+pub const VK_F12: u16 = 0x7B;
 
-/// Proposed defaults (D-039, pending user approval). The emergency stop
-/// has many chords and is never reassignable to another action.
+const fn bare(vk: u16) -> Chord {
+    Chord {
+        ctrl: false,
+        shift: false,
+        alt: false,
+        vk,
+    }
+}
+
+/// Defaults (D-058, accepted). The emergency stop has many chords and is
+/// never reassignable to another action.
 pub const DEFAULT_HOTKEYS: &[(HotkeyAction, Chord)] = &[
-    (HotkeyAction::ToggleHud, ctrl_shift(b'H' as u16)),
-    (HotkeyAction::Settings, ctrl_shift(b'K' as u16)),
-    (HotkeyAction::AssistMode, ctrl_shift(b'A' as u16)),
-    (HotkeyAction::MoveOverlay, ctrl_shift(b'P' as u16)),
-    (HotkeyAction::Confirm, ctrl_shift(VK_RETURN)),
+    (HotkeyAction::MoveOverlay, bare(VK_F7)),
+    (HotkeyAction::ToggleHud, bare(VK_F8)),
+    (HotkeyAction::Confirm, bare(VK_F9)),
+    (HotkeyAction::AssistMode, bare(VK_F10)),
+    (HotkeyAction::Settings, bare(VK_F11)),
     // Pause under every modifier combination.
     (
         HotkeyAction::EmergencyStop,
@@ -178,20 +200,26 @@ mod tests {
             .collect()
     }
 
-    /// Review M-8 / D-039: S and O are AMD Software defaults; settings and
-    /// move panel use K and P; H, A and Enter stay.
+    /// D-058: F7 move, F8 HUD, F9 single step / confirm, F10 auto-play,
+    /// F11 settings, no modifiers; F12 (Steam) and the game's own keys are
+    /// never used by a non-stop action.
     #[test]
-    fn defaults_avoid_known_global_chords() {
-        assert_eq!(chords(HotkeyAction::ToggleHud), [ctrl_shift(b'H' as u16)]);
-        assert_eq!(chords(HotkeyAction::Settings), [ctrl_shift(b'K' as u16)]);
-        assert_eq!(chords(HotkeyAction::AssistMode), [ctrl_shift(b'A' as u16)]);
-        assert_eq!(chords(HotkeyAction::MoveOverlay), [ctrl_shift(b'P' as u16)]);
-        assert_eq!(chords(HotkeyAction::Confirm), [ctrl_shift(VK_RETURN)]);
-        // AMD Software defaults (review section 5 sources).
-        let amd = b"SOLEJURCMG".map(|k| ctrl_shift(u16::from(k)));
+    fn defaults_are_the_accepted_function_keys() {
+        assert_eq!(chords(HotkeyAction::MoveOverlay), [bare(VK_F7)]);
+        assert_eq!(chords(HotkeyAction::ToggleHud), [bare(VK_F8)]);
+        assert_eq!(chords(HotkeyAction::Confirm), [bare(VK_F9)]);
+        assert_eq!(chords(HotkeyAction::AssistMode), [bare(VK_F10)]);
+        assert_eq!(chords(HotkeyAction::Settings), [bare(VK_F11)]);
+        // DD1's own PC bindings (control-help strings) and Steam's F12.
+        let mut taken: Vec<u16> = b"HQEADTC12345".iter().map(|&k| u16::from(k)).collect();
+        taken.extend([0x09, 0x20, VK_F12]);
         for (h, c) in DEFAULT_HOTKEYS {
-            assert!(!amd.contains(c), "{h:?} uses an AMD default {c:?}");
+            if *h != HotkeyAction::EmergencyStop {
+                assert!(!taken.contains(&c.vk), "{h:?} uses a taken key {c:?}");
+                assert!(!c.ctrl && !c.shift && !c.alt, "{h:?} has modifiers");
+            }
         }
+        let _ = ctrl_shift; // still used by the stop chords
     }
 
     #[test]

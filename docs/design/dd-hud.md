@@ -77,7 +77,7 @@ Everything up to the RGBA bitmap is platform-neutral and tested on Linux. `HudMo
 - Default visibility changed (user request, play-test bug 6; review m-2): the "hide when another process is in front" default of section 2 applies to `dd-hud-demo` only. The live overlay no longer hides when the game loses focus: it is a topmost, layered, click-through, non-activating tool window (no taskbar entry, never takes focus), re-asserts topmost once a second, follows the game's client rect, and hides only when the game is minimized, invisible, cloaked or closed (`--hide-in-background` restores the old behaviour). The screen reader still reads only while the game is in front (otherwise it would read the other window), and the panel hides while a popup or a non-battle screen covers the battle (the badges would point at the wrong things).
 - Supported display modes: windowed and borderless windowed. Exclusive fullscreen may hide topmost overlays or drop the game out of fullscreen (section 3); not supported for the live HUD.
 
-## 6. Hotkeys (D-058 proposed 2026-12-12, supersedes D-039 below)
+## 6. Hotkeys (D-058, accepted by the user 2026-12-12; supersedes D-039 below)
 Function keys like spire-advisor (its single-step assist is F9 and its watchable auto-play F10, both off by default):
 
 | Action | Key | Notes |
@@ -90,7 +90,7 @@ Function keys like spire-advisor (its single-step assist is F9 and its watchable
 | Emergency stop | `Pause` (every modifier), `Ctrl+Break`, `Ctrl+Shift+Backspace` | always, not reassignable (unchanged) |
 
 - `F12` is not used: it is Steam's default in-game screenshot key. DD1's own PC bindings use no function keys (`H`, `Q`/`E`, `A`/`D`, `T`, `1`-`5`, `TAB`, `SPACE`, `C`, right-click; from the game's control-help strings) [observed]. To check on the PC before registering: AMD/NVIDIA/Xbox Game Bar/Discord/OBS bindings of plain F7-F11.
-- Nothing registers hotkeys yet; the table is data and docs until the hotkey service is built.
+- `dd_ui::hotkeys::DEFAULT_HOTKEYS` holds this table (non-stop keys without modifiers). The gesture filter accepts a Confirm only for a **hardware** F9 press with no modifier held while DD1 is in front. An execution may never press F7-F12 (`control::exec`, forbidden keys, in addition to the modifier/stop keys). The emergency-stop hook registers the stop chords. Registering the non-stop keys (RegisterHotKey while DD1 is in front) comes with the hotkey service; the ConfirmGate defaults are unchanged (irreversible kinds always need a Confirm).
 
 ### 6.0 Superseded: D-039 (Ctrl+Shift chords, kept for history)
 (original D-039 text; `dd_ui::hotkeys::DEFAULT_HOTKEYS` still holds this set until the hotkey service is built)
