@@ -49,3 +49,15 @@ CI forbids input-sending calls everywhere, with these narrow per-file exemptions
 - The experiment ends for review after its first results, or after 14 days (2026-12-26), whichever comes first.
 
 **Focus helper caveat (D-062).** `focus.ps1` waits until the user has been idle for at least 120 s, and checks this again right before the call. A user who stopped typing for more than 2 minutes and then starts again can still see the game jump in front mid-typing. The idle gate is the protection against this, and it must not be loosened. The STOP file stops the helper at once.
+
+**First click of an already running battle (D-064, expires 2026-12-26).** If dd-advisor starts while a battle is running, `slot_live` stays false until the game writes the raid file, and it does that only after a hero acts. In that case, and only for the first action of that battle, the helpers accept the advisor's `first_click_ok` in place of `slot_live` and `agree`. The first action can be a skill and its target in one call. `first_click_ok` holds only when:
+
+- the watched slot is profile_1;
+- the advisor has run at least 30 s;
+- the battle screen showed in 5 heartbeats in a row;
+- the strict party check against the save passed: hero count, HP within 0.10, and the acting hero on screen is the one the save's battle record names;
+- the save says a battle is running;
+- profile_1's raid file is at most 15 minutes old;
+- profile_0 has no raid file, and none of its entries changed since the advisor started. Only entry names and modification times are read, never contents.
+
+"First action" means there is no `DONE` since the battle appeared. The `INTENT` line logs `first_click=True`. Every other gate stays.

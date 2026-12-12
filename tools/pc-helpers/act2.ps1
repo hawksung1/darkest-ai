@@ -128,14 +128,32 @@ function Heartbeat {
   # raid file was written during this expedition, and the party on screen
   # (hero count, HP, the acting hero's learned portrait in a battle) is that
   # slot's party, checked within the last 10 s.
-  if ($j.slot_live -ne $true) { Fail "the watched slot is not the one being played (slot_live false)" }
+  # D-064 (expires 2026-12-26): when the advisor started in a battle that
+  # was already running, slot_live waits for a raid write that the game
+  # makes only after a hero acts. Only the FIRST action of that battle may
+  # then use the advisor's first_click_ok (profile_1, advisor up >= 30 s,
+  # battle screen in 5 heartbeats in a row, strict party check against the
+  # save incl. the acting hero, save in battle, raid file <= 15 min old,
+  # profile_0 without a raid file and unchanged); "first" = no DONE since
+  # the battle appeared. After it, slot_live and agree apply as before.
+  $firstClick = $false
+  if ($j.slot_live -ne $true) {
+    $prevAny = LastDoneOnly
+    $expired = (NowMs) -ge 1798210800000
+    if (-not $expired -and $j.first_click_ok -eq $true -and [int]$j.profile -eq 1 -and $null -ne $j.battle_seen_ms -and $prevAny -lt [int64]$j.battle_seen_ms) {
+      $firstClick = $true
+      $script:firstClickUsed = $true
+    } else {
+      Fail "the watched slot is not the one being played (slot_live false)"
+    }
+  }
   # Every hero action writes the raid file: after our previous action the
   # slot must have been written again, else the game is not playing it.
   $prevDone = LastDoneOnly
   if ($prevDone -gt 0 -and ($null -eq $j.raid_mtime_ms -or [int64]$j.raid_mtime_ms -le $prevDone)) {
     Fail "no raid write of the watched slot since our previous action"
   }
-  if ($j.agree -ne $true -or $null -eq $j.agree_age_ms -or [int64]$j.agree_age_ms -gt 10000) { Fail "the party on screen does not match the watched slot (agree false or older than 10 s)" }
+  if (-not $firstClick -and ($j.agree -ne $true -or $null -eq $j.agree_age_ms -or [int64]$j.agree_age_ms -gt 10000)) { Fail "the party on screen does not match the watched slot (agree false or older than 10 s)" }
   $adv = Get-Process -Id ([int]$j.pid) -ErrorAction SilentlyContinue
   if (-not $adv -or $adv.Name -ne "dd-advisor") { Fail "heartbeat process is not a running dd-advisor" }
 }
@@ -206,7 +224,7 @@ if ($a -ne "shot") {
       ForEach-Object { if ($_ -match ' reason=(.*)$') { $Matches[1].Trim().ToLowerInvariant() } } | Select-Object -Last 10)
   if ($recent -contains $r.ToLowerInvariant()) { Fail "the same reason was used for one of the last 10 actions; give this action's own reason" }
   Checks $h $true
-  try { Log "INTENT $a x=$x y=$y x2=$x2 y2=$y2 label=$name reason=$($r -replace '[\r\n]', ' ')" }
+  try { Log "INTENT $a first_click=$([bool]$script:firstClickUsed) x=$x y=$y x2=$x2 y2=$y2 label=$name reason=$($r -replace '[\r\n]', ' ')" }
   catch { Fail "cannot write $actLog; nothing sent" }
   $script:intent = $true
   switch ($a) {
