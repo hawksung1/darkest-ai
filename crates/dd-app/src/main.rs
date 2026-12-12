@@ -365,11 +365,20 @@ fn detected_slot_root(save_dir: &Path) -> Option<PathBuf> {
 }
 
 /// D-065: heartbeats in a row the strict party check passed on an unchanged
-/// screen state (same HP percentages and acting hero). A failed check
-/// resets to 0; a changed state starts again at 1.
-fn next_party_streak(prev: u32, ok: bool, sig: Option<&[i32]>, last: Option<&[i32]>) -> u32 {
+/// screen state (same HP percentages and acting hero), each on a NEW screen
+/// reading. A failed check resets to 0; a changed state starts again at 1;
+/// a heartbeat without a new reading does not count (five heartbeats on a
+/// single reading never reach the streak).
+fn next_party_streak(
+    prev: u32,
+    ok: bool,
+    new_reading: bool,
+    sig: Option<&[i32]>,
+    last: Option<&[i32]>,
+) -> u32 {
     match (ok, sig) {
         (false, _) | (true, None) => 0,
+        (true, Some(_)) if !new_reading => prev,
         (true, Some(s)) if last == Some(s) => prev.saturating_add(1),
         (true, Some(_)) => 1,
     }
@@ -590,6 +599,7 @@ struct Session {
     /// the acting hero), and heartbeats in a row it passed unchanged.
     first_party_sig: Option<Vec<i32>>,
     last_streak_sig: Option<Vec<i32>>,
+    last_streak_reading: Option<Instant>,
     party_stable_streak: u32,
     /// The Steam account's save folder (the watched slot's parent) when it
     /// is the one Steam detection reports; otherwise None and the first-click
@@ -693,6 +703,7 @@ impl Session {
             first_party: None,
             first_party_sig: None,
             last_streak_sig: None,
+            last_streak_reading: None,
             party_stable_streak: 0,
             slot_root: args.save_dir.as_deref().and_then(detected_slot_root),
             first_battle_ms: None,
@@ -858,9 +869,13 @@ impl Session {
         let party_ok = self
             .first_party
             .is_some_and(|(ok, at)| ok && at.elapsed() < Duration::from_secs(10));
+        let reading_at = self.first_party.map(|(_, at)| at);
+        let new_reading = reading_at.is_some() && reading_at != self.last_streak_reading;
+        self.last_streak_reading = reading_at;
         self.party_stable_streak = next_party_streak(
             self.party_stable_streak,
             party_ok,
+            new_reading,
             self.first_party_sig.as_deref(),
             self.last_streak_sig.as_deref(),
         );
@@ -1827,22 +1842,44 @@ mod tests {
         let mut n = 0;
         let mut last: Option<&[i32]> = None;
         for _ in 0..5 {
-            n = next_party_streak(n, true, Some(&a), last);
+            n = next_party_streak(n, true, true, Some(&a), last);
             last = Some(&a);
         }
         assert_eq!(n, 5);
         // HP moved: start again.
-        assert_eq!(next_party_streak(n, true, Some(&b), Some(&a)), 1);
+        assert_eq!(next_party_streak(n, true, true, Some(&b), Some(&a)), 1);
         // A failed check or no state: 0.
-        assert_eq!(next_party_streak(n, false, Some(&a), Some(&a)), 0);
-        assert_eq!(next_party_streak(n, true, None, Some(&a)), 0);
+        assert_eq!(next_party_streak(n, false, true, Some(&a), Some(&a)), 0);
+        assert_eq!(next_party_streak(n, true, true, None, Some(&a)), 0);
+    }
+
+    /// Review of #29: five heartbeats on one single screen reading are not
+    /// a stable streak (only new readings count).
+    #[test]
+    fn five_heartbeats_on_a_single_reading_do_not_make_a_streak() {
+        let a = [62, 39, 29, 53, 1];
+        let mut n = next_party_streak(0, true, true, Some(&a), None);
+        for _ in 0..4 {
+            n = next_party_streak(n, true, false, Some(&a), Some(&a));
+        }
+        assert_eq!(n, 1);
+        assert!(n < FIRST_CLICK_PARTY_STREAK);
     }
 
     #[test]
     fn first_click_party_check_needs_count_hp_and_the_save_actor() {
         let hp = [(0.62, 0.66), (0.39, 0.36), (0.29, 0.29), (0.53, 0.49)];
         assert!(first_party_matches(4, 4, &hp, Some(1), Some(1)));
-        // D-065: 0.05 tolerance (0.06 off fails).
+        // D-065: 0.05 tolerance: exactly 0.05 (exactly representable
+        // values) passes, just above fails; 0.06 off fails.
+        assert!(first_party_matches(1, 1, &[(0.0, 0.05)], Some(1), Some(1)));
+        assert!(!first_party_matches(
+            1,
+            1,
+            &[(0.0, 0.0501)],
+            Some(1),
+            Some(1)
+        ));
         let off6 = [(0.62, 0.68), (0.39, 0.36), (0.29, 0.29), (0.53, 0.49)];
         assert!(!first_party_matches(4, 4, &off6, Some(1), Some(1)));
         assert!(!first_party_matches(3, 4, &hp[..3], Some(1), Some(1)));

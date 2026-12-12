@@ -196,6 +196,58 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Sets a folder's modification time (the folder itself, not an entry).
+    fn touch_dir(dir: &Path, t: SystemTime) {
+        #[cfg(windows)]
+        let f = {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES, FILE_FLAG_BACKUP_SEMANTICS (directories).
+            fs::OpenOptions::new()
+                .access_mode(0x100)
+                .custom_flags(0x0200_0000)
+                .open(dir)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let f = fs::File::open(dir).unwrap();
+        f.set_modified(t).unwrap();
+    }
+
+    #[allow(clippy::disallowed_methods)] // test helper in the allowed module
+    fn start_after(dir: &Path) -> u128 {
+        let mut newest = mtime_ms(fs::metadata(dir).and_then(|m| m.modified())).unwrap();
+        for e in fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            newest = newest.max(mtime_ms(e.metadata().and_then(|m| m.modified())).unwrap());
+        }
+        newest + 1
+    }
+
+    #[test]
+    fn watched_slot_changes_by_added_or_deleted_entries_or_folder_time() {
+        let root = tree("e");
+        let p1 = root.join("profile_1");
+        fs::write(p1.join("persist.raid.json"), b"x").unwrap();
+        // Only an entry added.
+        let start = start_after(&p1);
+        assert!(watched_slot_idle(&p1, start));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::write(p1.join("persist.extra.json"), b"x").unwrap();
+        assert!(!watched_slot_idle(&p1, start));
+        // Only an entry deleted (changes the folder's own time).
+        let start = start_after(&p1);
+        assert!(watched_slot_idle(&p1, start));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::remove_file(p1.join("persist.extra.json")).unwrap();
+        assert!(!watched_slot_idle(&p1, start));
+        // Only the folder's own time changed (entries untouched).
+        let start = start_after(&p1);
+        assert!(watched_slot_idle(&p1, start));
+        touch_dir(&p1, SystemTime::now() + std::time::Duration::from_secs(5));
+        assert!(!watched_slot_idle(&p1, start));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn missing_profile_zero_or_an_unreadable_root_fails_closed() {
         let root = tree("c");

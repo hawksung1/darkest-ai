@@ -146,7 +146,8 @@ function Heartbeat {
   # (profile_1 under the detected save folder, advisor up >= 30 s, battle
   # screen in 5 heartbeats in a row, strict party check against the save
   # incl. the acting hero, save in battle and predating it, raid file
-  # <= 15 min old, ALL other slots quiet: no raid file, no folder or entry
+  # <= 6 h old (D-065), the strict check stable for 5 heartbeats and
+  # profile_1 itself idle since the advisor started, ALL other slots quiet: no raid file, no folder or entry
   # changed). "First" = no INTENT/STEP/DONE/ABORTED line at or after that
   # battle's start, except this call's own lines (skill then target).
   # After it, slot_live and agree apply as before.

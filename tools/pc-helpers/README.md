@@ -55,7 +55,7 @@ CI forbids input-sending calls everywhere, with these narrow per-file exemptions
 - the watched slot is profile_1, and its parent folder is the save folder Steam detection reports;
 - the advisor has run at least 30 s, and the battle screen showed in 5 heartbeats in a row;
 - the strict party check against the save passed within 10 s: hero count, HP within 0.10, and the acting hero on screen is the one the save's battle record names;
-- the save says a battle is running, its raid file is at most 15 minutes old, and it predates this battle;
+- the save says a battle is running, its raid file is at most 6 hours old (D-065; was 15 minutes under D-064), and it predates this battle;
 - every other slot folder (profile_0, which must exist, and any other campaign) has no raid file, and neither the folder nor any entry in it changed since the advisor started. `dd_app::slot_quiet` reads only entry names and modification times, never contents;
 - it is before 2026-12-26 00:00 KST.
 
@@ -94,3 +94,9 @@ The list is for reporting only; it changes no condition. The live run on 2026-12
 - profile_1 itself must be idle: neither its folder nor any entry changed since the advisor started.
 
 All other conditions are unchanged.
+
+What the identity proof rests on (review of #29): with the 6-hour limit, the raid-file age says little. The proof that the game is playing this battle on profile_1 rests on two checks:
+- all other slots are quiet (no raid file, nothing changed since the advisor started);
+- the strict party match against profile_1's save is stable (hero count, HP within 0.05, the acting hero, 5 heartbeats on an unchanged state).
+
+profile_1 being idle since the start is consistent with a battle waiting for its first action. It does not prove more.
