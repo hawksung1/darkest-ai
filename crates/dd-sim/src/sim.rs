@@ -694,7 +694,9 @@ fn push_dot(stacks: &mut [Dot; MAX_DOTS], amount: i16, rounds: u8) {
     stacks[i] = Dot { amount, rounds };
 }
 
-fn push_buff(s: &mut BattleState, slot: usize, b: BuffInst) {
+/// Adds a buff to a unit (full: replaces the timed buff closest to expiry,
+/// or drops it and counts it in `buffs_dropped`).
+pub fn push_buff(s: &mut BattleState, slot: usize, b: BuffInst) {
     let buffs = &mut s.buffs[slot];
     // Full: replace the timed buff closest to expiry; permanent ones stay.
     // If all are permanent, the new buff is dropped and counted (m-5).

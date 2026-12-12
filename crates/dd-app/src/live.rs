@@ -34,6 +34,9 @@ use dd_save::views::{
     BattleSnapshot, RaidView, RosterView, SnapshotIssue, SnapshotStatus, UnitKey,
 };
 use dd_save::{Document, ProfileSelector, SaveFolder, SaveKind};
+use dd_sim::content::{HeroRuleFacts, TraitDef};
+use dd_sim::sim::push_buff;
+use dd_sim::state::{BuffInst, PERMANENT};
 use dd_sim::state::{MAX_QUEUE, NO_SLOT, SIDE, TORCH_MAX, flag};
 use dd_sim::{BattleState, Content, HeroSpec, Outcome, Scenario, compile};
 use dd_ui::{HudModel, Message};
@@ -154,13 +157,36 @@ pub struct LiveState {
     pub approximated: Vec<String>,
 }
 
-/// A hero's maximum HP from the class/armour `base`: quirk and disease
-/// multipliers from the game data plus the save's own `max_hp` buffs (see
+/// A hero's maximum HP from the class/armour `base`: the max HP
+/// multipliers of its quirks and diseases (rule `always`, and rules the
+/// save can decide: `no_trinkets`), of its affliction or virtue (trait
+/// library) and of the save's own `max_hp` buffs (see
 /// [`dd_save::views::SnapshotHero::effective_max_hp`]). Trinkets are not
 /// resolved (the data loader skips `trinkets/`); see `LiveState::omitted`.
 pub fn effective_max_hp(c: &Content, h: &dd_save::views::SnapshotHero, base: f32) -> i16 {
-    let quirks = c.quirks_max_hp_multiplier(h.quirks.iter().map(String::as_str));
-    h.effective_max_hp(base, quirks).min(f32::from(i16::MAX)) as i16
+    let quirks = h.quirks.iter().map(String::as_str);
+    let facts = HeroRuleFacts {
+        has_trinkets: !h.trinkets.is_empty(),
+    };
+    let (ruled, _) = c.quirks_ruled_max_hp(quirks.clone(), facts);
+    let traits: f32 = hero_traits(c, h).map(|t| t.max_hp).sum();
+    let mult = c.quirks_max_hp_multiplier(quirks) + ruled + traits;
+    h.effective_max_hp(base, mult).min(f32::from(i16::MAX)) as i16
+}
+
+/// The hero's affliction and virtue as compiled traits (unknown ids are
+/// skipped; see `LiveState::omitted`).
+fn hero_traits<'c>(
+    c: &'c Content,
+    h: &dd_save::views::SnapshotHero,
+) -> impl Iterator<Item = &'c TraitDef> + use<'c> {
+    let ids: Vec<String> = h
+        .affliction
+        .iter()
+        .chain(h.virtue.iter())
+        .cloned()
+        .collect();
+    ids.into_iter().filter_map(move |id| c.traits.get(&id))
 }
 
 /// Hit points from the save are floats; the simulator uses integers. A
@@ -298,6 +324,30 @@ pub fn battle_state_with(
                 s.diseases[spec_slot] |= 1u64 << i;
             }
         }
+        // An affliction or virtue the hero already has: its flag (no new
+        // resolve check; a virtue breaks instead of a heart attack) and its
+        // modelled buffs for the whole battle (max HP above). Act-outs and
+        // unmodelled buffs are reported in `omitted`.
+        if h.affliction.is_some() {
+            s.flags[spec_slot] |= flag::AFFLICTED;
+        }
+        if h.virtue.is_some() {
+            s.flags[spec_slot] |= flag::VIRTUOUS;
+        }
+        for t in hero_traits(c, h) {
+            for d in &t.deltas {
+                push_buff(
+                    &mut s,
+                    spec_slot,
+                    BuffInst {
+                        stat: d.stat,
+                        amount: d.amount,
+                        rounds: PERMANENT,
+                        stress_above: d.stress_above.unwrap_or(i16::MIN),
+                    },
+                );
+            }
+        }
     }
     for (i, (e, class, hp)) in enemies.iter().enumerate() {
         let slot = SIDE + i;
@@ -366,14 +416,35 @@ pub fn battle_state_with(
         // Trinket stats (max HP included) are not in the loaded data.
         omitted.push("trinkets");
     }
-    if snap
-        .heroes
-        .iter()
-        .any(|h| c.quirks_have_conditional_max_hp(h.quirks.iter().map(String::as_str)))
-    {
-        // A max HP buff of a quirk under a rule (light, stress, ...) is not
-        // counted.
+    let facts = |h: &dd_save::views::SnapshotHero| HeroRuleFacts {
+        has_trinkets: !h.trinkets.is_empty(),
+    };
+    if snap.heroes.iter().any(|h| {
+        c.quirks_ruled_max_hp(h.quirks.iter().map(String::as_str), facts(h))
+            .1
+    }) {
+        // A max HP buff of a quirk under a rule the save cannot decide
+        // (light, stress, ...) is not counted.
         omitted.push("quirk max HP conditions");
+    }
+    let unknown_trait = snap.heroes.iter().any(|h| {
+        h.affliction
+            .iter()
+            .chain(h.virtue.iter())
+            .any(|id| !c.traits.contains_key(id))
+    });
+    if unknown_trait
+        || snap
+            .heroes
+            .iter()
+            .any(|h| hero_traits(c, h).any(|t| !t.unmodelled.is_empty()))
+    {
+        // Affliction/virtue stats the simulator does not model.
+        omitted.push("affliction/virtue effects (partial)");
+    }
+    if snap.heroes.iter().any(|h| h.affliction.is_some()) {
+        // Affliction act-outs (refusing orders, stress to others, ...).
+        omitted.push("affliction act-outs");
     }
     Ok(LiveState {
         state: s,

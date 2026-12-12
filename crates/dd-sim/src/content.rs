@@ -6,7 +6,7 @@
 //! `unsupported` reason on the skill/class it belongs to, so scenarios that
 //! touch it can be excluded instead of guessed (CLAUDE.md rule 3).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use dd_data::brains::DesireKind;
 use dd_data::effects::EffectTarget;
@@ -542,9 +542,47 @@ pub struct Content {
     /// -0.1/-0.2). Used to resolve a hero's maximum HP from the save's quirk
     /// list; the save does not store these buffs.
     pub quirk_max_hp: BTreeMap<String, f32>,
-    /// Quirks with a max HP buff under a rule other than `always` (light,
-    /// stress, ...): not counted in [`Content::quirk_max_hp`].
-    pub quirk_max_hp_conditional: BTreeSet<String>,
+    /// Quirk max HP buffs under a rule other than `always`, per quirk
+    /// (data: `natural` +0.2 under `no_trinkets`). Not counted in
+    /// [`Content::quirk_max_hp`]; the caller evaluates the rules it can
+    /// (see [`Content::quirks_ruled_max_hp`]).
+    pub quirk_max_hp_rules: BTreeMap<String, Vec<RuledMaxHp>>,
+    /// Overstress traits (afflictions and virtues) by id.
+    pub traits: BTreeMap<String, TraitDef>,
+}
+
+/// A max HP multiplier that applies only under a buff rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuledMaxHp {
+    /// `rule_type` (`no_trinkets`, ...).
+    pub rule: String,
+    /// `is_false_rule`: the buff applies when the rule does NOT hold.
+    pub negated: bool,
+    /// Multiplier delta.
+    pub amount: f32,
+}
+
+/// What a hero knows about its max HP rules.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct HeroRuleFacts {
+    /// Whether the hero has trinkets equipped (`no_trinkets` holds when
+    /// false).
+    pub has_trinkets: bool,
+}
+
+/// A compiled overstress trait (`shared/trait/trait_library.json`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TraitDef {
+    /// Trait id (`fearful`, `stalwart`, ...).
+    pub id: String,
+    /// `overstress_type` is `virtue` (else an affliction).
+    pub virtue: bool,
+    /// Summed max HP multiplier of its buffs.
+    pub max_hp: f32,
+    /// Its other buffs the simulator models (whole battle).
+    pub deltas: Vec<BuffDelta>,
+    /// Its buffs the simulator does not model (ids), reported.
+    pub unmodelled: Vec<String>,
 }
 
 impl Content {
@@ -557,13 +595,32 @@ impl Content {
             .sum()
     }
 
-    /// Whether any of the given quirks has a max HP buff that is dropped
-    /// because of its rule.
-    pub fn quirks_have_conditional_max_hp<'q>(
+    /// Max HP multiplier of the given quirks' rule-bound buffs whose rule
+    /// can be evaluated from `facts` (`no_trinkets`), and whether any such
+    /// buff had a rule that cannot be evaluated (then it is not counted).
+    pub fn quirks_ruled_max_hp<'q>(
         &self,
-        mut quirks: impl Iterator<Item = &'q str>,
-    ) -> bool {
-        quirks.any(|q| self.quirk_max_hp_conditional.contains(q))
+        quirks: impl IntoIterator<Item = &'q str>,
+        facts: HeroRuleFacts,
+    ) -> (f32, bool) {
+        let (mut m, mut unknown) = (0.0f32, false);
+        for r in quirks
+            .into_iter()
+            .filter_map(|q| self.quirk_max_hp_rules.get(q))
+            .flatten()
+        {
+            let holds = match r.rule.as_str() {
+                "no_trinkets" => !facts.has_trinkets,
+                _ => {
+                    unknown = true;
+                    continue;
+                }
+            };
+            if holds != r.negated {
+                m += r.amount;
+            }
+        }
+        (m, unknown)
     }
 }
 
@@ -628,7 +685,8 @@ impl Content {
             diseases: Vec::new(),
         };
         b.diseases = b.compile_diseases();
-        let (quirk_max_hp, quirk_max_hp_conditional) = b.compile_quirk_max_hp();
+        let (quirk_max_hp, quirk_max_hp_rules) = b.compile_quirk_max_hp();
+        let traits = b.compile_traits();
         let heroes: Vec<HeroDef> = data.heroes.values().map(|h| b.hero(h)).collect();
         let monsters: Vec<MonsterDef> = data.monsters.values().map(|m| b.monster(m)).collect();
         let has_auras = monsters.iter().any(|m| !m.aura.is_empty());
@@ -653,7 +711,8 @@ impl Content {
             diseases: b.diseases,
             has_auras,
             quirk_max_hp,
-            quirk_max_hp_conditional,
+            quirk_max_hp_rules,
+            traits,
         }
     }
 
@@ -771,22 +830,32 @@ impl Builder<'_> {
         out
     }
 
-    /// Max HP multiplier per quirk (rule `always` only), and the quirks
-    /// with a max HP buff under any other rule (dropped, reported).
-    fn compile_quirk_max_hp(&self) -> (BTreeMap<String, f32>, BTreeSet<String>) {
+    /// Max HP multiplier per quirk (rule `always` only), and the quirks'
+    /// max HP buffs under any other rule.
+    #[allow(clippy::type_complexity)]
+    fn compile_quirk_max_hp(&self) -> (BTreeMap<String, f32>, BTreeMap<String, Vec<RuledMaxHp>>) {
         let mut out = BTreeMap::new();
-        let mut conditional = BTreeSet::new();
+        let mut ruled: BTreeMap<String, Vec<RuledMaxHp>> = BTreeMap::new();
         for q in self.data.quirks.values() {
-            let hp_buffs = q
-                .buffs
-                .iter()
-                .filter_map(|id| self.data.buffs.get(id))
-                .filter(|b| b.stat_sub_type.as_deref() == Some("max_hp"));
-            let dropped = hp_buffs.clone().any(|b| {
-                buff_delta(b).is_none_or(|d| d.stat != StatKind::MaxHp || d.stress_above.is_some())
-            });
-            if dropped {
-                conditional.insert(q.id.clone());
+            for b in q.buffs.iter().filter_map(|id| self.data.buffs.get(id)) {
+                if b.stat_sub_type.as_deref() != Some("max_hp")
+                    || buff_delta(b)
+                        .is_some_and(|d| d.stat == StatKind::MaxHp && d.stress_above.is_none())
+                {
+                    continue;
+                }
+                // Rule-bound (or an unknown max HP stat type: kept with the
+                // rule `?` so the caller reports it).
+                let multiply = b.stat_type.as_deref() == Some("combat_stat_multiply");
+                ruled.entry(q.id.clone()).or_default().push(RuledMaxHp {
+                    rule: if multiply {
+                        b.rule_type.clone().unwrap_or_else(|| "?".into())
+                    } else {
+                        "?".into()
+                    },
+                    negated: b.is_false_rule == Some(true),
+                    amount: b.amount.unwrap_or(0.0) as f32,
+                });
             }
             let m: f32 = q
                 .buffs
@@ -800,7 +869,48 @@ impl Builder<'_> {
                 out.insert(q.id.clone(), m);
             }
         }
-        (out, conditional)
+        (out, ruled)
+    }
+
+    /// Overstress traits. A buff under the trait's own rule (`virtued` for
+    /// a virtue, `afflicted` for an affliction) counts as always active;
+    /// trap resistance has no meaning inside a fight and is dropped; any
+    /// other buff the simulator cannot model is listed in `unmodelled`.
+    fn compile_traits(&self) -> BTreeMap<String, TraitDef> {
+        let mut out = BTreeMap::new();
+        for t in self.data.traits.values() {
+            let virtue = t.overstress_type.as_deref() == Some("virtue");
+            let own = if virtue { "virtued" } else { "afflicted" };
+            let mut d = TraitDef {
+                id: t.id.clone(),
+                virtue,
+                ..TraitDef::default()
+            };
+            for id in &t.buff_ids {
+                let Some(b) = self.data.buffs.get(id) else {
+                    d.unmodelled.push(id.clone());
+                    continue;
+                };
+                if b.stat_type.as_deref() == Some("resistance")
+                    && b.stat_sub_type.as_deref() == Some("trap")
+                {
+                    continue;
+                }
+                let mut b = b.clone();
+                if b.rule_type.as_deref() == Some(own) && b.is_false_rule != Some(true) {
+                    b.rule_type = Some("always".into());
+                }
+                match buff_delta(&b) {
+                    Some(x) if x.stat == StatKind::MaxHp && x.stress_above.is_none() => {
+                        d.max_hp += x.amount;
+                    }
+                    Some(x) if x.stat != StatKind::MaxHp => d.deltas.push(x),
+                    _ => d.unmodelled.push(id.clone()),
+                }
+            }
+            out.insert(t.id.clone(), d);
+        }
+        out
     }
 
     /// Diseases from the quirk table. Buffs that only act outside combat

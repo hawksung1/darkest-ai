@@ -9,6 +9,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 
 ### Fixed
 - Advice mode: hero maximum HP now includes the max HP multipliers of the hero's quirks and diseases (game data) and the save's own `max_hp` buffs, instead of the armour value alone (crusader 33 instead of the game's 40); the simulator, the brain's observation and the screen-vs-save / first-click party check use the same maximum. Trinkets are not resolved yet and are reported in `omitted`.
+- Advice mode: afflictions and virtues the heroes already have (roster `affliction_type_id` / `virtue_type_id`, trait library) now count: max HP (every affliction -10 %), their other modelled stats for the whole battle, and the afflicted/virtuous flags; unmodelled trait buffs and affliction act-outs are listed in `omitted`. The quirk rule `no_trinkets` is evaluated from the equipped trinkets. Correction: the live crusader's 40 max HP came from the `natural` quirk (+20 % without trinkets), not from a district buff plus `tough` as first read; the highwayman's and plague doctor's lower maxima came from `fearful`.
 - Screen reader: dark floor next to the hero HP bars was read as an empty bar (ranks shifted by one in an ambush layout).
 - Review follow-ups: memory signature re-find keeps only the latest signature per hero of the running build, one walk, 20 s cap; frame dumps limited (300 frames, own battle frames only, out-dir in a work tree only under `logs`); `allow_profile_0` test-only.
 
