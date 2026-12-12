@@ -33,23 +33,25 @@ jobs:
       - if: matrix.os == 'ubuntu-latest'
         run: cargo clippy -p dd-ui -p dd-app -p dd-memscan -p dd-save --features dd-ui/win32-typecheck,dd-app/win32-typecheck,dd-memscan/win32-typecheck,dd-save/win32-typecheck --all-targets -- -D warnings
       - run: cargo test --workspace --locked
-      # Input-sending and input-hooking calls (review P15): forbidden
-      # everywhere, with two narrow exemptions per call and per named file:
-      # mouse_event/keybd_event/SetCursorPos only in the PC helpers' single
-      # input gate, SetWindowsHookEx* only in the listen-only emergency-stop
-      # hook. Any other exemption needs security sign-off.
+      # Input-sending and input-hooking APIs (review P15): matched as bare
+      # identifiers (word boundaries, so imports, aliases and comments count
+      # too) plus any DllImport `EntryPoint =` renaming. Forbidden
+      # everywhere, with two exemptions per call and per named file:
+      # mouse_event/SetCursorPos only in the PC helpers' single input gate,
+      # SetWindowsHookEx* only in the listen-only emergency-stop hook. Any
+      # other exemption needs security sign-off.
       - if: matrix.os == 'ubuntu-latest'
-        name: input-sending calls only where exempted
+        name: input-sending APIs only where exempted
         run: |
           bad=0
           ex=(-- . ':!*.md' ':!.github/')
-          if git grep -nE "\b(SendInput|PostMessage[AW]?|SendMessage(Timeout)?[AW]?|SendNotifyMessage[AW]?|PostThreadMessage[AW]?)[[:space:]]*\(|SendKeys|SendWait|WScript\.Shell" "${ex[@]}"; then
-            echo "::error::input-sending call (allowed nowhere)"; bad=1
+          if git grep -nE "\b(SendInput|keybd_event|PostMessage[AW]?|SendMessage(Timeout)?[AW]?|SendNotifyMessage[AW]?|PostThreadMessage[AW]?|SendKeys|SendWait)\b|WScript\.Shell|EntryPoint[[:space:]]*=" "${ex[@]}"; then
+            echo "::error::input-sending API or DllImport EntryPoint renaming (allowed nowhere)"; bad=1
           fi
-          if git grep -nE "\b(mouse_event|keybd_event|SetCursorPos)[[:space:]]*\(" "${ex[@]}" ':!tools/pc-helpers/act2.ps1'; then
-            echo "::error::mouse_event/keybd_event/SetCursorPos outside tools/pc-helpers/act2.ps1"; bad=1
+          if git grep -nE "\b(mouse_event|SetCursorPos)\b" "${ex[@]}" ':!tools/pc-helpers/act2.ps1'; then
+            echo "::error::mouse_event/SetCursorPos outside tools/pc-helpers/act2.ps1"; bad=1
           fi
-          if git grep -nE "\bSetWindowsHookEx[AW]?[[:space:]]*\(" "${ex[@]}" ':!crates/dd-ui/src/win32/safety.rs'; then
+          if git grep -nE "\bSetWindowsHookEx[AW]?\b" "${ex[@]}" ':!crates/dd-ui/src/win32/safety.rs'; then
             echo "::error::SetWindowsHookEx outside crates/dd-ui/src/win32/safety.rs"; bad=1
           fi
           exit $bad

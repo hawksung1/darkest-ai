@@ -7,7 +7,7 @@
 //! What Windows allows [confirmed from the Win32 docs; behaviour on the
 //! user's PC unverified, E6]:
 //! - `KBDLLHOOKSTRUCT.flags` has `LLKHF_INJECTED` for any event from
-//!   `SendInput`/`keybd_event`, and `LLKHF_LOWER_IL_INJECTED` when the
+//!   user-mode input injection (the Win32 injection calls), and `LLKHF_LOWER_IL_INJECTED` when the
 //!   injector runs at a lower integrity level. Hardware events have
 //!   neither. `dwExtraInfo` carries a value the injector chose; our own
 //!   future injector tags with [`OUR_EXTRA_INFO_TAG`].
@@ -17,7 +17,7 @@
 //! - A driver-level injector (or another program with a kernel driver) can
 //!   produce events without these flags; user mode cannot tell them apart.
 //!   Raw Input (`WM_INPUT`) gives the device handle (`hDevice` is 0 for
-//!   `SendInput` events), which is a second signal the hook service may add;
+//!   injected events), which is a second signal the hook service may add;
 //!   it does not defeat a driver either. This is the residual risk.
 //! - The hook is meant to be installed only while DD1 is in front; the
 //!   filter checks DD1's foreground state live at every Confirm press as

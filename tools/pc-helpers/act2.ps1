@@ -1,5 +1,6 @@
 # The ONLY input gate of the PC play-test helpers (D-052, D-060): one plain
-# mouse or keyboard action on Darkest Dungeon per call, decided by the agent,
+# mouse action (one click, or skill-then-target) on Darkest Dungeon per call,
+# decided by the agent,
 # with every safety check done here, right before each input:
 #
 #  * STOP file:   %USERPROFILE%\dd-watch\STOP halts every helper (the user
@@ -27,25 +28,21 @@
 #  * the point:   inside the client area, and the window under it (root
 #                 ancestor) is the game's window, checked right before the
 #                 mouse button goes down.
-#  * keys:        only the game's own movement/interaction keys A, D, W,
-#                 held at most 3 s, STOP polled during the hold, always
-#                 released (try/finally) and DONE/ABORTED logged.
+#  * no keys:     keyboard input was removed (input is battle-only, where
+#                 the game needs none).
 #  * logging:     the intent is logged before and the result after each
 #                 action; if the log cannot be written, nothing is sent.
 # A second click (-x2/-y2, e.g. skill then target) re-runs the checks first.
 # The screenshot afterwards uses PrintWindow on the game's window only.
 param(
-  [ValidateSet("click", "key", "shot")][string]$a = "shot",
+  [ValidateSet("click", "shot")][string]$a = "shot",
   [int]$x = -1, [int]$y = -1, [int]$x2 = -1, [int]$y2 = -1,
-  [ValidateSet("", "A", "D", "W")][string]$key = "",
-  [int]$hold = 90,
   [string]$reason = "",
   [string]$log = "advice-v7",
   [string]$name = "x",
   [int]$wait = 1500
 )
 $ErrorActionPreference = "Stop"
-$hold = [Math]::Max(50, [Math]::Min($hold, 3000))
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;
@@ -58,7 +55,6 @@ public class DdInput {
  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
  [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
- [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, uint f, UIntPtr e);
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
  [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LII l);
  [DllImport("kernel32.dll")] static extern uint GetTickCount();
@@ -210,7 +206,7 @@ if ($a -ne "shot") {
       ForEach-Object { if ($_ -match ' reason=(.*)$') { $Matches[1].Trim().ToLowerInvariant() } } | Select-Object -Last 10)
   if ($recent -contains $r.ToLowerInvariant()) { Fail "the same reason was used for one of the last 10 actions; give this action's own reason" }
   Checks $h $true
-  try { Log "INTENT $a x=$x y=$y x2=$x2 y2=$y2 key=$key hold_ms=$hold label=$name reason=$($r -replace '[\r\n]', ' ')" }
+  try { Log "INTENT $a x=$x y=$y x2=$x2 y2=$y2 label=$name reason=$($r -replace '[\r\n]', ' ')" }
   catch { Fail "cannot write $actLog; nothing sent" }
   $script:intent = $true
   switch ($a) {
@@ -222,28 +218,6 @@ if ($a -ne "shot") {
         Checks $h $false
         Click $h $x2 $y2
       }
-    }
-    "key" {
-      $map = @{ "A" = @(0x41, 0x1E); "D" = @(0x44, 0x20); "W" = @(0x57, 0x11) }
-      if (-not $key) { Fail "-key A|D|W required" }
-      $hold = [Math]::Max(50, [Math]::Min($hold, 3000))
-      if ([DdInput]::GetForegroundWindow() -ne $h) { Fail "the game lost the foreground" }
-      $k = $map[$key]
-      $stopped = $null
-      try {
-        [DdInput]::keybd_event([byte]$k[0], [byte]$k[1], 0, [UIntPtr]::Zero)
-        $until = (NowMs) + $hold
-        while ((NowMs) -lt $until) {
-          Start-Sleep -Milliseconds 50
-          if (Test-Path (Join-Path $watch "STOP")) { $stopped = "STOP file present"; break }
-          if ([DdInput]::GetForegroundWindow() -ne $h) { $stopped = "the game lost the foreground"; break }
-        }
-      }
-      finally {
-        # The key is released on every exit path (STOP, focus loss, error).
-        [DdInput]::keybd_event([byte]$k[0], [byte]$k[1], 2, [UIntPtr]::Zero)
-      }
-      if ($stopped) { Fail "key released early: $stopped" }
     }
   }
   try { Log "DONE $a label=$name" } catch { "WARNING: action sent but DONE not logged; the next call refuses until the log is fixed"; exit 3 }

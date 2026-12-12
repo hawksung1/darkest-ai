@@ -84,7 +84,7 @@ fn forbidden(ev: InputEvent) -> bool {
 }
 
 /// The input backend. Sealed (crate-private): the only implementation in
-/// this build refuses every event. A real backend (`SendInput`, tagging
+/// this build refuses every event. A real backend (the Win32 input-injection call, tagging
 /// events with `OUR_EXTRA_INFO_TAG`) is Phase 3 work and needs the
 /// independent re-review.
 pub(crate) trait Backend: Send + Sync {
@@ -359,7 +359,7 @@ pub(crate) mod testing {
                 .unwrap_or_else(|p| p.into_inner())
                 .push(ev);
             if self.fail.load(Ordering::SeqCst) {
-                return Err("SendInput returned 0".into());
+                return Err("input backend refused the event".into());
             }
             Ok(())
         }
