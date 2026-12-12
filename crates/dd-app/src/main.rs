@@ -211,6 +211,14 @@ fn tiny_skia_from(rgba: Vec<u8>, w: u32, h: u32) -> Option<dd_ui::Pixmap> {
     dd_ui::Pixmap::from_vec(rgba, size)
 }
 
+fn heartbeat_line(unix_ms: u128, profile: Option<u8>, screen: &str) -> String {
+    format!(
+        "{{\"kind\":\"heartbeat\",\"unix_ms\":{unix_ms},\"profile\":{},\"screen\":\"{screen}\",\"pid\":{}}}",
+        profile.map_or("null".into(), |p| p.to_string()),
+        std::process::id()
+    )
+}
+
 fn unix_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -301,6 +309,10 @@ struct Session {
     dump_every: u32,
     dump_count: u32,
     dumped: u32,
+    /// Spare slot watched (from `--save-dir`), and when the last heartbeat
+    /// line was written (see `heartbeat`).
+    profile: Option<u8>,
+    last_heartbeat: Option<Instant>,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -381,6 +393,14 @@ impl Session {
             dump_every: args.dump_frames,
             dump_count: 0,
             dumped: 0,
+            profile: args
+                .save_dir
+                .as_deref()
+                .and_then(|d| d.file_name())
+                .and_then(|n| n.to_str())
+                .and_then(dd_save::ProfileId::from_dir_name)
+                .map(|p| p.0),
+            last_heartbeat: None,
         })
     }
 
@@ -510,6 +530,32 @@ impl Session {
             Some(rk) if just_acted.and_then(rank_of) == Some(rk) => (None, "unsure_stale"),
             other => (other, source),
         }
+    }
+
+    /// Every 2 s a `heartbeat` line: this live session's spare slot and the
+    /// screen context it last read (`none` when no reading in the last 2 s).
+    /// The PC input helpers refuse any input unless a heartbeat of at most
+    /// 5 s names a spare slot and a battle or dungeon screen (review P15-B3:
+    /// never input on the title or profile screen).
+    fn heartbeat(&mut self) {
+        if self
+            .last_heartbeat
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        self.last_heartbeat = Some(Instant::now());
+        let line = heartbeat_line(unix_ms(), self.profile, self.screen_context());
+        if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
+            eprintln!("warning: advice log: {e}");
+        }
+    }
+
+    fn screen_context(&self) -> &'static str {
+        self.screen
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+            .map_or("none", |(r, _)| r.context.name())
     }
 
     /// Saves the captured frame when frame dumps are on (BGRA in, PNG out).
@@ -833,6 +879,7 @@ fn run_watch(args: &Args, dir: &Path) -> ExitCode {
             if Instant::now() >= deadline {
                 return None;
             }
+            session.borrow_mut().heartbeat();
             match watch.poll() {
                 Some(Ok(w)) => {
                     last_err = None;
@@ -1160,6 +1207,18 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heartbeat_line_is_json_with_slot_and_screen() {
+        let l = heartbeat_line(1_797_000_000_000, Some(1), "combat");
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["kind"], "heartbeat");
+        assert_eq!(v["profile"], 1);
+        assert_eq!(v["screen"], "combat");
+        assert!(v["pid"].as_u64().is_some());
+        let v: serde_json::Value = serde_json::from_str(&heartbeat_line(1, None, "none")).unwrap();
+        assert!(v["profile"].is_null());
+    }
 
     #[test]
     fn out_dir_in_a_working_tree_must_be_under_logs_and_never_use_dotdot() {

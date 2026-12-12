@@ -33,6 +33,26 @@ jobs:
       - if: matrix.os == 'ubuntu-latest'
         run: cargo clippy -p dd-ui -p dd-app -p dd-memscan -p dd-save --features dd-ui/win32-typecheck,dd-app/win32-typecheck,dd-memscan/win32-typecheck,dd-save/win32-typecheck --all-targets -- -D warnings
       - run: cargo test --workspace --locked
+      # Input-sending calls only in the PC helpers and the gated actuator
+      # (review P15): nothing else in the repo may synthesize input.
+      - if: matrix.os == 'ubuntu-latest'
+        name: input-sending calls stay in tools/pc-helpers and dd-ui control
+        run: |
+          if git grep -nE "(mouse_event|keybd_event|SendInput|SetCursorPos|PostMessage[AW]?|SendMessage[AW]?)[[:space:]]*\(" -- . ':!tools/pc-helpers/' ':!crates/dd-ui/src/control/' ':!*.md' ':!.github/'; then
+            echo "::error::input-sending call outside tools/pc-helpers and crates/dd-ui/src/control"; exit 1
+          fi
+      # The PC helpers must at least parse (they cannot run on CI).
+      - if: matrix.os == 'windows-latest'
+        name: PC helpers parse
+        shell: powershell
+        run: |
+          $bad = 0
+          Get-ChildItem tools/pc-helpers -Filter *.ps1 | ForEach-Object {
+            $errs = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errs) | Out-Null
+            if ($errs) { $errs | ForEach-Object { Write-Host "::error::$($_.Extent.File):$($_.Extent.StartLineNumber) $($_.Message)" }; $bad = 1 }
+          }
+          exit $bad
       # Windows is the product target: build the shipped exe and the verification tools.
       - if: matrix.os == 'windows-latest'
         run: cargo build --release --locked -p dd-app -p dd-data -p dd-save -p dd-memscan
