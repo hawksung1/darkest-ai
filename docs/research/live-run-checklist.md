@@ -24,14 +24,18 @@ Paths below use `%USERPROFILE%\dd-watch` (outside the repo, never committed).
 
 1. **Binaries come only from our CI artifact.**
    - Use the `windows-tools` artifact of the latest green `push` run on `develop`.
-   - In the cloud shell, get the signed URL from the `Location` header of
-     `curl -s -D - -o /dev/null https://api.github.com/repos/hawksung1/darkest-ai/actions/artifacts/<id>/zip`.
-   - From the windows job log, take the zip digest (artifact API `digest`) and the
-     `Get-FileHash target/release/*.exe` lines.
+   - From the windows job log (`gh api repos/hawksung1/darkest-ai/actions/jobs/<job>/logs`), take the zip digest (artifact API `digest`) and the `Get-FileHash target/release/*.exe` lines.
+   - **The download link is a short-lived bearer link.** The artifact's download URL is a signed blob URL: whoever holds it can download until it expires (minutes).
+     - Never paste it into logs, docs, commits, PR text or chat.
+     - Never echo it. Keep it in a variable or a temp file that is deleted afterwards.
+   - **Get it with an authenticated request** to `repos/hawksung1/darkest-ai/actions/artifacts/<id>/zip`, never an anonymous one. Use the `gh` token, or the session's authenticating proxy.
+     - `gh api` follows the redirect itself and prints the signed URL in its error when the blob host is not reachable, so read the `Location` header without following the redirect. For example, in bash:
+       `url=$(curl -s -o /dev/null -D - -H "Authorization: Bearer $(gh auth token)" https://api.github.com/repos/hawksung1/darkest-ai/actions/artifacts/<id>/zip | sed -n 's/^[Ll]ocation: //p' | tr -d '\r')`.
+     - Hand `$url` to the PC download command without printing it.
    - On the PC:
      ```powershell
      $d="$env:USERPROFILE\dd-watch\bin-<sha7>"; New-Item -ItemType Directory -Force $d | Out-Null
-     Invoke-WebRequest -Uri '<signed url>' -OutFile "$d\windows-tools.zip" -UseBasicParsing
+     Invoke-WebRequest -Uri $url -OutFile "$d\windows-tools.zip" -UseBasicParsing    # $url never written out
      (Get-FileHash "$d\windows-tools.zip" -Algorithm SHA256).Hash   # must equal the artifact digest
      Expand-Archive "$d\windows-tools.zip" -DestinationPath $d -Force
      Get-ChildItem $d -Filter *.exe | % { "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash) $($_.Name)" }  # must equal the CI log
@@ -113,8 +117,14 @@ Get-Content $f -Tail 300 | ? { $_ -like '*"kind":"heartbeat"*' } | % { $j=$_|Con
 
 **Expected:** after the last `screen=combat` heartbeat, every heartbeat shows
 `panel_visible=False`, including on the victory/loot screen (`screen=unknown`
-or `none`). A desktop screenshot taken by the agent with the game in front
-shows no panel over the loot window.
+or `none`). The heartbeat is the evidence.
+
+The helpers' `PrintWindow` shot (`act2.ps1 -a shot`) contains only the game's
+window. The overlay is a separate window, so it does not appear there. A
+visual check of the overlay therefore needs a desktop screenshot:
+- take it only while the game is in front and fills the area captured;
+- crop it to the game's client rectangle, so it contains only the game (and the overlay over it);
+- keep it local on the PC, never committed or uploaded.
 
 **Fail:** any `panel_visible=True` with `screen` other than `combat`. Record the
 lines and the screenshot. No input on the loot screen; the user closes it.
@@ -147,7 +157,9 @@ Get-Content "$env:USERPROFILE\dd-watch\mem-<run>\locate.jsonl" | % { $_.Substrin
 - Re-found heroes with several hits need one real HP change before they count (`HeroTrack`).
 
 **Report:**
-- scan time;
+- scan time (`ms` of the `scan`, `rescan` and `refind_walk` lines);
+- peak memory of dd-memscan: its peak working set, read before stopping it:
+  `(Get-Process -Id <memscan pid>).PeakWorkingSet64 / 1MB`;
 - candidates per hero;
 - changes needed to locate;
 - re-find hits and time;
