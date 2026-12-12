@@ -244,6 +244,10 @@ fn frame_hash(px: &[u8]) -> u64 {
 }
 
 /// One `heartbeat` line (see `Session::heartbeat`).
+/// How long an advice record waits for its overlay frame before it is
+/// written without one (see `Session::flush_unrendered`).
+const PENDING_MAX: Duration = Duration::from_millis(500);
+
 fn heartbeat_line(
     unix_ms: u128,
     profile: Option<u8>,
@@ -933,6 +937,10 @@ impl Session {
         self.visible = rec.status.shows_panel() && screen_says_combat;
         self.model = model;
         if self.defer_log {
+            // A record that never got a frame is written, not replaced.
+            if let Some((old, _)) = self.pending.take() {
+                self.write(&old);
+            }
             self.pending = Some((rec, started));
         } else {
             self.write(&rec);
@@ -991,6 +999,24 @@ impl Session {
                 }
                 None => eprintln!("warning: empty frame"),
             }
+        }
+    }
+
+    /// Writes a record still waiting for its frame after [`PENDING_MAX`]:
+    /// while the overlay is hidden (game in the background with
+    /// `--hide-in-background`, implied by `--capture-in-background`) no
+    /// frame is rendered, and records were never written (live run
+    /// 2026-12-13: 0 advice records in 5 minutes on the battle screen).
+    /// Such records carry no `capture_to_frame` latency.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn flush_unrendered(&mut self) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(_, started)| started.elapsed() >= PENDING_MAX)
+            && let Some((rec, _)) = self.pending.take()
+        {
+            self.write(&rec);
         }
     }
 
@@ -1203,6 +1229,7 @@ fn overlay(
     // Each poll: the save watcher, then (game in front only) one read-only
     // capture of the client area through the screen reader.
     let tick = move || -> Option<bool> {
+        tick_session.borrow_mut().flush_unrendered();
         let mut dirty = save_tick()?;
         // The followed window must still belong to DD1 (a closed game's
         // window handle can be reused by another program).
