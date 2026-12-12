@@ -5,6 +5,12 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 ## [Unreleased]
 
 ### Added
+- Advice mode: second acting-hero signal (skill-bar portrait learned during the run), explicit "unsure" state that falls back to the save, screen actor timeline in the log, per-hero HP lost and death rate, precompute on a worker thread.
+
+### Fixed
+- Screen reader: dark floor next to the hero HP bars was read as an empty bar (ranks shifted by one in an ambush layout).
+- Review follow-ups: memory signature re-find keeps only the latest signature per hero of the running build, one walk, 20 s cap; frame dumps limited (300 frames, own battle frames only, out-dir in a work tree only under `logs`); `allow_profile_0` test-only.
+
 - Cargo workspace in Rust (D-020) with crates `dd-core` (Observation/Action schema, `enforce_legal` legal-action filter), `dd-data` (read-only game data parser, `dd-data-check` incl. `--probe`), `dd-save` (read-only DSON/plain-JSON save parser, Steam detection, watcher, `dd-save-dump`), vendored `ddsavelib` decoder (D-022), `dd-sim` (data-driven combat simulator, strict mode, PCG32 RNG, Rayon batches; D-030..D-032), `dd-brain` (Brain trait, rule Brain, feature encoder, burn policy net; D-033, D-034), `dd-train` (masked PPO, BC/DAgger, checkpoints; D-035), `dd-ui` (HUD model, software renderer, Fluent i18n, Win32 click-through overlay) and `dd-app` (`dd-advisor`, `dd-hud-demo`).
 - `BattleSnapshot` view and tutorial/run context in `dd-save`; plain-text JSON saves (upgrades, loading screen) are read.
 - English message catalog with Fluent keys for all HUD strings (D-010).

@@ -90,6 +90,13 @@ fn canon_text(p: &Path) -> String {
     dd_save::steam::canonical_text(p)
 }
 
+/// The nearest ancestor of `p` that holds a `.git` entry.
+fn git_root(p: &Path) -> Option<PathBuf> {
+    p.ancestors()
+        .find(|a| a.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
 /// Refuses an output folder inside the Steam save tree, any `profile_N`
 /// folder, the save folder being read or the game install (review
 /// 2026-12-12 M-5: rule 1, nothing is written there).
@@ -113,6 +120,19 @@ fn check_out_dir(out: &Path, save_dir: Option<&Path>, game_dir: &Path) -> Result
         return Err(format!("--out-dir {} must not contain '..'", out.display()));
     }
     let o = canon_text(out);
+    // Inside a git working tree, output only under a `logs` folder (git-
+    // ignored), so frames and logs cannot end up in a commit.
+    if let Some(root) = git_root(Path::new(&o))
+        && !Path::new(&o)
+            .strip_prefix(&root)
+            .ok()
+            .is_some_and(|rel| rel.components().any(|c| c.as_os_str() == "logs"))
+    {
+        return Err(format!(
+            "--out-dir {} is inside a git working tree but not under a logs folder",
+            out.display()
+        ));
+    }
     let mentions_save_tree = dd_save::folder::path_mentions_profile_zero(out)
         || o.to_ascii_lowercase().contains("262060");
     if mentions_save_tree || dd_save::steam::path_inside_any(&o, &forbidden) {
@@ -198,9 +218,50 @@ fn unix_ms() -> u128 {
         .unwrap_or(0)
 }
 
+/// Advice to precompute for one save: one record per screen reading.
+struct PrecomputeJob {
+    save_hash: u64,
+    snapshot: dd_save::views::BattleSnapshot,
+    reads: Vec<ScreenRead>,
+    opts: AdviceOptions,
+}
+
+type PrecomputeResult = ((u64, Option<screen::ScreenKey>), (HudModel, AdviceRecord));
+
+/// The precompute worker thread (lower priority work, off the UI thread).
+fn spawn_precompute(
+    content: std::sync::Arc<Content>,
+) -> (
+    std::sync::mpsc::Sender<PrecomputeJob>,
+    std::sync::mpsc::Receiver<PrecomputeResult>,
+) {
+    let (tx, jobs) = std::sync::mpsc::channel::<PrecomputeJob>();
+    let (res_tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let brain = RuleBrain::default();
+        while let Ok(mut job) = jobs.recv() {
+            // Only the newest job matters.
+            while let Ok(newer) = jobs.try_recv() {
+                job = newer;
+            }
+            for r in &job.reads {
+                let v = live::advise_live(&brain, &content, &job.snapshot, Some(r), job.opts);
+                if res_tx.send(((job.save_hash, Some(r.key())), v)).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+    (tx, rx)
+}
+
+/// Most frames `--dump-frames` saves in one run (about 1-2 MB each at
+/// 720p, so at most ~0.5 GB).
+const MAX_DUMP_FRAMES: u32 = 300;
+
 /// Everything the advise loop owns.
 struct Session {
-    content: Content,
+    content: std::sync::Arc<Content>,
     brain: RuleBrain,
     opts: AdviceOptions,
     cat: Catalog,
@@ -228,11 +289,21 @@ struct Session {
     /// last actor that was stable for 3 reads.
     actor_streak: (Option<u8>, u8),
     stable_actor: Option<u8>,
+    /// Portraits learned this run, the last portrait read, and the source
+    /// of the last screen actor decision.
+    portraits: screen::PortraitBook,
+    last_portrait: Option<screen::Portrait>,
+    actor_source: &'static str,
+    logged_actor: Option<u8>,
     /// When advice was last recomputed for an HP-only screen change.
     last_hp_advice: Instant,
     /// Save every Nth captured frame as PNG under out-dir/capture (0 = off).
     dump_every: u32,
     dump_count: u32,
+    dumped: u32,
+    /// Precompute worker: jobs out, results back.
+    pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
+    pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
     /// Advice precomputed per (save, screen key), see `precompute`.
     cache: std::collections::HashMap<(u64, Option<screen::ScreenKey>), (HudModel, AdviceRecord)>,
 }
@@ -267,6 +338,8 @@ impl Session {
         }
         let mut model = HudModel::empty();
         model.notes = vec!["live-not-in-battle".into()];
+        let content = std::sync::Arc::new(content);
+        let (pre_tx, pre_rx) = spawn_precompute(std::sync::Arc::clone(&content));
         Ok(Session {
             content,
             brain: RuleBrain::default(),
@@ -296,11 +369,18 @@ impl Session {
             pending: None,
             defer_log: false,
             cache: std::collections::HashMap::new(),
+            pre_tx,
+            pre_rx,
             last_hp_advice: Instant::now(),
             actor_streak: (None, 0),
+            portraits: screen::PortraitBook::default(),
+            last_portrait: None,
+            actor_source: "none",
+            logged_actor: None,
             stable_actor: None,
             dump_every: args.dump_frames,
             dump_count: 0,
+            dumped: 0,
         })
     }
 
@@ -317,7 +397,7 @@ impl Session {
             && w.snapshot.is_live()
             && r.context == screen::Context::Combat
         {
-            let check = live::screen_vs_save(&self.content, &w.snapshot, r);
+            let check = live::screen_vs_save(self.content.as_ref(), &w.snapshot, r);
             let line = check.to_json(unix_ms(), Some(at.elapsed().as_millis()));
             if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
                 eprintln!("warning: advice log: {e}");
@@ -346,24 +426,99 @@ impl Session {
             .filter(|(r, _)| r.context == screen::Context::Combat)
             .map(|(r, _)| *r);
         let Some(base) = base else { return };
+        // Every possible next actor, with no skill and with each skill
+        // selected (the click step changes the badges).
+        let mut reads = Vec::new();
         for rank in 1..=w.snapshot.heroes.len().min(4) as u8 {
-            let mut r = base;
-            r.acting_hero_rank = Some(rank);
-            r.selected_slot = None;
-            let key = (save_hash, Some(r.key()));
-            if self.cache.contains_key(&key) || self.cache.len() >= 64 {
-                continue;
+            for sel in [None, Some(1), Some(2), Some(3), Some(4)] {
+                let mut r = base;
+                r.acting_hero_rank = Some(rank);
+                r.selected_slot = sel;
+                if !self.cache.contains_key(&(save_hash, Some(r.key()))) {
+                    reads.push(r);
+                }
             }
-            let v = live::advise_live(&self.brain, &self.content, &w.snapshot, Some(&r), self.opts);
-            self.cache.insert(key, v);
         }
+        if reads.is_empty() || self.cache.len() >= 128 {
+            return;
+        }
+        // Computed on a worker thread (review follow-up: never on the
+        // overlay's UI thread); results are picked up by `drain_precomputed`.
+        let _ = self.pre_tx.send(PrecomputeJob {
+            save_hash,
+            snapshot: w.snapshot.clone(),
+            reads,
+            opts: self.opts,
+        });
     }
 
     /// A new screen reading (only kept when its coarse key changed).
+    /// Combines the two screen signals for the acting hero (the debounced
+    /// bracket in `r`, and the skill-bar portrait matched against
+    /// portraits learned this run) with the save, and returns the rank to
+    /// use (`None` = unsure: the save decides) and the source name.
+    ///
+    /// * Learning: when the bracket and the save's next actor name the same
+    ///   hero and the portrait is stable, the portrait is learned for that
+    ///   hero (two independent signals agree).
+    /// * A hero the save says has just acted is treated as stale (the
+    ///   screen still shows them during the animation): unsure.
+    /// * Bracket and portrait disagree: unsure.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn decide_actor(&mut self, r: &ScreenRead) -> (Option<u8>, &'static str) {
+        let Some(w) = &self.save else {
+            return (None, "no_save");
+        };
+        let snap = &w.snapshot;
+        let party: Vec<i32> = snap.heroes.iter().take(4).map(|h| h.guid).collect();
+        let rank_of = |g: i32| party.iter().position(|&x| x == g).map(|i| i as u8 + 1);
+        // Portrait stability (2 consecutive close reads).
+        let stable_portrait = match (r.portrait, self.last_portrait) {
+            (Some(p), Some(q)) => (screen::portrait_distance(&p, &q) <= 6.0).then_some(p),
+            _ => None,
+        };
+        self.last_portrait = r.portrait;
+        let save_next = match live::next_actor(snap) {
+            Ok(live::NextActor::Hero { guid, .. }) => Some(guid),
+            _ => None,
+        };
+        let just_acted = (snap.before_turn_save == Some(false))
+            .then_some(snap.current_turn)
+            .flatten()
+            .and_then(|t| snap.initiative_by_value().get(t as usize).map(|s| s.unit))
+            .and_then(|u| match u {
+                dd_save::views::UnitKey::Hero(g) => Some(g),
+                dd_save::views::UnitKey::Enemy(_) => None,
+            });
+        let bracket = r.acting_hero_rank;
+        if let (Some(p), Some(b), Some(g)) = (stable_portrait, bracket, save_next)
+            && rank_of(g) == Some(b)
+        {
+            self.portraits.learn(g, p);
+        }
+        let by_portrait = stable_portrait
+            .and_then(|p| self.portraits.identify(&p))
+            .and_then(rank_of);
+        let (pick, source) = match (by_portrait, bracket) {
+            (Some(p), Some(b)) if p == b => (Some(p), "portrait+bracket"),
+            (Some(_), Some(_)) => (None, "unsure_conflict"),
+            (Some(p), None) => (Some(p), "portrait"),
+            (None, Some(b)) => (Some(b), "bracket"),
+            (None, None) => (None, "none"),
+        };
+        match pick {
+            Some(rk) if just_acted.and_then(rank_of) == Some(rk) => (None, "unsure_stale"),
+            other => (other, source),
+        }
+    }
+
     /// Saves the captured frame when frame dumps are on (BGRA in, PNG out).
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn maybe_dump(&mut self, bgra: &[u8], w: u32, h: u32, read: &ScreenRead) {
-        if self.dump_every == 0 {
+        if self.dump_every == 0 || self.dumped >= MAX_DUMP_FRAMES {
+            return;
+        }
+        if w > 3840 || h > 2160 {
             return;
         }
         self.dump_count += 1;
@@ -384,7 +539,12 @@ impl Session {
                 read.acting_hero_rank.unwrap_or(0),
                 read.selected_slot.unwrap_or(0)
             );
-            let _ = pm.save_png(dir.join(name));
+            if pm.save_png(dir.join(name)).is_ok() {
+                self.dumped += 1;
+                if self.dumped == MAX_DUMP_FRAMES {
+                    eprintln!("frame dump limit ({MAX_DUMP_FRAMES}) reached; no more frames saved");
+                }
+            }
         }
     }
 
@@ -411,6 +571,32 @@ impl Session {
         } else {
             self.stable_actor = r.acting_hero_rank;
         }
+        let raw_bracket = r.acting_hero_rank;
+        let (actor, source) = self.decide_actor(&r);
+        // Timeline of the screen's actor decision (for latency analysis:
+        // when did the screen first know the next hero).
+        if (actor, source) != (self.logged_actor, self.actor_source) {
+            let guid = actor.and_then(|rk| {
+                self.save
+                    .as_ref()?
+                    .snapshot
+                    .heroes
+                    .get(rk as usize - 1)
+                    .map(|h| h.guid)
+            });
+            let line = format!(
+                "{{\"kind\":\"screen_actor\",\"unix_ms\":{},\"rank\":{},\"guid\":{},\"source\":\"{source}\",\"bracket_debounced\":{},\"portraits_learned\":{}}}",
+                unix_ms(),
+                actor.map_or("null".into(), |v| v.to_string()),
+                guid.map_or("null".into(), |v| v.to_string()),
+                raw_bracket.map_or("null".into(), |v| v.to_string()),
+                self.portraits.len()
+            );
+            let _ = writeln!(self.log, "{line}");
+            self.logged_actor = actor;
+        }
+        r.acting_hero_rank = actor;
+        self.actor_source = source;
         let key = r.key();
         if self.screen_key == Some(key) {
             if let Some(s) = &mut self.screen {
@@ -460,13 +646,19 @@ impl Session {
             .map(|(r, _)| *r);
         let t = Instant::now();
         let save_hash = live::state_hash(&w.snapshot);
+        // Pick up advice the precompute worker finished meanwhile.
+        while let Ok((k, v)) = self.pre_rx.try_recv() {
+            if self.cache.len() < 128 && k.0 == save_hash {
+                self.cache.insert(k, v);
+            }
+        }
         let key = (save_hash, screen.map(|r| r.key()));
         let (model, mut rec, hit) = match self.cache.get(&key) {
             Some((m, r)) => (m.clone(), r.clone(), true),
             None => {
                 let (m, r) = live::advise_live(
                     &self.brain,
-                    &self.content,
+                    self.content.as_ref(),
                     &w.snapshot,
                     screen.as_ref(),
                     self.opts,
@@ -482,6 +674,12 @@ impl Session {
         rec.latency
             .push(("advise", t.elapsed().as_secs_f32() * 1000.0));
         rec.precomputed = hit;
+        rec.actor_source = if screen.is_some() {
+            self.actor_source
+        } else {
+            "save"
+        };
+        rec.portraits_learned = self.portraits.len();
         // With a recent screen reading, the panel shows only while the
         // battle screen is visible (play-test: a "waiting" save written at
         // battle end put the panel over the victory loot window).
@@ -781,12 +979,16 @@ fn overlay(
         let t0 = Instant::now();
         // The game window's own content; the screen area only when nothing
         // else covers it (review M-2).
+        // Frame dumps only from the game window's own content (never the
+        // screen-area fallback, which may contain other windows).
+        let mut own_window = true;
         let px = match capture.capture(gw, g.client.width(), g.client.height()) {
             Some(Ok(px)) => px,
             // Still busy with an earlier frame (the game's window did not
             // answer in time): skip this poll, never block the HUD.
             None => return Some(dirty),
             Some(Err(_)) if win32::window_is_unobstructed(gw, g.client) => {
+                own_window = false;
                 match win32::capture_screen_rect(g.client) {
                     Ok(px) => px,
                     Err(_) => return Some(dirty),
@@ -804,12 +1006,22 @@ fn overlay(
         };
         let read = screen::read(&frame);
         let read_ms = t1.elapsed().as_secs_f32() * 1000.0;
-        tick_session.borrow_mut().maybe_dump(
-            &px,
-            g.client.width() as u32,
-            g.client.height() as u32,
-            &read,
-        );
+        // Dumps: own-window frames of the battle screen only, re-checking
+        // that the window still exists and belongs to DD1.
+        if own_window
+            && read.context == screen::Context::Combat
+            && gw.geometry().is_some()
+            && gw
+                .process_image()
+                .is_some_and(|img| dd_save::steam::is_dd1_image(&img, &game_dir))
+        {
+            tick_session.borrow_mut().maybe_dump(
+                &px,
+                g.client.width() as u32,
+                g.client.height() as u32,
+                &read,
+            );
+        }
         dirty |= tick_session.borrow_mut().on_screen(
             read,
             t0,
@@ -943,4 +1155,27 @@ fn main() -> ExitCode {
     }
     let dir = args.save_dir.clone().unwrap_or_default();
     run_watch(&args, &dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_dir_in_a_working_tree_must_be_under_logs_and_never_use_dotdot() {
+        let root = std::env::temp_dir().join(format!("dd-app-outdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("repo/.git")).unwrap();
+        let game = PathBuf::new();
+        assert!(check_out_dir(&root.join("repo/src/out"), None, &game).is_err());
+        assert!(check_out_dir(&root.join("repo/logs/advice"), None, &game).is_ok());
+        assert!(check_out_dir(&root.join("repo/crates/x/logs/a"), None, &game).is_ok());
+        assert!(check_out_dir(&root.join("elsewhere/out"), None, &game).is_ok());
+        assert!(check_out_dir(&root.join("repo/logs/../src"), None, &game).is_err());
+        // A save slot (by path) is refused.
+        let slot = root.join("userdata/1/262060/remote/profile_1");
+        std::fs::create_dir_all(&slot).unwrap();
+        assert!(check_out_dir(&slot.join("logs"), Some(&slot), &game).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -78,6 +78,108 @@ pub struct ScreenRead {
     pub acting_hero_rank: Option<u8>,
     /// Skill slot (1-4) with the gold "selected" frame; 5 = move.
     pub selected_slot: Option<u8>,
+    /// Fingerprint of the portrait left of the skill bar (the hero whose
+    /// skills are shown, i.e. the acting hero during a hero turn): mean
+    /// colour of a 6x6 grid. Matched against portraits learned at run
+    /// time ([`PortraitBook`]); nothing from the game is stored on disk.
+    pub portrait: Option<Portrait>,
+}
+
+/// 6x6 grid of mean RGB over the skill-bar portrait.
+pub type Portrait = [u8; 108];
+
+/// Portrait region at 720p (inside the frame drawn around it).
+const PORTRAIT: (f32, f32, f32, f32) = (186.0, 506.0, 48.0, 46.0);
+
+fn portrait(f: &Frame, s: &Scale) -> Option<Portrait> {
+    let (x0, y0, w, h) = PORTRAIT;
+    let mut out = [0u8; 108];
+    let mut lit = 0u32;
+    for gy in 0..6 {
+        for gx in 0..6 {
+            let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+            let cx0 = x0 + w * gx as f32 / 6.0;
+            let cy0 = y0 + h * gy as f32 / 6.0;
+            for dy in 0..4 {
+                for dx in 0..4 {
+                    let px = s.x(cx0 + (dx as f32 + 0.5) * w / 24.0);
+                    let py = s.y(cy0 + (dy as f32 + 0.5) * h / 24.0);
+                    if let Some((pr, pg, pb)) = f.rgb(px, py) {
+                        r += u32::from(pr);
+                        g += u32::from(pg);
+                        b += u32::from(pb);
+                        n += 1;
+                    }
+                }
+            }
+            let n = n.max(1);
+            let i = (gy * 6 + gx) * 3;
+            out[i] = (r / n) as u8;
+            out[i + 1] = (g / n) as u8;
+            out[i + 2] = (b / n) as u8;
+            lit += (r + g + b) / n;
+        }
+    }
+    // An empty (black) panel is no portrait.
+    (lit > 36 * 40).then_some(out)
+}
+
+/// Mean absolute channel difference of two portraits (0..=255).
+pub fn portrait_distance(a: &Portrait, b: &Portrait) -> f32 {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| f32::from(x.abs_diff(*y)))
+        .sum::<f32>()
+        / 108.0
+}
+
+/// Portraits learned during this run, keyed by roster guid. A portrait is
+/// learned only when two independent signals (the debounced bracket and
+/// the save's next actor) name the same hero, so a wrong turn never
+/// teaches a wrong face.
+#[derive(Debug, Default, Clone)]
+pub struct PortraitBook {
+    entries: Vec<(i32, Portrait)>,
+}
+
+impl PortraitBook {
+    /// Largest distance accepted as the same portrait.
+    pub const MATCH: f32 = 12.0;
+
+    pub fn learn(&mut self, guid: i32, p: Portrait) {
+        match self.entries.iter_mut().find(|(g, _)| *g == guid) {
+            Some(e) => e.1 = p,
+            None => self.entries.push((guid, p)),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The guid whose learned portrait is within [`Self::MATCH`] and clearly
+    /// nearer than any other (second nearest at least 1.5x further);
+    /// `None` when unknown or ambiguous.
+    pub fn identify(&self, p: &Portrait) -> Option<i32> {
+        let mut d: Vec<(f32, i32)> = self
+            .entries
+            .iter()
+            .map(|(g, q)| (portrait_distance(p, q), *g))
+            .collect();
+        d.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (best, g) = *d.first()?;
+        if best > Self::MATCH {
+            return None;
+        }
+        match d.get(1) {
+            Some((second, _)) if *second < best * 1.5 + 2.0 => None,
+            _ => Some(g),
+        }
+    }
 }
 
 /// A reading in coarse steps (context, hero HP, enemy HP, actor, slot).
@@ -187,38 +289,110 @@ impl BarRun {
     }
 }
 
-/// Every HP bar on the bar row: a run of red and bar-gray pixels about one
-/// bar long. Up to
-/// three other pixels inside the run are tolerated (the game blends one
-/// pixel between the red and the gray part; real frames showed 1-px gaps).
+/// The uniform gray of a bar's empty part (23,23,23 measured; the dark
+/// floor around the bars spreads over 17-34, play-test 2026-12-12).
+fn is_bar_gray_tight((r, g, b): (u8, u8, u8)) -> bool {
+    (22..=24).contains(&r) && r.abs_diff(g) <= 2 && r.abs_diff(b) <= 2
+}
+
+/// The pixel the game blends between the red and the gray part.
+fn is_bar_blend((r, g, b): (u8, u8, u8)) -> bool {
+    (40..=150).contains(&r) && g < 60 && b < 60
+}
+
+/// Every HP bar on the bar row.
+///
+/// * A living unit's bar starts with red at its left edge (HP fills from
+///   the left), so it is anchored at the first red pixel and has the
+///   fixed bar length; the gray part is not followed to its end, because
+///   the dark floor next to a bar has the same gray and used to make the
+///   bar too long to count (play-test 2026-12-12, ambush layout: the
+///   vestal's bar read 104-113 px and was dropped).
+/// * A bar with no red (a corpse, or a unit at 0 HP) is a run of bar gray
+///   about one bar long that is almost all the exact bar gray; a stretch
+///   of floor is mixed grays and is refused (the same play-test read a
+///   55-60 px floor patch as an empty bar in front of the heroes, which
+///   shifted every hero rank by one).
 fn find_bars(f: &Frame, s: &Scale) -> Vec<BarRun> {
     let y = s.y(BAR_ROW);
-    let want = BAR_W * s.sx;
-    let (lo, hi) = ((want * 0.85).floor() as u32, (want * 1.15).ceil() as u32);
+    let want_f = BAR_W * s.sx;
+    let want = want_f.round() as u32;
+    let (lo, hi) = (
+        (want_f * 0.85).floor() as u32,
+        (want_f * 1.15).ceil() as u32,
+    );
     let max_gap = (3.0 * s.sx).ceil() as u32;
+    let px = |x: u32| f.rgb(x, y);
     let mut out = Vec::new();
     let mut x = 0u32;
     while x < f.width {
-        let Some(px) = f.rgb(x, y) else { break };
-        // A bar starts red (a living unit) or bar-gray (a corpse or a unit
-        // at 0 hp: play-test, the corpse's bar has no red).
-        if !is_red(px) && !is_bar_empty(px) {
+        let Some(p) = px(x) else { break };
+        if is_red(p) {
+            let x0 = x;
+            // Red extent from the left edge (small gaps tolerated).
+            let mut last_red = x0;
+            let mut gap = 0u32;
+            let mut xx = x0 + 1;
+            while xx < f.width {
+                match px(xx) {
+                    Some(q) if is_red(q) => {
+                        last_red = xx;
+                        gap = 0;
+                    }
+                    _ => {
+                        gap += 1;
+                        if gap > max_gap {
+                            break;
+                        }
+                    }
+                }
+                xx += 1;
+            }
+            let red_len = last_red + 1 - x0;
+            let end = (x0 + want).min(f.width);
+            if red_len > hi {
+                // A long red thing (decoration, text), not a bar.
+                x = last_red + 1;
+                continue;
+            }
+            let (mut red, mut barlike) = (0u32, 0u32);
+            for k in x0..end {
+                if let Some(q) = px(k) {
+                    if is_red(q) {
+                        red += 1;
+                        barlike += 1;
+                    } else if is_bar_empty(q) || is_bar_blend(q) {
+                        barlike += 1;
+                    }
+                }
+            }
+            if end - x0 == want && barlike * 100 >= want * 85 {
+                out.push(BarRun { x0, len: want, red });
+                x = end;
+            } else {
+                x = last_red + 1;
+            }
+            continue;
+        }
+        if !is_bar_empty(p) {
             x += 1;
             continue;
         }
+        // Gray run: stops at red (a gray stretch before a living bar is
+        // floor) and at more than `max_gap` other pixels.
         let x0 = x;
-        let mut red = 0u32;
         let mut last_bar = x;
+        let mut tight = 0u32;
         let mut gap = 0u32;
         while x < f.width {
-            let Some(p) = f.rgb(x, y) else { break };
-            if is_red(p) {
-                red += 1;
+            let Some(q) = px(x) else { break };
+            if is_red(q) {
+                break;
+            }
+            if is_bar_empty(q) {
                 last_bar = x;
                 gap = 0;
-            } else if is_bar_empty(p) {
-                last_bar = x;
-                gap = 0;
+                tight += u32::from(is_bar_gray_tight(q));
             } else {
                 gap += 1;
                 if gap > max_gap {
@@ -228,8 +402,8 @@ fn find_bars(f: &Frame, s: &Scale) -> Vec<BarRun> {
             x += 1;
         }
         let len = last_bar + 1 - x0;
-        if (lo..=hi).contains(&len) {
-            out.push(BarRun { x0, len, red });
+        if (lo..=hi).contains(&len) && tight * 100 >= len * 85 {
+            out.push(BarRun { x0, len, red: 0 });
         }
         x = last_bar + 1;
     }
@@ -244,6 +418,7 @@ pub fn read(f: &Frame) -> ScreenRead {
         enemy_hp: [None; 4],
         acting_hero_rank: None,
         selected_slot: None,
+        portrait: None,
     };
     if f.height == 0 || f.pixels.len() < (f.width as usize) * (f.height as usize) * 4 {
         return out;
@@ -306,6 +481,7 @@ pub fn read(f: &Frame) -> ScreenRead {
             .map(|(r, _)| r as u8 + 1)
     });
     if out.context == Context::Combat {
+        out.portrait = portrait(f, &s);
         // The frame pulses: some frames show three gold rows at the top
         // edge, others one (play-test probes: rows 504-506 for one hero,
         // only 506 for another). The best row of the top band decides.
@@ -382,6 +558,17 @@ pub(crate) mod tests {
                         (23, 23, 23)
                     };
                     self.put(x0 + i as f32, y, c);
+                }
+            }
+        }
+        /// Dark floor next to the bars: mixed neutral grays as measured in
+        /// the ambush frames (19-28 on the bar row).
+        pub(crate) fn floor(&mut self, x0: f32, len: usize) {
+            const GRAYS: [u8; 9] = [21, 22, 25, 19, 23, 24, 28, 20, 22];
+            for y in [465.0, 466.0, 467.0] {
+                for i in 0..len {
+                    let g = GRAYS[i % GRAYS.len()];
+                    self.put(x0 + i as f32, y, (g, g, g));
                 }
             }
         }
@@ -471,6 +658,36 @@ pub(crate) mod tests {
         }
     }
 
+    /// Play-test 2026-12-12 (ambush layout): the dark floor around the
+    /// hero bars has the bars' gray. A 60 px floor patch in front of the
+    /// heroes was read as an empty bar (every rank shifted by one: the
+    /// acting plague doctor showed as rank 2 and at 0 HP), and floor
+    /// running into a bar's gray part made that bar too long to count.
+    #[test]
+    fn floor_gray_next_to_the_bars_is_not_a_bar() {
+        for (w, h) in [(1280, 720), (1920, 1080)] {
+            let mut p = Painter::new(w, h);
+            // Floor everywhere on the heroes' side first, bars on top.
+            p.floor(100.0, 530);
+            for r in 1..=4 {
+                p.hero(r, [0.68, 0.92, 1.0, 0.83][r - 1]);
+            }
+            p.enemy(1, 1.0);
+            p.acting(1);
+            let r = read(&p.frame());
+            assert_eq!(r.context, Context::Combat, "{w}x{h}");
+            assert_eq!(r.acting_hero_rank, Some(1), "{w}x{h} {:?}", r.hero_hp);
+            for (k, want) in [0.68, 0.92, 1.0, 0.83].into_iter().enumerate() {
+                assert!(
+                    r.hero_hp[k].is_some_and(|v| (v - want).abs() < 0.04),
+                    "{w}x{h} rank {} {:?}",
+                    k + 1,
+                    r.hero_hp
+                );
+            }
+        }
+    }
+
     /// Play-test 2026-12-12: a corpse's bar is all gray; it still counts,
     /// so the enemies behind it keep their ranks.
     #[test]
@@ -485,6 +702,28 @@ pub(crate) mod tests {
         assert_eq!(r.context, Context::Combat);
         assert!(r.enemy_hp[0].is_some_and(|v| v < 0.05), "{:?}", r.enemy_hp);
         assert!(r.enemy_hp[1].is_some_and(|v| v > 0.95), "{:?}", r.enemy_hp);
+    }
+
+    #[test]
+    fn portrait_book_identifies_learned_faces_and_refuses_ambiguity() {
+        let mut a = [10u8; 108];
+        a[0] = 200;
+        let mut b = [10u8; 108];
+        b[50] = 250;
+        b[51] = 250;
+        let mut book = PortraitBook::default();
+        assert_eq!(book.identify(&a), None);
+        book.learn(1, a);
+        book.learn(2, b);
+        assert_eq!(book.identify(&a), Some(1));
+        assert_eq!(book.identify(&b), Some(2));
+        let mut near_a = a;
+        near_a[3] = 30;
+        assert_eq!(book.identify(&near_a), Some(1));
+        assert_eq!(book.identify(&[120u8; 108]), None);
+        // Two identical learned faces: ambiguous.
+        book.learn(3, a);
+        assert_eq!(book.identify(&a), None);
     }
 
     #[test]

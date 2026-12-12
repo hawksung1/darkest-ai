@@ -223,7 +223,7 @@ mod tests {
             "228980"    "123"
         }
     }
-    "1" { "path" "F:\\steam" "apps" { "262060" "4567890" } }
+    "1" { "path" "X:\\Steam" "apps" { "262060" "4567890" } }
 }"#;
         let top = parse(text).unwrap();
         assert_eq!(top.len(), 1);

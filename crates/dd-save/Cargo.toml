@@ -12,6 +12,10 @@ name = "dd-save-dump"
 path = "src/bin/dd-save-dump.rs"
 
 [features]
+# Test-only: exposes ProfileSelector::allow_profile_0 to dd-save's own
+# integration tests (enabled by its dev-dependency on itself). Never enable
+# it in a product crate.
+test-profile-0 = []
 # Type-check the Windows handle checks on another OS (check/clippy only).
 win32-typecheck = ["dep:windows-sys"]
 
@@ -26,6 +30,9 @@ libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Registry", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+dd-save = { path = ".", features = ["test-profile-0"] }
 
 [lints]
 workspace = true

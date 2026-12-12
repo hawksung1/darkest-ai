@@ -211,24 +211,20 @@ fn run(
     let locator_path = out.with_file_name("locator.jsonl");
     let mut pre: Vec<Option<u64>> = vec![None; hp0.len()];
     if use_locator && let Ok(text) = std::fs::read_to_string(&locator_path) {
-        for line in text.lines() {
-            let (Some(g), Some(pat)) = (
-                line.split("\"hero_guid\":")
-                    .nth(1)
-                    .and_then(|r| r.split(',').next())
-                    .and_then(|v| v.trim().parse::<i32>().ok()),
-                line.split("\"pattern\":\"")
-                    .nth(1)
-                    .and_then(|r| r.split('"').next())
-                    .and_then(Pattern::parse),
-            ) else {
+        // Latest signature per hero of this game build only, all searched
+        // in one heap walk, at most 20 s in total.
+        let sigs = dd_memscan::latest_signatures(&text, build);
+        let pats: Vec<Pattern> = sigs.iter().map(|s| s.pattern.clone()).collect();
+        let t1 = Instant::now();
+        let (hits, scanned) = if pats.is_empty() {
+            (Vec::new(), 0)
+        } else {
+            proc_.find_patterns_streaming(&pats, cap, Duration::from_secs(20))
+        };
+        for (sig, hits) in sigs.iter().zip(&hits) {
+            let Some(i) = hp0.iter().position(|(g, _)| *g == sig.hero_guid) else {
                 continue;
             };
-            let Some(i) = hp0.iter().position(|(gg, _)| *gg == g) else {
-                continue;
-            };
-            let t1 = Instant::now();
-            let (hits, scanned) = proc_.find_pattern_streaming(&pat, cap, Duration::from_secs(60));
             let addr = (hits.len() == 1).then(|| hits[0] + 16);
             let ok = addr.is_some_and(|a| {
                 proc_
@@ -239,15 +235,20 @@ fn run(
                     .is_some_and(|(m, s)| (m - s).abs() <= 0.001)
             });
             emit(format!(
-                "{{\"kind\":\"refind\",\"hero_guid\":{g},\"hits\":{},\"matches_save\":{ok},\"mb\":{},\"ms\":{}}}",
-                hits.len(),
-                scanned >> 20,
-                t1.elapsed().as_millis()
+                "{{\"kind\":\"refind\",\"hero_guid\":{},\"hits\":{},\"matches_save\":{ok}}}",
+                sig.hero_guid,
+                hits.len()
             ));
             if ok {
                 pre[i] = addr;
             }
         }
+        emit(format!(
+            "{{\"kind\":\"refind_walk\",\"patterns\":{},\"mb\":{},\"ms\":{}}}",
+            pats.len(),
+            scanned >> 20,
+            t1.elapsed().as_millis()
+        ));
     }
     let need: Vec<Option<f32>> = values
         .iter()

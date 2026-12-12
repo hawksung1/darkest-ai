@@ -7,7 +7,7 @@
 //! * There is no "pick the newest/first profile" function. Callers choose a
 //!   profile explicitly with [`ProfileSelector::select`].
 //! * Choosing `profile_0` fails with [`FolderError::ProfileZeroRefused`] unless
-//!   the selector was built with [`ProfileSelector::allow_profile_0`].
+//!   the selector was built with the test-only `ProfileSelector::allow_profile_0`.
 //! * Every way in applies the same rule to the **resolved** path, not to a
 //!   claimed id: [`ProfileSelector::select`], [`ProfileSelector::open`],
 //!   [`SaveFolder::open`] and again on every [`SaveFolder::list`] /
@@ -163,8 +163,12 @@ impl ProfileSelector {
         Self::default()
     }
 
-    /// Opt in to `profile_0` (still read-only). Meant for a user who points the
-    /// tool at their own real campaign on purpose, never for defaults.
+    /// Opt in to `profile_0` (still read-only). **Test-only** (CLAUDE.md
+    /// rule 1 / D-052: the real campaign is never opened by the product):
+    /// compiled only for this crate's unit tests and with the
+    /// `test-profile-0` feature, which only dd-save's own dev-dependency
+    /// enables for its integration tests.
+    #[cfg(any(test, feature = "test-profile-0"))]
     pub fn allow_profile_0(mut self, allow: bool) -> Self {
         self.allow_profile_0 = allow;
         self
