@@ -300,6 +300,14 @@ fn is_bar_blend((r, g, b): (u8, u8, u8)) -> bool {
     (40..=150).contains(&r) && g < 60 && b < 60
 }
 
+/// The empty part of a living hero's bar while a skill that targets allies
+/// is selected: the game tints it green (28,38,25 measured, play-test
+/// 2026-12-12). Only used inside a bar anchored at its red part.
+fn is_bar_empty_tinted((r, g, b): (u8, u8, u8)) -> bool {
+    let bounds = |v: u8| (15..=50).contains(&v);
+    bounds(r) && bounds(g) && bounds(b) && g >= r + 5 && g >= b + 8
+}
+
 /// Every HP bar on the bar row.
 ///
 /// * A living unit's bar starts with red at its left edge (HP fills from
@@ -361,7 +369,7 @@ fn find_bars(f: &Frame, s: &Scale) -> Vec<BarRun> {
                     if is_red(q) {
                         red += 1;
                         barlike += 1;
-                    } else if is_bar_empty(q) || is_bar_blend(q) {
+                    } else if is_bar_empty(q) || is_bar_blend(q) || is_bar_empty_tinted(q) {
                         barlike += 1;
                     }
                 }
@@ -532,7 +540,7 @@ pub(crate) mod tests {
                 px,
             }
         }
-        fn put(&mut self, x: f32, y: f32, rgb: (u8, u8, u8)) {
+        pub(crate) fn put(&mut self, x: f32, y: f32, rgb: (u8, u8, u8)) {
             let (sx, sy) = (self.w as f32 / REF_W, self.h as f32 / REF_H);
             let (x0, x1) = ((x * sx).round() as u32, ((x + 1.0) * sx).round() as u32);
             let (y0, y1) = ((y * sy).round() as u32, ((y + 1.0) * sy).round() as u32);
@@ -655,6 +663,115 @@ pub(crate) mod tests {
                     r.hero_hp
                 );
             }
+        }
+    }
+
+    /// Play-test 2026-12-12: with a skill that targets allies selected, the
+    /// empty part of the hero bars is tinted green (28,38,25); the bars
+    /// must still be read (else the screen falls back to "unknown").
+    #[test]
+    fn ally_target_tint_on_the_empty_part_still_reads_the_bars() {
+        for (w, h) in [(1280, 720), (1920, 1080)] {
+            let mut p = Painter::new(w, h);
+            for r in 1..=4 {
+                p.hero(r, 0.3);
+                let x0 = HERO_BAR_X[r - 1];
+                for y in [465.0, 466.0, 467.0] {
+                    for i in 21..66 {
+                        p.put(x0 + i as f32, y, (28, 38, 25));
+                    }
+                }
+            }
+            p.enemy(1, 1.0);
+            let r = read(&p.frame());
+            assert_eq!(r.context, Context::Combat, "{w}x{h}");
+            for k in 0..4 {
+                assert!(
+                    r.hero_hp[k].is_some_and(|v| (v - 0.3).abs() < 0.04),
+                    "{w}x{h} {:?}",
+                    r.hero_hp
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tint_classifier_matches_only_the_measured_green() {
+        assert!(is_bar_empty_tinted((28, 38, 25)));
+        // Neutral grays (floor, empty bars) and brighter greys never count.
+        for g in [23u8, 35, 45, 50, 60] {
+            assert!(!is_bar_empty_tinted((g, g, g)), "{g}");
+        }
+        assert!(!is_bar_empty_tinted((40, 44, 40)));
+        assert!(!is_bar_empty_tinted((60, 70, 55)));
+        assert!(!is_bar_empty_tinted((10, 20, 10)));
+    }
+
+    /// The tint alone (no red part) is not a bar: heroes at 0 HP keep their
+    /// gray-only corpse rule, a green patch never anchors a bar.
+    #[test]
+    fn tint_without_a_red_anchor_is_no_bar() {
+        for (w, h) in [(1280, 720), (1920, 1080)] {
+            let mut p = Painter::new(w, h);
+            for y in [465.0, 466.0, 467.0] {
+                for i in 0..66 {
+                    p.put(HERO_BAR_X[0] + i as f32, y, (28, 38, 25));
+                }
+            }
+            p.enemy(1, 1.0);
+            let r = read(&p.frame());
+            assert_eq!(r.hero_hp, [None; 4], "{w}x{h}");
+        }
+    }
+
+    /// A dark gray or greenish floor patch (35-60) next to the bars neither
+    /// becomes a bar nor shifts the ranks.
+    #[test]
+    fn dark_floor_patches_do_not_shift_ranks() {
+        for (w, h) in [(1280, 720), (1920, 1080)] {
+            for c in [
+                (35u8, 35u8, 35u8),
+                (50, 50, 50),
+                (60, 60, 60),
+                (40, 48, 42),
+                (45, 55, 47),
+            ] {
+                let mut p = Painter::new(w, h);
+                for y in [465.0, 466.0, 467.0] {
+                    for i in 0..70 {
+                        p.put(HERO_BAR_X[0] + 70.0 + i as f32, y, c);
+                    }
+                }
+                for r in 1..=4 {
+                    p.hero(r, [0.68, 0.92, 1.0, 0.83][r - 1]);
+                }
+                p.enemy(1, 1.0);
+                p.acting(1);
+                let r = read(&p.frame());
+                assert_eq!(r.acting_hero_rank, Some(1), "{w}x{h} {c:?}");
+                for (k, want) in [0.68, 0.92, 1.0, 0.83].into_iter().enumerate() {
+                    assert!(
+                        r.hero_hp[k].is_some_and(|v| (v - want).abs() < 0.04),
+                        "{w}x{h} {c:?} {:?}",
+                        r.hero_hp
+                    );
+                }
+            }
+        }
+    }
+
+    /// Non-battle screens (no bars, title/town-like dark scene with the
+    /// tint colour somewhere) stay Unknown.
+    #[test]
+    fn non_battle_frames_stay_unknown() {
+        for (w, h) in [(1280, 720), (1920, 1080)] {
+            let mut p = Painter::new(w, h);
+            for y in 300..400 {
+                for x in (100..1100).step_by(3) {
+                    p.put(x as f32, y as f32, (28, 38, 25));
+                }
+            }
+            assert_eq!(read(&p.frame()).context, Context::Unknown, "{w}x{h}");
         }
     }
 

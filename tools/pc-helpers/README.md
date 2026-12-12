@@ -44,7 +44,7 @@ CI forbids input-sending calls everywhere, with these narrow per-file exemptions
 **Window-message experiment (D-063).** `act_msg.ps1` posts mouse messages to the game window while the user keeps using the PC.
 - dd-advisor must run with `--capture-in-background`. This also hides the panel whenever the game is not in front, unless `--show-in-background` is given; otherwise the topmost panel would cover the user's own windows.
 - Background frames that are identical to the previous one are not read, so a stale frame never keeps the heartbeat on "combat".
-- While the game is in front, the act2 idle rule still applies.
+- While the game is in front, the act2 idle rule still applies: the user must have been idle 60 s, or the last input was ours. D-063 says "user idle" is replaced; as implemented (review of #24), the idle rule is dropped only while the game is in the background.
 - **Open question:** during the ~90 ms between button down and up, SDL may capture the mouse, and the user's real mouse could be misrouted to the game. This is unverified and is checked once in the first experiment.
 - The experiment ends for review after its first results, or after 14 days (2026-12-26), whichever comes first.
 
