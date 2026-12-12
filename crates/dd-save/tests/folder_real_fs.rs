@@ -52,7 +52,9 @@ fn detects_a_real_tree_and_opens_only_the_selected_non_zero_profile() {
     assert_eq!(found.steam_root.as_deref(), Some(steam.as_path()));
     assert_eq!(
         found.game_dir.as_deref(),
-        Some(steam.join("steamapps/common/DarkestDungeon").as_path())
+        Some(steam.join("steamapps/common/DarkestDungeon").as_path()),
+        "notes: {:?}",
+        found.notes
     );
     let ids: Vec<u8> = found.profiles().iter().map(|p| p.id().0).collect();
     assert_eq!(ids, [0, 1]);
@@ -77,9 +79,7 @@ fn detects_a_real_tree_and_opens_only_the_selected_non_zero_profile() {
     // The manual override path also refuses profile_0.
     let zero = steam.join("userdata/4242/262060/remote/profile_0");
     assert!(SaveFolder::open(&zero, &selector).is_err());
-    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
-    // "Access is denied"); the assertions above are what the test checks.
-    let _ = fs::remove_dir_all(&root);
+    common::cleanup(&root);
 }
 
 #[test]
@@ -94,9 +94,7 @@ fn a_remote_dir_override_skips_steam_detection() {
     let found = detect(&config, &RealFs, &NoRegistry, &[]);
     let ids: Vec<u8> = found.profiles().iter().map(|p| p.id().0).collect();
     assert_eq!(ids, [0, 1]);
-    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
-    // "Access is denied"); the assertions above are what the test checks.
-    let _ = fs::remove_dir_all(&root);
+    common::cleanup(&root);
 }
 
 #[cfg(unix)]
@@ -111,9 +109,7 @@ fn a_symlink_into_profile_zero_is_refused_too() {
         Err(FolderError::ProfileZeroRefused)
     ));
     assert!(SaveFolder::open(&link, &ProfileSelector::new().allow_profile_0(true)).is_ok());
-    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
-    // "Access is denied"); the assertions above are what the test checks.
-    let _ = fs::remove_dir_all(&root);
+    common::cleanup(&root);
 }
 
 #[cfg(unix)]
@@ -165,9 +161,7 @@ fn selector_refuses_a_profile_that_is_a_link_to_profile_zero() {
     let allow = ProfileSelector::new().allow_profile_0(true);
     let folder = allow.open(found.profiles(), ProfileId(1)).unwrap();
     assert_eq!(folder.list().unwrap().len(), 1);
-    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
-    // "Access is denied"); the assertions above are what the test checks.
-    let _ = fs::remove_dir_all(&root);
+    common::cleanup(&root);
 }
 
 #[cfg(unix)]
@@ -184,9 +178,7 @@ fn a_differently_cased_profile_zero_behind_a_link_is_refused() {
         ProfileSelector::new().open(found.profiles(), ProfileId(1)),
         Err(FolderError::ProfileZeroRefused)
     ));
-    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
-    // "Access is denied"); the assertions above are what the test checks.
-    let _ = fs::remove_dir_all(&root);
+    common::cleanup(&root);
 }
 
 /// Where a folder leads can change after it was opened; every read re-checks.
@@ -229,9 +221,7 @@ fn a_folder_retargeted_to_profile_zero_after_open_is_refused_on_every_read() {
     )
     .unwrap();
     assert!(allowed.load(&SaveKind::Game).is_ok());
-    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
-    // "Access is denied"); the assertions above are what the test checks.
-    let _ = fs::remove_dir_all(&root);
+    common::cleanup(&root);
 }
 
 /// A link loop cannot be resolved, so where it leads is unknown: refuse.
@@ -247,9 +237,7 @@ fn a_profile_that_cannot_be_resolved_is_refused_not_trusted() {
         Err(FolderError::Io(_))
     ));
     assert!(dd_save::folder::points_at_profile_zero(&loop_path));
-    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
-    // "Access is denied"); the assertions above are what the test checks.
-    let _ = fs::remove_dir_all(&root);
+    common::cleanup(&root);
 }
 
 /// Review 2026-12-12 B-1: a save *file* in the spare slot that is a link to
@@ -280,9 +268,7 @@ fn file_links_into_profile_zero_are_refused_on_the_handle() {
     // Also refused through the plain decoder entry point, without retries.
     let e = dd_save::Document::read(&one.join("persist.game.json")).unwrap_err();
     assert!(!e.is_retryable());
-    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
-    // "Access is denied"); the assertions above are what the test checks.
-    let _ = fs::remove_dir_all(&root);
+    common::cleanup(&root);
 }
 
 /// Output-path helpers (review follow-up): a not-yet-existing path is
@@ -305,7 +291,47 @@ fn output_path_helpers_resolve_missing_tails_and_flag_parent_dirs() {
     assert!(has_parent_dir(&root.join("a/../b")));
     assert!(has_parent_dir(std::path::Path::new(r"C:\x\..\y")));
     assert!(!has_parent_dir(&root.join("a/b")));
-    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
-    // "Access is denied"); the assertions above are what the test checks.
-    let _ = fs::remove_dir_all(&root);
+    common::cleanup(&root);
+}
+
+/// Windows counterpart of the link tests (review of PR #14): a hard link of
+/// a `profile_0` save placed in the spare slot is refused on the handle, and
+/// so are file and directory symbolic links into `profile_0`. Creating a
+/// symbolic link needs a privilege (or developer mode) on Windows; when it
+/// is not permitted that part is skipped, the hard-link part always runs.
+#[cfg(windows)]
+#[test]
+fn windows_links_into_profile_zero_are_refused() {
+    use dd_save::LoadError;
+    let root = build_tree();
+    let remote = root.join("Steam/userdata/4242/262060/remote");
+    let zero = remote.join("profile_0/persist.game.json");
+    let one = remote.join("profile_1");
+    let folder = SaveFolder::open(&one, &ProfileSelector::new()).unwrap();
+    assert!(folder.load(&SaveKind::Game).is_ok());
+    let refused = |r: Result<dd_save::Document, LoadError>| {
+        matches!(r, Err(LoadError::Folder(FolderError::LinkRefused(_))))
+    };
+    // Hard link (no privilege needed on NTFS).
+    fs::remove_file(one.join("persist.game.json")).unwrap();
+    fs::hard_link(&zero, one.join("persist.game.json")).unwrap();
+    assert!(refused(folder.load(&SaveKind::Game)));
+    let e = dd_save::Document::read(&one.join("persist.game.json")).unwrap_err();
+    assert!(!e.is_retryable());
+    fs::remove_file(one.join("persist.game.json")).unwrap();
+    // File symbolic link.
+    match std::os::windows::fs::symlink_file(&zero, one.join("persist.game.json")) {
+        Ok(()) => assert!(refused(folder.load(&SaveKind::Game))),
+        Err(e) => eprintln!("skipped file symlink part: {e}"),
+    }
+    // Directory symbolic link with an innocent name pointing at profile_0.
+    let link = root.join("innocent_name");
+    match std::os::windows::fs::symlink_dir(remote.join("profile_0"), &link) {
+        Ok(()) => assert!(matches!(
+            SaveFolder::open(&link, &ProfileSelector::new()),
+            Err(FolderError::ProfileZeroRefused)
+        )),
+        Err(e) => eprintln!("skipped directory symlink part: {e}"),
+    }
+    common::cleanup(&root);
 }

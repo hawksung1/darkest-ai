@@ -232,11 +232,33 @@ fn read_capped(file: std::fs::File) -> io::Result<Vec<u8>> {
 
 /// Read a whole file as UTF-8 text (Steam `.vdf`/`.acf` files). Steam's
 /// own files are not saves: links are followed here.
+///
+/// A file another program holds open for a moment (an antivirus scan of a
+/// file Steam just wrote; Windows sharing violation or "access denied") is
+/// retried twice, 50 ms apart (CI showed `detect` missing the game folder
+/// once in a while on Windows runners).
 pub fn read_text(path: &Path) -> io::Result<String> {
     ensure_read_only(FsOp::Read).map_err(io::Error::other)?;
-    let bytes = read_capped(OpenOptions::new().read(true).open(path)?)?;
+    let mut tries = 0;
+    let file = loop {
+        match OpenOptions::new().read(true).open(path) {
+            Ok(f) => break f,
+            Err(e) if tries < 2 && is_transient_open_error(&e) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let bytes = read_capped(file)?;
     // Steam writes UTF-8; tolerate stray bytes in labels instead of failing.
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Sharing violation / lock violation (Windows 32/33) or access denied:
+/// worth one more try for a file someone else has open for a moment.
+fn is_transient_open_error(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(32 | 33)) || e.kind() == io::ErrorKind::PermissionDenied
 }
 
 /// One directory entry.
