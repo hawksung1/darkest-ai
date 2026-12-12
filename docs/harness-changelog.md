@@ -2,6 +2,9 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-12 D-061 accepted: PC play-test helpers are the authorized one-action-per-call tools
+- [meaning][user-approved] The user approved D-061 in the head session (2026-12-12 14:19 KST, reply to the head's D-061 question: "go ahead, all of it"). `tools/pc-helpers/act2.ps1` is the single input gate for live play-tests on a spare slot: mouse clicks only, battles only, a heartbeat that proves the battle on screen is the watched slot's, STOP file, a reason per action, user-idle and pace checks; agents never write, edit or fabricate advisor logs or heartbeats. D-052 and D-060 are unchanged.
+
 ## 2026-12-12 Company org: CEO, investor, departments, operating rules
 - [meaning][user-approved] The user directed (2026-12-12, in the head session): organize the project like a software company; the head is the CEO, the user is the key investor; build departments; report only when something presentable exists. The user approved this meaning change of the harness. Approving party: user (via head). Needs the usual opus/high review (`security-reviewer`) at the next harness review.
 - New `docs/company.md` (org chart, engineering zones, handoffs, hiring, definition of done, cadence, escalation, approval/permissions), `docs/demo-readiness.md` (general bar + milestones M1-M3; M1 = correct advice in a real fight within 3 s p95, installable zip, README), `docs/risk-register.md` (R-01..R-12, draft scores), `docs/status/README.md` + first standup, `docs/roadmap-status.json` (dashboard data, kept by docs-lead).

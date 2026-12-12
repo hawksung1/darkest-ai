@@ -308,7 +308,20 @@ fn windows_links_into_profile_zero_are_refused() {
     let zero = remote.join("profile_0/persist.game.json");
     let one = remote.join("profile_1");
     let folder = SaveFolder::open(&one, &ProfileSelector::new()).unwrap();
-    assert!(folder.load(&SaveKind::Game).is_ok());
+    // The plain file loads. A file this test has just written can be held
+    // briefly by a scanner on the Windows runner (seen once on CI): a few
+    // tries, and the error is shown if it never loads.
+    let mut plain = folder.load(&SaveKind::Game);
+    for _ in 0..5 {
+        if plain.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        plain = folder.load(&SaveKind::Game);
+    }
+    if let Err(e) = &plain {
+        panic!("the plain profile_1 save did not load: {e:?}");
+    }
     let refused = |r: Result<dd_save::Document, LoadError>| {
         matches!(r, Err(LoadError::Folder(FolderError::LinkRefused(_))))
     };

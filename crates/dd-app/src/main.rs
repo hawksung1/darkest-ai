@@ -219,9 +219,10 @@ fn heartbeat_line(
     slot_live: bool,
     agree: Option<(bool, u128)>,
     raid_mtime_ms: Option<u128>,
+    panel_visible: bool,
 ) -> String {
     format!(
-        "{{\"kind\":\"heartbeat\",\"unix_ms\":{unix_ms},\"profile\":{},\"screen\":\"{screen}\",\"slot_live\":{slot_live},\"agree\":{},\"agree_age_ms\":{},\"raid_mtime_ms\":{},\"pid\":{}}}",
+        "{{\"kind\":\"heartbeat\",\"unix_ms\":{unix_ms},\"profile\":{},\"screen\":\"{screen}\",\"slot_live\":{slot_live},\"agree\":{},\"agree_age_ms\":{},\"raid_mtime_ms\":{},\"panel_visible\":{panel_visible},\"pid\":{}}}",
         profile.map_or("null".into(), |p| p.to_string()),
         agree.is_some_and(|(a, _)| a),
         agree.map_or("null".into(), |(_, age)| age.to_string()),
@@ -635,7 +636,15 @@ impl Session {
         let slot_live = self.slot_live(screen == "combat");
         let agree = self.agree.map(|(a, at)| (a, at.elapsed().as_millis()));
         let raid_mtime = self.save.as_ref().and_then(|w| w.raid_mtime_ms);
-        let line = heartbeat_line(now, self.profile, screen, slot_live, agree, raid_mtime);
+        let line = heartbeat_line(
+            now,
+            self.profile,
+            screen,
+            slot_live,
+            agree,
+            raid_mtime,
+            self.visible,
+        );
         if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
         }
@@ -1372,6 +1381,7 @@ mod tests {
             true,
             Some((true, 120)),
             Some(1_796_999_999_000),
+            true,
         );
         let v: serde_json::Value = serde_json::from_str(&l).unwrap();
         assert_eq!(v["kind"], "heartbeat");
@@ -1381,9 +1391,11 @@ mod tests {
         assert_eq!(v["agree"], true);
         assert_eq!(v["agree_age_ms"], 120);
         assert_eq!(v["raid_mtime_ms"], 1_796_999_999_000u64);
+        assert_eq!(v["panel_visible"], true);
         assert!(v["pid"].as_u64().is_some());
         let v: serde_json::Value =
-            serde_json::from_str(&heartbeat_line(1, None, "none", false, None, None)).unwrap();
+            serde_json::from_str(&heartbeat_line(1, None, "none", false, None, None, false))
+                .unwrap();
         assert!(v["profile"].is_null());
         assert_eq!(v["agree"], false);
         assert!(v["agree_age_ms"].is_null());
