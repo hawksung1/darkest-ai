@@ -429,6 +429,7 @@ fn screen_read(actor: u8, selected: Option<u8>) -> ScreenRead {
         enemy_hp: [Some(1.0), Some(0.25), Some(1.0), Some(1.0)],
         acting_hero_rank: Some(actor),
         selected_slot: selected,
+        selection_unknown: false,
         portrait: None,
     }
 }
@@ -528,6 +529,7 @@ fn screen_vs_save_reports_actor_and_hp_agreement() {
         enemy_hp: [None; 4],
         acting_hero_rank: Some(2),
         selected_slot: None,
+        selection_unknown: false,
         portrait: None,
     };
     let chk = screen_vs_save(&c, &snap, &ok);
@@ -803,6 +805,7 @@ fn hero_max_hp_includes_quirks_and_save_buffs_like_the_game() {
         enemy_hp: [None; 4],
         acting_hero_rank: Some(2),
         selected_slot: None,
+        selection_unknown: false,
         portrait: None,
     };
     let chk = screen_vs_save(&c, &snap, &r);
@@ -910,6 +913,7 @@ fn profile_1_shaped_party_matches_the_game_bars() {
         enemy_hp: [None; 4],
         acting_hero_rank: Some(2),
         selected_slot: None,
+        selection_unknown: false,
         portrait: None,
     };
     let chk = screen_vs_save(&c, &snap, &r);
@@ -955,4 +959,30 @@ fn no_trinkets_rule_and_unknown_trait_effects_are_handled() {
         live.omitted
             .contains(&"affliction/virtue effects (partial)")
     );
+}
+
+#[test]
+fn unknown_selection_starts_with_the_skill_step() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    let mut r = screen_read(2, Some(2));
+    r.selection_unknown = true;
+    let (_, rec) = advise_live(&RuleBrain::default(), &c, &snap, Some(&r), opts());
+    assert_eq!(rec.step, "choose_command");
+    assert!(
+        rec.badges
+            .iter()
+            .all(|(n, _, _)| !n.starts_with("enemy_") && !n.starts_with("hero_"))
+    );
+    let v: serde_json::Value = serde_json::from_str(&rec.to_json()).unwrap();
+    assert_eq!(v["screen"]["selected_slot"], "unknown");
+    // A known selection still goes to the target step.
+    let (_, rec) = advise_live(
+        &RuleBrain::default(),
+        &c,
+        &snap,
+        Some(&screen_read(2, Some(2))),
+        opts(),
+    );
+    assert_eq!(rec.step, "choose_target:2");
 }

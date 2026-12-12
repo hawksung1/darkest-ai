@@ -760,6 +760,7 @@ impl Session {
                 let mut r = base;
                 r.acting_hero_rank = Some(rank);
                 r.selected_slot = sel;
+                r.selection_unknown = false;
                 if !self.cache.contains_key(&(save_hash, Some(r.key()))) {
                     reads.push(r);
                 }
@@ -1651,10 +1652,15 @@ fn read_png(files: impl Iterator<Item = String>) -> ExitCode {
                 let t = Instant::now();
                 let r = screen::read(&frame);
                 println!(
-                    "{f}: {} actor {:?} selected {:?} heroes {:?} enemies {:?} ({:.2} ms)",
+                    "{f}: {} actor {:?} selected {:?}{} heroes {:?} enemies {:?} ({:.2} ms)",
                     r.context.name(),
                     r.acting_hero_rank,
                     r.selected_slot,
+                    if r.selection_unknown {
+                        " (unknown)"
+                    } else {
+                        ""
+                    },
                     r.hero_hp.map(|v| v.map(|x| (x * 100.0).round() as u8)),
                     r.enemy_hp.map(|v| v.map(|x| (x * 100.0).round() as u8)),
                     t.elapsed().as_secs_f32() * 1000.0
