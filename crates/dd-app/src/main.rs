@@ -243,11 +243,103 @@ fn frame_hash(px: &[u8]) -> u64 {
     h.finish()
 }
 
-/// One `heartbeat` line (see `Session::heartbeat`).
+/// D-064 expiry: 2026-12-26 00:00 KST (2026-12-25 15:00 UTC) unless renewed.
+const FIRST_CLICK_EXPIRES_MS: u128 = 1_798_210_800_000;
+/// D-064: the advisor must have run this long before a first click.
+const FIRST_CLICK_MIN_UPTIME_MS: u128 = 30_000;
+/// D-064: the watched slot's raid file must be at most this old.
+const FIRST_CLICK_MAX_RAID_AGE_MS: u128 = 15 * 60 * 1000;
+/// D-064: heartbeats in a row that must show the battle screen.
+const FIRST_CLICK_COMBAT_STREAK: u32 = 5;
+
+/// Inputs of the D-064 first-click gate (see `first_click_allowed`).
+struct FirstClick {
+    now_ms: u128,
+    uptime_ms: u128,
+    profile: Option<u8>,
+    combat_streak: u32,
+    party_matches: bool,
+    save_in_battle: bool,
+    raid_mtime_ms: Option<u128>,
+    other_slots_quiet: bool,
+    battle_seen_ms: Option<u128>,
+    /// The first battle this advisor run saw (never reset).
+    first_battle_ms: Option<u128>,
+}
+
+/// D-064 (user-approved, expires 2026-12-26): the first click of a battle
+/// that was already running when the advisor started may go ahead without
+/// `slot_live` (which needs a raid write after the battle appeared; the game
+/// writes none until a hero acts) only if ALL hold: the watched slot is
+/// profile_1 under the detected Steam account's save folder; the advisor
+/// has run >= 30 s; the battle screen in 5
+/// consecutive heartbeats; the strict party check passed within 10 s (hero
+/// count, HP within 0.10, the acting hero is the save's battle record's);
+/// the save says a battle is running; its raid file is <= 15 min old;
+/// every other slot (profile_0 and any other campaign) has no raid file
+/// and nothing in it (or the folder itself) changed since the advisor
+/// started (`slot_quiet`, names and times only; a missing profile_0 fails
+/// closed); this is the first battle this advisor run saw and the save
+/// predates it; not expired. The helpers allow it
+/// only when no action was done since this battle appeared; afterwards the
+/// normal rule (a raid write after the previous action) applies again.
+fn first_click_allowed(f: &FirstClick) -> bool {
+    f.now_ms < FIRST_CLICK_EXPIRES_MS
+        && f.profile == Some(1)
+        && f.uptime_ms >= FIRST_CLICK_MIN_UPTIME_MS
+        && f.combat_streak >= FIRST_CLICK_COMBAT_STREAK
+        && f.party_matches
+        && f.save_in_battle
+        && f.raid_mtime_ms
+            .is_some_and(|m| m <= f.now_ms && f.now_ms - m <= FIRST_CLICK_MAX_RAID_AGE_MS)
+        && f.other_slots_quiet
+        // One first click per advisor run: only in the first battle it saw,
+        // and only while the save still predates that battle (once the game
+        // writes during it, slot_live takes over).
+        && f.battle_seen_ms.is_some()
+        && f.battle_seen_ms == f.first_battle_ms
+        && f
+            .raid_mtime_ms
+            .zip(f.battle_seen_ms)
+            .is_some_and(|(m, b)| m <= b)
+}
+
+/// D-064: the watched slot's parent folder, if it is the save folder of an
+/// account that Steam detection reports (canonical paths compared).
+/// Anything else (a copy, another folder) keeps the first-click gate shut.
+fn detected_slot_root(save_dir: &Path) -> Option<PathBuf> {
+    let parent = std::fs::canonicalize(save_dir.parent()?).ok()?;
+    let det = dd_save::steam::detect_system(&dd_save::steam::SteamConfig::default());
+    det.accounts
+        .iter()
+        .filter_map(|a| a.remote_dir.as_deref())
+        .filter_map(|d| std::fs::canonicalize(d).ok())
+        .any(|d| d == parent)
+        .then_some(parent)
+}
+
+/// D-064 strict party check (no learned portraits needed).
+fn first_party_matches(
+    screen_bars: usize,
+    save_heroes: usize,
+    hero_hp: &[(f32, f32)],
+    screen_actor: Option<u8>,
+    save_actor: Option<u8>,
+) -> bool {
+    let n = save_heroes.min(4);
+    n > 0
+        && screen_bars == n
+        && hero_hp.len() == n
+        && hero_hp.iter().all(|(a, b)| (a - b).abs() <= 0.10)
+        && screen_actor.is_some()
+        && screen_actor == save_actor
+}
+
 /// How long an advice record waits for its overlay frame before it is
 /// written without one (see `Session::flush_unrendered`).
 const PENDING_MAX: Duration = Duration::from_millis(500);
 
+/// One `heartbeat` line (see `Session::heartbeat`).
 fn heartbeat_line(
     unix_ms: u128,
     profile: Option<u8>,
@@ -427,6 +519,19 @@ struct Session {
     /// when it shows something else (a battle ends after 3 s off screen).
     battle_seen_ms: Option<u128>,
     non_combat_since: Option<Instant>,
+    /// D-064 first-click gate state: when the advisor started (unix ms and
+    /// instant), consecutive heartbeats with the battle screen, the last
+    /// strict screen-vs-save party check, and the profile_0 folder (its
+    /// entry names and modification times only are read).
+    started_ms: u128,
+    started_at: Instant,
+    combat_streak: u32,
+    first_party: Option<(bool, Instant)>,
+    /// The Steam account's save folder (the watched slot's parent) when it
+    /// is the one Steam detection reports; otherwise None and the first-click
+    /// gate never opens (D-064 review). Plus the first battle seen.
+    slot_root: Option<PathBuf>,
+    first_battle_ms: Option<u128>,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -518,6 +623,12 @@ impl Session {
             agree: None,
             battle_seen_ms: None,
             non_combat_since: None,
+            started_ms: unix_ms(),
+            started_at: Instant::now(),
+            combat_streak: 0,
+            first_party: None,
+            slot_root: args.save_dir.as_deref().and_then(detected_slot_root),
+            first_battle_ms: None,
         })
     }
 
@@ -672,6 +783,27 @@ impl Session {
         let slot_live = self.slot_live(screen == "combat");
         let agree = self.agree.map(|(a, at)| (a, at.elapsed().as_millis()));
         let raid_mtime = self.save.as_ref().and_then(|w| w.raid_mtime_ms);
+        self.combat_streak = if screen == "combat" {
+            self.combat_streak.saturating_add(1)
+        } else {
+            0
+        };
+        let first_click_ok = first_click_allowed(&FirstClick {
+            now_ms: now,
+            uptime_ms: self.started_at.elapsed().as_millis(),
+            profile: self.profile,
+            combat_streak: self.combat_streak,
+            party_matches: self
+                .first_party
+                .is_some_and(|(ok, at)| ok && at.elapsed() < Duration::from_secs(10)),
+            save_in_battle: self.save.as_ref().is_some_and(|w| w.snapshot.is_live()),
+            raid_mtime_ms: raid_mtime,
+            other_slots_quiet: self.slot_root.as_deref().is_some_and(|root| {
+                dd_app::slot_quiet::other_slots_quiet(root, "profile_1", self.started_ms)
+            }),
+            battle_seen_ms: self.battle_seen_ms,
+            first_battle_ms: self.first_battle_ms,
+        });
         let line = heartbeat_line(
             now,
             self.profile,
@@ -680,6 +812,13 @@ impl Session {
             agree,
             raid_mtime,
             self.visible,
+        );
+        // D-064 fields appended to the same line.
+        let line = format!(
+            "{},\"first_click_ok\":{first_click_ok},\"battle_seen_ms\":{}}}",
+            line.trim_end_matches('}'),
+            self.first_battle_ms
+                .map_or("null".into(), |v| v.to_string())
         );
         if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
@@ -703,7 +842,9 @@ impl Session {
         if r.context == screen::Context::Combat {
             self.non_combat_since = None;
             if self.battle_seen_ms.is_none() {
-                self.battle_seen_ms = Some(unix_ms());
+                let now = unix_ms();
+                self.battle_seen_ms = Some(now);
+                self.first_battle_ms.get_or_insert(now);
             }
         } else {
             let since = *self.non_combat_since.get_or_insert_with(Instant::now);
@@ -747,6 +888,21 @@ impl Session {
         };
         let ok = party_agrees(bars, snap.heroes.len(), &hero_hp, combat, portrait_ok);
         self.agree = Some((ok, Instant::now()));
+        // D-064: the stricter check for the first click of a battle, with
+        // no learned portrait: hero count, HP within 0.10 each, and the
+        // acting hero on screen is the one the save's battle record names.
+        let save_actor = match live::next_actor(snap) {
+            Ok(live::NextActor::Hero { party_index, .. }) => u8::try_from(party_index + 1).ok(),
+            _ => None,
+        };
+        let first = first_party_matches(
+            bars,
+            snap.heroes.len(),
+            &hero_hp,
+            r.acting_hero_rank,
+            save_actor,
+        );
+        self.first_party = Some((first, Instant::now()));
     }
 
     fn screen_context(&self) -> &'static str {
@@ -1434,8 +1590,8 @@ fn main() -> ExitCode {
         eprintln!("error: Darkest Dungeon was not found; pass --game-dir or set DD_GAME_DIR");
         return ExitCode::FAILURE;
     }
-    let read_dir = args.once.clone().or_else(|| args.save_dir.clone());
-    if let Err(e) = check_out_dir(&args.out_dir, read_dir.as_deref(), &args.game_dir) {
+    let watched_dir = args.once.clone().or_else(|| args.save_dir.clone());
+    if let Err(e) = check_out_dir(&args.out_dir, watched_dir.as_deref(), &args.game_dir) {
         eprintln!("error: {e}");
         return ExitCode::from(2);
     }
@@ -1469,6 +1625,82 @@ mod tests {
         assert!(!args(&[]).hide_in_background);
         assert!(args(&["--capture-in-background"]).hide_in_background);
         assert!(!args(&["--capture-in-background", "--show-in-background"]).hide_in_background);
+    }
+
+    fn first_click_base() -> FirstClick {
+        let now = 1_797_088_000_000u128;
+        FirstClick {
+            now_ms: now,
+            uptime_ms: 31_000,
+            profile: Some(1),
+            combat_streak: 5,
+            party_matches: true,
+            save_in_battle: true,
+            raid_mtime_ms: Some(now - 60_000),
+            other_slots_quiet: true,
+            battle_seen_ms: Some(now - 40_000),
+            first_battle_ms: Some(now - 40_000),
+        }
+    }
+
+    /// D-064: every condition holds, then each one alone failing refuses.
+    #[test]
+    fn first_click_gate_needs_every_condition() {
+        assert!(first_click_allowed(&first_click_base()));
+        type Change = Box<dyn Fn(&mut FirstClick)>;
+        let cases: Vec<(&str, Change)> = vec![
+            ("expired", Box::new(|f| f.now_ms = FIRST_CLICK_EXPIRES_MS)),
+            ("profile 0", Box::new(|f| f.profile = Some(0))),
+            ("profile 2", Box::new(|f| f.profile = Some(2))),
+            ("no profile", Box::new(|f| f.profile = None)),
+            ("uptime < 30 s", Box::new(|f| f.uptime_ms = 29_999)),
+            ("4 combat heartbeats", Box::new(|f| f.combat_streak = 4)),
+            ("party mismatch", Box::new(|f| f.party_matches = false)),
+            ("save not in battle", Box::new(|f| f.save_in_battle = false)),
+            ("no raid file", Box::new(|f| f.raid_mtime_ms = None)),
+            (
+                "raid older than 15 min",
+                Box::new(|f| f.raid_mtime_ms = Some(f.now_ms - 15 * 60_000 - 1)),
+            ),
+            (
+                "raid in the future",
+                Box::new(|f| f.raid_mtime_ms = Some(f.now_ms + 1)),
+            ),
+            (
+                "other slots not quiet",
+                Box::new(|f| f.other_slots_quiet = false),
+            ),
+            (
+                "battle start unknown",
+                Box::new(|f| f.battle_seen_ms = None),
+            ),
+            (
+                "not the first battle of this run",
+                Box::new(|f| f.battle_seen_ms = Some(f.now_ms - 5_000)),
+            ),
+            (
+                "save written during this battle",
+                Box::new(|f| f.raid_mtime_ms = Some(f.now_ms - 30_000)),
+            ),
+        ];
+        for (name, change) in cases {
+            let mut f = first_click_base();
+            change(&mut f);
+            assert!(!first_click_allowed(&f), "{name}");
+        }
+    }
+
+    #[test]
+    fn first_click_party_check_needs_count_hp_and_the_save_actor() {
+        let hp = [(0.62, 0.66), (0.39, 0.36), (0.29, 0.29), (0.53, 0.48)];
+        assert!(first_party_matches(4, 4, &hp, Some(1), Some(1)));
+        assert!(!first_party_matches(3, 4, &hp[..3], Some(1), Some(1)));
+        assert!(!first_party_matches(4, 4, &hp, Some(2), Some(1)));
+        assert!(!first_party_matches(4, 4, &hp, None, Some(1)));
+        assert!(!first_party_matches(4, 4, &hp, Some(1), None));
+        let off = [(0.62, 0.75), (0.39, 0.36), (0.29, 0.29), (0.53, 0.48)];
+        assert!(!first_party_matches(4, 4, &off, Some(1), Some(1)));
+        assert!(!first_party_matches(0, 0, &[], Some(1), Some(1)));
     }
 
     #[test]

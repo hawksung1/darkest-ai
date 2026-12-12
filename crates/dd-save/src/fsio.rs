@@ -70,6 +70,10 @@ pub fn ensure_read_only(op: FsOp) -> Result<(), WriteRefused> {
 }
 
 /// Why a file was refused at the handle level (review 2026-12-12 B-1): it is
+/// (Project rule, CLAUDE.md rule 1 / D-064: other slots are never opened or
+/// read for contents; the only exception is the names-and-times listing in
+/// `dd_app::slot_quiet`.)
+///
 /// a link or reparse point, has more than one hard link, or its final path
 /// leads into `profile_0`. A path check on the folder cannot see any of
 /// these, so they are checked on the opened handle.

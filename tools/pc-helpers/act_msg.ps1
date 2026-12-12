@@ -15,7 +15,10 @@
 #    process's verified main window (owner pid and class re-checked);
 #  * a battle played in the watched spare slot: the advisor heartbeat
 #    (<= 5 s, profile != 0, screen combat, slot_live, agree within 10 s, a
-#    raid write after our previous action, a running dd-advisor). With the
+#    raid write after our previous action, a running dd-advisor whose image
+#    is a verified build and whose log was written within 5 s). D-064 (until
+#    2026-12-26): only the first action of the advisor run's first battle
+#    may use first_click_ok in place of slot_live and agree (see act2.ps1). With the
 #    game in the background the advisor needs --capture-in-background,
 #    otherwise the heartbeat has no screen and every click is refused.
 # Changed for this experiment (D-063): no "game in front" and no "window
@@ -53,6 +56,7 @@ public class DdMsg {
 [DdMsg]::SetProcessDPIAware() | Out-Null
 $watch = Join-Path $env:USERPROFILE "dd-watch"
 $actLog = Join-Path $watch "actions.log"
+. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "firstclick.ps1")
 function NowMs { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 $script:intent = $false
 function Fail($why) {
@@ -122,31 +126,71 @@ function Heartbeat {
   # raid file was written during this expedition, and the party on screen
   # (hero count, HP, the acting hero's learned portrait in a battle) is that
   # slot's party, checked within the last 10 s.
-  if ($j.slot_live -ne $true) { Fail "the watched slot is not the one being played (slot_live false)" }
+  # D-064 (expires 2026-12-26): when the advisor started in a battle that
+  # was already running, slot_live waits for a raid write that the game
+  # makes only after a hero acts. Only the FIRST action of the FIRST battle
+  # this advisor run saw may then use the advisor's first_click_ok
+  # (profile_1 under the detected save folder, advisor up >= 30 s, battle
+  # screen in 5 heartbeats in a row, strict party check against the save
+  # incl. the acting hero, save in battle and predating it, raid file
+  # <= 15 min old, ALL other slots quiet: no raid file, no folder or entry
+  # changed). "First" = no INTENT/STEP/DONE/ABORTED line at or after that
+  # battle's start, except this call's own lines (skill then target).
+  # After it, slot_live and agree apply as before.
+  $firstClick = $false
+  if ($j.slot_live -ne $true) {
+    $expired = (NowMs) -ge 1798210800000
+    # The first click is consumed by ANY action line (INTENT, STEP, DONE,
+    # ABORTED) at or after the start of this battle.
+    $used = $true
+    if ($null -ne $j.battle_seen_ms) {
+      $own = if ($script:intent -and $script:firstClickUsed) { [int64]$script:callStartMs } else { [int64]0 }
+      $used = Test-FirstClickUsed (ActLines) ([int64]$j.battle_seen_ms) $own
+    }
+    if (-not $expired -and -not $used -and $j.first_click_ok -eq $true -and [int]$j.profile -eq 1 -and $null -ne $j.battle_seen_ms) {
+      $firstClick = $true
+      $script:firstClickUsed = $true
+    } else {
+      Fail "the watched slot is not the one being played (slot_live false)"
+    }
+  }
   # Every hero action writes the raid file: after our previous action the
   # slot must have been written again, else the game is not playing it.
   $prevDone = LastDoneOnly
   if ($prevDone -gt 0 -and ($null -eq $j.raid_mtime_ms -or [int64]$j.raid_mtime_ms -le $prevDone)) {
     Fail "no raid write of the watched slot since our previous action"
   }
-  if ($j.agree -ne $true -or $null -eq $j.agree_age_ms -or [int64]$j.agree_age_ms -gt 10000) { Fail "the party on screen does not match the watched slot (agree false or older than 10 s)" }
+  if (-not $firstClick -and ($j.agree -ne $true -or $null -eq $j.agree_age_ms -or [int64]$j.agree_age_ms -gt 10000)) { Fail "the party on screen does not match the watched slot (agree false or older than 10 s)" }
   $adv = Get-Process -Id ([int]$j.pid) -ErrorAction SilentlyContinue
   if (-not $adv -or $adv.Name -ne "dd-advisor") { Fail "heartbeat process is not a running dd-advisor" }
+  # Residual risk, not enforced beyond this (README): anything that can
+  # write the log could forge a heartbeat. These checks only make the log
+  # file fresh and its writer a dd-advisor build the agent verified against
+  # the CI log (SHA-256 listed in dd-watch\verified-builds.txt).
+  $hbAge = (NowMs) - [DateTimeOffset]::new((Get-Item $f).LastWriteTimeUtc).ToUnixTimeMilliseconds()
+  if ($hbAge -gt 5000) { Fail "advisor log not written for $hbAge ms" }
+  $img = $adv.Path
+  if (-not $img -or -not $img.ToLowerInvariant().StartsWith((Join-Path $watch "bin-").ToLowerInvariant())) { Fail "dd-advisor does not run from a verified build folder under dd-watch" }
+  $list = Join-Path $watch "verified-builds.txt"
+  if (-not (Test-Path $list)) { Fail "no verified-builds.txt" }
+  $hash = (Get-FileHash $img -Algorithm SHA256).Hash.ToLowerInvariant()
+  $ok = @(Get-Content $list | ForEach-Object { $_.Trim().ToLowerInvariant() }) -contains $hash
+  if (-not $ok) { Fail "the running dd-advisor is not a verified build" }
 }
 
 # --- user away, pace, cap -----------------------------------------------------------
-function LastDoneOnly {
-  if (-not (Test-Path $actLog)) { return [int64]0 }
-  $l = Get-Content $actLog -Tail 50 | Where-Object { $_ -match '^\d+ DONE' } | Select-Object -Last 1
+# The whole actions log (not a tail): an unreadable log refuses.
+function ActLines {
+  if (-not (Test-Path $actLog)) { return @() }
+  try { return @(Get-Content $actLog -ErrorAction Stop) } catch { Fail "cannot read $actLog" }
+}
+function LastOf([string]$kinds) {
+  $l = ActLines | Where-Object { $_ -match "^\d+ ($kinds)\b" } | Select-Object -Last 1
   if (-not $l) { return [int64]0 }
   return [int64]($l -split ' ')[0]
 }
-function LastDone {
-  if (-not (Test-Path $actLog)) { return [int64]0 }
-  $l = Get-Content $actLog -Tail 50 | Where-Object { $_ -match '^\d+ (DONE|STEP)' } | Select-Object -Last 1
-  if (-not $l) { return [int64]0 }
-  return [int64]($l -split ' ')[0]
-}
+function LastDoneOnly { return LastOf "DONE" }
+function LastDone { return LastOf "DONE|STEP" }
 # The act2.ps1 idle rule applies whenever the game IS in front (the user may
 # be playing it): refuse unless the user has been idle 60 s or the last input
 # was ours. With the game in the background the user's own activity does not
@@ -170,8 +214,8 @@ function Checks([IntPtr]$h, [bool]$first) {
     if ($tail -match '^\d+ (INTENT|STEP)') { Fail "the previous action has no DONE line in $actLog (check what happened before going on)" }
     if ((NowMs) - $last -lt 5000) { Fail "previous action $((NowMs) - $last) ms ago (< 5000)" }
     $since = (NowMs) - 3 * 3600 * 1000
-    $n = @(Get-Content $actLog -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(\d+) DONE' -and [int64]$Matches[1] -ge $since }).Count
-    if ($n -ge 150) { Fail "action cap reached (150 in 3 h)" }
+    $n = @(ActLines | Where-Object { $_ -match '^(\d+) (DONE|STEP|ABORTED)\b' -and [int64]$Matches[1] -ge $since }).Count
+    if ($n -ge 150) { Fail "action cap reached (150 actions, steps and aborted tries in 3 h)" }
   }
 }
 function CheckPoint([int]$cx, [int]$cy) {
@@ -230,7 +274,8 @@ if ($a -ne "shot") {
     if ($x2 -ge 0 -or $y2 -ge 0) { CheckPoint $x2 $y2 }
   }
   Checks $h $true
-  try { Log "INTENT msg_$a x=$x y=$y x2=$x2 y2=$y2 label=$name reason=$($r -replace '[\r\n]', ' ')" }
+  $script:callStartMs = NowMs
+  try { Log "INTENT msg_$a first_click=$([bool]$script:firstClickUsed) x=$x y=$y x2=$x2 y2=$y2 label=$name reason=$($r -replace '[\r\n]', ' ')" }
   catch { Fail "cannot write $actLog; nothing sent" }
   $script:intent = $true
   switch ($a) {

@@ -4,6 +4,12 @@
 //! `<Steam>/userdata/<account>/262060/remote`. Slot 0 is normally the player's
 //! real campaign. This module makes it impossible to reach a slot by accident:
 //!
+//! Project rule (CLAUDE.md rule 1, D-064): `profile_0` and every slot other
+//! than the watched spare slot are never opened or read for contents. The
+//! only recorded exception is a directory listing of entry names and
+//! modification times by dd-advisor's `dd_app::slot_quiet` (D-064 first-click
+//! gate); CI keeps `read_dir` in dd-app to that module.
+//!
 //! * There is no "pick the newest/first profile" function. Callers choose a
 //!   profile explicitly with [`ProfileSelector::select`].
 //! * Choosing `profile_0` fails with [`FolderError::ProfileZeroRefused`] unless
