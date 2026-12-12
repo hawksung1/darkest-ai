@@ -85,10 +85,20 @@ jobs:
           fi
           # D-064 / CLAUDE.md rule 1: the only directory listing of save
           # slot folders in dd-app is dd_app::slot_quiet (names and times).
-          if git grep -nE "\bread_dir\b" -- crates/dd-app ':!crates/dd-app/src/slot_quiet.rs'; then
-            echo "::error::read_dir in dd-app outside src/slot_quiet.rs"; bad=1
+          # A name grep (partial; backed by review and the clippy
+          # disallowed-methods entry in crates/dd-app/clippy.toml).
+          if git grep -nE "\b(read_dir|walkdir|WalkDir|glob)\b" -- crates/dd-app ':!crates/dd-app/src/slot_quiet.rs' ':!crates/dd-app/clippy.toml'; then
+            echo "::error::directory listing in dd-app outside src/slot_quiet.rs"; bad=1
+          fi
+          if git grep -nE "profile_" -- crates/dd-app ':!crates/dd-app/src/slot_quiet.rs' | grep -E "File::open|fs::read|fs::metadata|symlink_metadata|canonicalize|OpenOptions"; then
+            echo "::error::file access with a profile_ path in dd-app outside src/slot_quiet.rs"; bad=1
           fi
           exit $bad
+      # D-064 first-click bookkeeping of the PC helpers.
+      - if: matrix.os == 'windows-latest'
+        name: PC helpers first-click tests
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File tools/pc-helpers/tests/firstclick.tests.ps1
       # The PC helpers must at least parse (they cannot run on CI).
       - if: matrix.os == 'windows-latest'
         name: PC helpers parse

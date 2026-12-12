@@ -56,6 +56,7 @@ public class DdMsg {
 [DdMsg]::SetProcessDPIAware() | Out-Null
 $watch = Join-Path $env:USERPROFILE "dd-watch"
 $actLog = Join-Path $watch "actions.log"
+. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "firstclick.ps1")
 function NowMs { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 $script:intent = $false
 function Fail($why) {
@@ -127,21 +128,24 @@ function Heartbeat {
   # slot's party, checked within the last 10 s.
   # D-064 (expires 2026-12-26): when the advisor started in a battle that
   # was already running, slot_live waits for a raid write that the game
-  # makes only after a hero acts. Only the FIRST action of that battle may
-  # then use the advisor's first_click_ok (profile_1, advisor up >= 30 s,
-  # battle screen in 5 heartbeats in a row, strict party check against the
-  # save incl. the acting hero, save in battle, raid file <= 15 min old,
-  # profile_0 without a raid file and unchanged); "first" = no DONE since
-  # the battle appeared. After it, slot_live and agree apply as before.
+  # makes only after a hero acts. Only the FIRST action of the FIRST battle
+  # this advisor run saw may then use the advisor's first_click_ok
+  # (profile_1 under the detected save folder, advisor up >= 30 s, battle
+  # screen in 5 heartbeats in a row, strict party check against the save
+  # incl. the acting hero, save in battle and predating it, raid file
+  # <= 15 min old, ALL other slots quiet: no raid file, no folder or entry
+  # changed). "First" = no INTENT/STEP/DONE/ABORTED line at or after that
+  # battle's start, except this call's own lines (skill then target).
+  # After it, slot_live and agree apply as before.
   $firstClick = $false
   if ($j.slot_live -ne $true) {
     $expired = (NowMs) -ge 1798210800000
     # The first click is consumed by ANY action line (INTENT, STEP, DONE,
     # ABORTED) at or after the start of this battle.
-    $used = $false
+    $used = $true
     if ($null -ne $j.battle_seen_ms) {
-      $b = [int64]$j.battle_seen_ms
-      $used = @(ActLines | Where-Object { $_ -match '^(\d+) (INTENT|STEP|DONE|ABORTED)\b' -and [int64]$Matches[1] -ge $b }).Count -gt 0
+      $own = if ($script:intent -and $script:firstClickUsed) { [int64]$script:callStartMs } else { [int64]0 }
+      $used = Test-FirstClickUsed (ActLines) ([int64]$j.battle_seen_ms) $own
     }
     if (-not $expired -and -not $used -and $j.first_click_ok -eq $true -and [int]$j.profile -eq 1 -and $null -ne $j.battle_seen_ms) {
       $firstClick = $true
@@ -270,6 +274,7 @@ if ($a -ne "shot") {
     if ($x2 -ge 0 -or $y2 -ge 0) { CheckPoint $x2 $y2 }
   }
   Checks $h $true
+  $script:callStartMs = NowMs
   try { Log "INTENT msg_$a first_click=$([bool]$script:firstClickUsed) x=$x y=$y x2=$x2 y2=$y2 label=$name reason=$($r -replace '[\r\n]', ' ')" }
   catch { Fail "cannot write $actLog; nothing sent" }
   $script:intent = $true

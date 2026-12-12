@@ -1,0 +1,8 @@
+# dd-app only (clippy reads the crate's own clippy.toml before the workspace
+# one, so the workspace settings are repeated here).
+msrv = "1.97"
+# D-064 / CLAUDE.md rule 1: the only directory listing of save-slot folders
+# in dd-app is `slot_quiet` (names and times only); it alone may allow this.
+disallowed-methods = [
+    { path = "std::fs::read_dir", reason = "only dd_app::slot_quiet may list folders (D-064, CLAUDE.md rule 1)" },
+]

@@ -62,3 +62,11 @@ CI forbids input-sending calls everywhere, with these narrow per-file exemptions
 The first click is used up by any `INTENT`, `STEP`, `DONE` or `ABORTED` line at or after that battle's start, read from the whole actions log. It is allowed once per advisor run: a battle that re-starts on screen, after a popup or a later battle, never re-opens it. After that first action, `slot_live`, `agree` and the raid-write-after-the-previous-action rule apply again. Every other gate stays. The `INTENT` line logs `first_click=True`.
 
 **Heartbeat forgery is a residual risk.** Anything that can write the advisor log could forge a heartbeat. This is a rule, not enforced. The helpers only check that the log file was written within 5 s, and that the heartbeat's process is a running `dd-advisor` whose image is under `dd-watch\bin-*` and whose SHA-256 is listed in `dd-watch\verified-builds.txt`. The agent writes that list after matching the build against the CI log, so it proves no more than that.
+
+**D-064: the code is stricter than the decision row.** The D-064 row names profile_0. The code also requires all of the following; the row stays as accepted:
+- every other slot is quiet, not only profile_0;
+- each slot folder's own modification time has not changed;
+- the watched slot's parent is the save folder Steam detection reports;
+- it is the first battle of the advisor run, and the save predates that battle.
+
+A skill-then-target call is one action: its second click re-uses the first-click path of the same call (`firstclick.ps1`, tested on CI). A second call in the same battle is refused.

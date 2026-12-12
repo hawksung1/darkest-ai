@@ -21,6 +21,7 @@ fn mtime_ms(t: std::io::Result<SystemTime>) -> Option<u128> {
 /// entry's modification time are older than `since_ms`, and it has no raid
 /// file (`persist.raid.json`: an expedition in progress). Fails closed on any
 /// error.
+#[allow(clippy::disallowed_methods)] // the one allowed listing (D-064)
 fn slot_folder_quiet(dir: &Path, since_ms: u128) -> bool {
     let Some(own) = std::fs::metadata(dir)
         .ok()
@@ -57,6 +58,7 @@ fn slot_folder_quiet(dir: &Path, since_ms: u128) -> bool {
 /// and `profile_0` exists (a missing `profile_0` fails closed: the folder
 /// layout is not the one the gate was designed for). Fails closed on any
 /// listing error.
+#[allow(clippy::disallowed_methods)] // the one allowed listing (D-064)
 pub fn other_slots_quiet(remote_dir: &Path, watched: &str, since_ms: u128) -> bool {
     let Ok(entries) = std::fs::read_dir(remote_dir) else {
         return false;
