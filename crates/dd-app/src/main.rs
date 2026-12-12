@@ -261,6 +261,7 @@ struct FirstClick {
     party_matches: bool,
     save_in_battle: bool,
     raid_mtime_ms: Option<u128>,
+    slot_root_detected: bool,
     other_slots_quiet: bool,
     battle_seen_ms: Option<u128>,
     /// The first battle this advisor run saw (never reset).
@@ -283,25 +284,52 @@ struct FirstClick {
 /// predates it; not expired. The helpers allow it
 /// only when no action was done since this battle appeared; afterwards the
 /// normal rule (a raid write after the previous action) applies again.
+#[cfg(test)]
 fn first_click_allowed(f: &FirstClick) -> bool {
-    f.now_ms < FIRST_CLICK_EXPIRES_MS
-        && f.profile == Some(1)
-        && f.uptime_ms >= FIRST_CLICK_MIN_UPTIME_MS
-        && f.combat_streak >= FIRST_CLICK_COMBAT_STREAK
-        && f.party_matches
-        && f.save_in_battle
-        && f.raid_mtime_ms
-            .is_some_and(|m| m <= f.now_ms && f.now_ms - m <= FIRST_CLICK_MAX_RAID_AGE_MS)
-        && f.other_slots_quiet
-        // One first click per advisor run: only in the first battle it saw,
-        // and only while the save still predates that battle (once the game
-        // writes during it, slot_live takes over).
-        && f.battle_seen_ms.is_some()
-        && f.battle_seen_ms == f.first_battle_ms
-        && f
-            .raid_mtime_ms
+    first_click_blockers(f).is_empty()
+}
+
+/// Every failed D-064 condition by name (empty = the gate is open), so a
+/// closed gate is explainable in the heartbeat (`first_click_blockers`).
+/// Reporting only: nothing here sends input or relaxes a condition.
+fn first_click_blockers(f: &FirstClick) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let mut need = |ok: bool, name: &'static str| {
+        if !ok {
+            out.push(name);
+        }
+    };
+    need(f.now_ms < FIRST_CLICK_EXPIRES_MS, "expired");
+    need(f.profile == Some(1), "not_profile_1");
+    need(f.uptime_ms >= FIRST_CLICK_MIN_UPTIME_MS, "uptime");
+    need(
+        f.combat_streak >= FIRST_CLICK_COMBAT_STREAK,
+        "screen_streak",
+    );
+    need(f.party_matches, "party_mismatch");
+    need(f.save_in_battle, "save_not_in_battle");
+    need(
+        f.raid_mtime_ms
+            .is_some_and(|m| m <= f.now_ms && f.now_ms - m <= FIRST_CLICK_MAX_RAID_AGE_MS),
+        "raid_age",
+    );
+    need(f.slot_root_detected, "save_folder_not_detected");
+    need(f.other_slots_quiet, "other_slots_not_quiet");
+    // One first click per advisor run: only in the first battle it saw,
+    // and only while the save still predates that battle (once the game
+    // writes during it, slot_live takes over).
+    need(f.battle_seen_ms.is_some(), "battle_start_unknown");
+    need(
+        f.battle_seen_ms.is_none() || f.battle_seen_ms == f.first_battle_ms,
+        "not_first_battle",
+    );
+    need(
+        f.raid_mtime_ms
             .zip(f.battle_seen_ms)
-            .is_some_and(|(m, b)| m <= b)
+            .is_none_or(|(m, b)| m <= b),
+        "save_written_in_battle",
+    );
+    out
 }
 
 /// D-064: the watched slot's parent folder, if it is the save folder of an
@@ -788,7 +816,7 @@ impl Session {
         } else {
             0
         };
-        let first_click_ok = first_click_allowed(&FirstClick {
+        let blockers = first_click_blockers(&FirstClick {
             now_ms: now,
             uptime_ms: self.started_at.elapsed().as_millis(),
             profile: self.profile,
@@ -798,12 +826,14 @@ impl Session {
                 .is_some_and(|(ok, at)| ok && at.elapsed() < Duration::from_secs(10)),
             save_in_battle: self.save.as_ref().is_some_and(|w| w.snapshot.is_live()),
             raid_mtime_ms: raid_mtime,
+            slot_root_detected: self.slot_root.is_some(),
             other_slots_quiet: self.slot_root.as_deref().is_some_and(|root| {
                 dd_app::slot_quiet::other_slots_quiet(root, "profile_1", self.started_ms)
             }),
             battle_seen_ms: self.battle_seen_ms,
             first_battle_ms: self.first_battle_ms,
         });
+        let first_click_ok = blockers.is_empty();
         let line = heartbeat_line(
             now,
             self.profile,
@@ -815,8 +845,13 @@ impl Session {
         );
         // D-064 fields appended to the same line.
         let line = format!(
-            "{},\"first_click_ok\":{first_click_ok},\"battle_seen_ms\":{}}}",
+            "{},\"first_click_ok\":{first_click_ok},\"first_click_blockers\":[{}],\"battle_seen_ms\":{}}}",
             line.trim_end_matches('}'),
+            blockers
+                .iter()
+                .map(|b| format!("\"{b}\""))
+                .collect::<Vec<_>>()
+                .join(","),
             self.first_battle_ms
                 .map_or("null".into(), |v| v.to_string())
         );
@@ -1637,6 +1672,7 @@ mod tests {
             party_matches: true,
             save_in_battle: true,
             raid_mtime_ms: Some(now - 60_000),
+            slot_root_detected: true,
             other_slots_quiet: true,
             battle_seen_ms: Some(now - 40_000),
             first_battle_ms: Some(now - 40_000),
@@ -1647,39 +1683,44 @@ mod tests {
     #[test]
     fn first_click_gate_needs_every_condition() {
         assert!(first_click_allowed(&first_click_base()));
+        assert!(first_click_blockers(&first_click_base()).is_empty());
         type Change = Box<dyn Fn(&mut FirstClick)>;
         let cases: Vec<(&str, Change)> = vec![
-            ("expired", Box::new(|f| f.now_ms = FIRST_CLICK_EXPIRES_MS)),
-            ("profile 0", Box::new(|f| f.profile = Some(0))),
-            ("profile 2", Box::new(|f| f.profile = Some(2))),
-            ("no profile", Box::new(|f| f.profile = None)),
-            ("uptime < 30 s", Box::new(|f| f.uptime_ms = 29_999)),
-            ("4 combat heartbeats", Box::new(|f| f.combat_streak = 4)),
-            ("party mismatch", Box::new(|f| f.party_matches = false)),
-            ("save not in battle", Box::new(|f| f.save_in_battle = false)),
-            ("no raid file", Box::new(|f| f.raid_mtime_ms = None)),
             (
-                "raid older than 15 min",
+                "expired",
+                Box::new(|f| {
+                    let shift = FIRST_CLICK_EXPIRES_MS - f.now_ms;
+                    f.now_ms += shift;
+                    f.raid_mtime_ms = f.raid_mtime_ms.map(|m| m + shift);
+                    f.battle_seen_ms = f.battle_seen_ms.map(|m| m + shift);
+                    f.first_battle_ms = f.first_battle_ms.map(|m| m + shift);
+                }),
+            ),
+            ("not_profile_1", Box::new(|f| f.profile = Some(0))),
+            ("not_profile_1", Box::new(|f| f.profile = Some(2))),
+            ("not_profile_1", Box::new(|f| f.profile = None)),
+            ("uptime", Box::new(|f| f.uptime_ms = 29_999)),
+            ("screen_streak", Box::new(|f| f.combat_streak = 4)),
+            ("party_mismatch", Box::new(|f| f.party_matches = false)),
+            ("save_not_in_battle", Box::new(|f| f.save_in_battle = false)),
+            (
+                "raid_age",
                 Box::new(|f| f.raid_mtime_ms = Some(f.now_ms - 15 * 60_000 - 1)),
             ),
             (
-                "raid in the future",
-                Box::new(|f| f.raid_mtime_ms = Some(f.now_ms + 1)),
+                "save_folder_not_detected",
+                Box::new(|f| f.slot_root_detected = false),
             ),
             (
-                "other slots not quiet",
+                "other_slots_not_quiet",
                 Box::new(|f| f.other_slots_quiet = false),
             ),
             (
-                "battle start unknown",
-                Box::new(|f| f.battle_seen_ms = None),
-            ),
-            (
-                "not the first battle of this run",
+                "not_first_battle",
                 Box::new(|f| f.battle_seen_ms = Some(f.now_ms - 5_000)),
             ),
             (
-                "save written during this battle",
+                "save_written_in_battle",
                 Box::new(|f| f.raid_mtime_ms = Some(f.now_ms - 30_000)),
             ),
         ];
@@ -1687,7 +1728,26 @@ mod tests {
             let mut f = first_click_base();
             change(&mut f);
             assert!(!first_click_allowed(&f), "{name}");
+            assert_eq!(first_click_blockers(&f), vec![name], "{name}");
         }
+        // A raid time in the future is too new and after the battle start.
+        let mut f = first_click_base();
+        f.raid_mtime_ms = Some(f.now_ms + 1);
+        assert_eq!(
+            first_click_blockers(&f),
+            vec!["raid_age", "save_written_in_battle"]
+        );
+        // Missing values close the gate and are named.
+        let mut f = first_click_base();
+        f.raid_mtime_ms = None;
+        assert_eq!(first_click_blockers(&f), vec!["raid_age"]);
+        let mut f = first_click_base();
+        f.battle_seen_ms = None;
+        assert_eq!(first_click_blockers(&f), vec!["battle_start_unknown"]);
+        // Live run 2026-12-13: a 51-minute-old save, the rest as observed.
+        let mut f = first_click_base();
+        f.raid_mtime_ms = Some(f.now_ms - 51 * 60_000);
+        assert_eq!(first_click_blockers(&f), vec!["raid_age"]);
     }
 
     #[test]

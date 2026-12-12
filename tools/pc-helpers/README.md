@@ -70,3 +70,19 @@ The first click is used up by any `INTENT`, `STEP`, `DONE` or `ABORTED` line at 
 - it is the first battle of the advisor run, and the save predates that battle.
 
 A skill-then-target call is one action: its second click re-uses the first-click path of the same call (`firstclick.ps1`, tested on CI). A second call in the same battle is refused.
+
+**Why is the first-click gate closed?** The heartbeat's `first_click_blockers` lists each failed D-064 condition:
+- `expired`
+- `not_profile_1`
+- `uptime`
+- `screen_streak`
+- `party_mismatch`
+- `save_not_in_battle`
+- `raid_age`
+- `save_folder_not_detected`
+- `other_slots_not_quiet`
+- `battle_start_unknown`
+- `not_first_battle`
+- `save_written_in_battle`
+
+The list is for reporting only; it changes no condition. The live run on 2026-12-13 would have shown `["raid_age"]` (a save 51 minutes old).
