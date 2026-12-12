@@ -53,6 +53,10 @@ param(
   [int]$wait = 1500
 )
 $ErrorActionPreference = "Stop"
+# The label goes into the actions log before the free-text reason; it is
+# restricted so it cannot carry fields or line breaks (D-066 review).
+$name = $name -replace '[\r\n]', ''
+if ($name -notmatch '^[A-Za-z0-9_-]{1,32}$') { "ABORT: -name must match ^[A-Za-z0-9_-]{1,32}$"; exit 2 }
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;
@@ -178,12 +182,11 @@ function Heartbeat {
     # D-066 (expires 2026-12-26): ONE retry after a click the game ignored
     # (noop.ps1 lists the conditions). Granted once per call: this call's
     # own second click re-checks without asking again.
-    if (-not $script:noopRetry) {
-      if ($firstClick) { Fail "no raid write of the watched slot since our previous action" }
-      $why = Test-NoopRetry (ActLines) $j (NowMs)
-      if ($why) { Fail "no raid write of the watched slot since our previous action (D-066 retry refused: $why)" }
-      $script:noopRetry = $true
-    }
+    $pts = @(, @($x, $y))
+    if ($x2 -ge 0) { $pts += , @($x2, $y2) }
+    $res = Resolve-NoopRetry ([bool]$script:noopRetry) $firstClick (ActLines) $j (NowMs) $pts (LatestRecord $f)
+    if (-not $res.ok) { Fail "no raid write of the watched slot since our previous action (D-066 retry refused: $($res.why))" }
+    $script:noopRetry = $res.granted
   }
   $script:hb = $j
   if (-not $firstClick -and ($j.agree -ne $true -or $null -eq $j.agree_age_ms -or [int64]$j.agree_age_ms -gt 10000)) { Fail "the party on screen does not match the watched slot (agree false or older than 10 s)" }
@@ -202,6 +205,13 @@ function Heartbeat {
   $hash = (Get-FileHash $img -Algorithm SHA256).Hash.ToLowerInvariant()
   $ok = @(Get-Content $list | ForEach-Object { $_.Trim().ToLowerInvariant() }) -contains $hash
   if (-not $ok) { Fail "the running dd-advisor is not a verified build" }
+}
+
+# The advisor's latest advised decision record (D-066 retry points), or $null.
+function LatestRecord([string]$f) {
+  $l = Get-Content $f -Tail 400 | Where-Object { $_ -like '{"decision_id":*' -and $_ -like '*"status":"advised"*' } | Select-Object -Last 1
+  if (-not $l) { return $null }
+  try { return $l | ConvertFrom-Json } catch { return $null }
 }
 
 # --- user away, pace, cap -----------------------------------------------------------

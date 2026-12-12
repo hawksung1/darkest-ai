@@ -33,6 +33,10 @@ param(
   [int]$wait = 1500
 )
 $ErrorActionPreference = "Stop"
+# The label goes into the actions log before the free-text reason; it is
+# restricted so it cannot carry fields or line breaks (D-066 review).
+$name = $name -replace '[\r\n]', ''
+if ($name -notmatch '^[A-Za-z0-9_-]{1,32}$') { "ABORT: -name must match ^[A-Za-z0-9_-]{1,32}$"; exit 2 }
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System; using System.Runtime.InteropServices; using System.Text;

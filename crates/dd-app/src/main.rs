@@ -437,6 +437,15 @@ fn state_sig(key: &screen::ScreenKey, save_hash: Option<u64>) -> u64 {
     h.finish()
 }
 
+/// D-066: the signature and since when it is unchanged: the previous
+/// `since` while the signature stays, `now` when it changes (or is new).
+fn next_state_sig(prev: Option<(u64, u128)>, sig: u64, now: u128) -> (u64, u128) {
+    match prev {
+        Some((old, since)) if old == sig => (sig, since),
+        _ => (sig, now),
+    }
+}
+
 /// Slack for the raid write that starts a battle versus the moment the
 /// screen first showed that battle (the write can land a little earlier).
 const BATTLE_START_SLACK_MS: u128 = 2000;
@@ -951,10 +960,7 @@ impl Session {
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn track_state_sig(&mut self, key: &screen::ScreenKey, now: u128) {
         let save = self.save.as_ref().map(|w| live::state_hash(&w.snapshot));
-        let sig = state_sig(key, save);
-        if self.state_sig.is_none_or(|(old, _)| old != sig) {
-            self.state_sig = Some((sig, now));
-        }
+        self.state_sig = Some(next_state_sig(self.state_sig, state_sig(key, save), now));
     }
 
     /// [`slot_live_in_combat`] for the current save and battle.
@@ -1926,6 +1932,18 @@ mod tests {
         let off = [(0.62, 0.75), (0.39, 0.36), (0.29, 0.29), (0.53, 0.48)];
         assert!(!first_party_matches(4, 4, &off, Some(1), Some(1)));
         assert!(!first_party_matches(0, 0, &[], Some(1), Some(1)));
+    }
+
+    #[test]
+    fn state_sig_since_resets_on_change_and_stays_when_unchanged() {
+        let a = next_state_sig(None, 1, 100);
+        assert_eq!(a, (1, 100));
+        let b = next_state_sig(Some(a), 1, 900);
+        assert_eq!(b, (1, 100), "unchanged: since stays");
+        let c = next_state_sig(Some(b), 2, 1500);
+        assert_eq!(c, (2, 1500), "changed: since resets");
+        let d = next_state_sig(Some(c), 1, 2000);
+        assert_eq!(d, (1, 2000), "back to an older signature is still a change");
     }
 
     #[test]

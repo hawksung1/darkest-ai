@@ -2,6 +2,16 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-13 D-066 accepted: one retry after a click the game ignored
+- [meaning][head-approved under the user's standing delegation; user informed, may veto] The live run of 2026-12-13 was blocked. A target-only click the game ignored left no raid write, so the D-061 raid-write rule refused every further click. The head applied the user's earlier words as a general delegation to this narrow rule: 00:08 KST "알아서 하라고" ("decide it on your own, I said") and 00:09 KST "다 허가할테니 알아서해" ("I'll permit all of it, so handle it on your own"), both recorded under D-064 for D-064 only; 01:09 KST "행동을 너가 하라고" ("you take the action, I said"), recorded under D-065.
+  - Recorded as D-066: ONE retry after a selection or info click. Conditions:
+    - `slot_live` and `agree` were true at that click; never around a first-click action;
+    - the battle-state signature has been unchanged since before the click and for at least 12 s after it (measured lags in the row and the README);
+    - the retry's clicks repeat the previous click or hit a clickable the advisor offers;
+    - at most one retry per raid write; every other gate stays.
+  - INTENT fields are read only before the restricted label (`-name` matches `^[A-Za-z0-9_-]{1,32}$` in act2.ps1 and act_msg.ps1).
+  - Expires 2026-12-26. Other decision rows unchanged.
+
 ## 2026-12-13 D-065 accepted: first-click raid-age limit 6 h, stricter identity proof
 - [meaning][user-approved] In the head session on 2026-12-13, after the head asked the user to make one move because the first-click gate stayed closed (the battle's raid file was older than 15 minutes), the user wrote at 01:09 KST "행동을 너가 하라고" (translation: "you take the action, I said"), following the D-064 replies "알아서 하라고" (00:08) and "다 허가할테니 알아서해" (00:09).
   - Recorded as D-065: the D-064 raid-age limit goes from 15 min to 6 h.

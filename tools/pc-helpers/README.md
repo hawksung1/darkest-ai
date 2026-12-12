@@ -102,10 +102,21 @@ What the identity proof rests on (review of #29): with the 6-hour limit, the rai
 profile_1 being idle since the start is consistent with a battle waiting for its first action. It does not prove more.
 
 **One retry after a click the game ignored (D-066, expires 2026-12-26).** Every hero action writes the raid file, so the helpers refuse every action until the watched slot's raid file has been written after our previous action (D-061). A click the game ignores writes nothing: a skill click alone, or a target-only click when no skill was selected (live run 2026-12-13: the reader took a gold skill frame for a selection, and the target-only click only opened the enemy panel). Without a retry rule, that blocks every later click. `act2.ps1` now allows ONE retry (`noop.ps1`, tests in `tests/noop.tests.ps1`) when all of these hold:
-- the previous call's `INTENT` line records `slot_live=True` and `agree=True`: identity was already proven by an earlier raid write. Never after a first-click (D-064) action.
+- the previous call's `INTENT` line records `slot_live=True` and `agree=True`: identity was already proven by an earlier raid write. Never after, and never as, a first-click (D-064) action.
 - the previous call was a selection or info click: either a single click that ended with `DONE` (`x2=-1`), or a skill-then-target call that stopped after `STEP` (`ABORTED`, no `DONE`). A completed skill-then-target call never qualifies.
-- the advisor's `state_sig` equals the `sig=` recorded in that `INTENT` line, and `state_sig_since_ms` is at or before that `INTENT`. The signature covers the screen's context, HP bars (5 % steps) and debounced acting hero, plus the save's state hash; it leaves out the selected skill and the right-hand panel. The previous call also ended at least 2 s ago.
+- the advisor's `state_sig` equals the `sig=` recorded in that `INTENT` line, and `state_sig_since_ms` is at or before that `INTENT`. The signature covers the screen's context, HP bars (5 % steps) and debounced acting hero, plus the save's state hash; it leaves out the selected skill and the right-hand panel.
+- the previous call ended at least 12 s ago. Measured 2026-12-13:
+
+  | Lag | Value | Source |
+  |---|---|---|
+  | Click to raid write, hero action | 2.2 to 3.9 s | `docs/research/save-timing-experiment.md` |
+  | Last hero click to the round-start write | up to 8.9 s | same |
+  | Click to raid write, live run | 2.24 s | `t01` DONE in `actions.log` to the next `raid_mtime_ms` in the advice-v14 heartbeats |
+  | Save to advice | median 0.41 s, p95 0.63 s, max 0.70 s | 96 save changes in the advice-v* logs |
+
+  8.9 s + 0.7 s + margin = 12 s.
+- every retry click repeats a point of the previous click, or lies on a clickable the advisor's latest advised record offers (its badges, or the target of a top-3 ranked action), within 25 px across and 40 px up or down.
 - no `INTENT ... retry=1` line since the slot's last raid write (at most one retry per write).
 - every other gate: STOP file, reason, 5 s spacing, caps, battle screen only, `agree` now, verified advisor build.
 
-The retry's `INTENT` line logs `retry=1`. `act_msg.ps1` (D-063 experiment) has no retry.
+`INTENT` fields are read only from the fixed prefix before ` label=`. The free-text reason comes after it. `-name` (the label) must match `^[A-Za-z0-9_-]{1,32}$` in `act2.ps1` and `act_msg.ps1`. The retry's `INTENT` line logs `retry=1`. The grant holds for the whole call, so its own second click re-checks without asking again. `act_msg.ps1` (D-063 experiment) has no retry.
