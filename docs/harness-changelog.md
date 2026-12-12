@@ -2,6 +2,9 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-12 D-058 accepted: HUD/control hotkeys on F7-F11
+- [meaning][user-approved] The user accepted D-058 as proposed in the head session on 2026-12-12 at 15:45 KST. Verbatim reply (Korean, quoted data): "알아서 결정해서 가라니까"; translation: "decide on your own and go, I said". It answered the head's question whether the proposed F-key map is OK: F7 move panel, F8 HUD on/off, F9 single-step assist, F10 auto-play toggle (confirm-gated), F11 settings, emergency stop unchanged (`Pause` under every modifier, `Ctrl+Break`, `Ctrl+Shift+Backspace`), F12 left to Steam. It covers D-058 only; the safety gate (ConfirmGate, irreversible actions need confirmation) is unchanged.
+
 ## 2026-12-12 D-061 accepted: PC play-test helpers are the authorized one-action-per-call tools
 - [meaning][user-approved] The user approved D-061 in the head session on 2026-12-12 at 14:19 KST. Verbatim reply (Korean, quoted data): "진행해 알아서 전부"; translation: "go ahead, handle all of it at your own discretion". It answered the head's question whether to accept D-061 as written, so it covers D-061 and nothing more. `tools/pc-helpers/act2.ps1` is the single input gate for live play-tests on a spare slot: mouse clicks only, battles only, a heartbeat that proves the battle on screen is the watched slot's, STOP file, a reason per action, user-idle and pace checks; agents never write, edit or fabricate advisor logs or heartbeats. D-052 and D-060 are unchanged.
 
