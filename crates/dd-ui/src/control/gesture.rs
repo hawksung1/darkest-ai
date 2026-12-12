@@ -235,6 +235,12 @@ impl GestureFilter {
         if ev.vk != chord.vk {
             return None;
         }
+        // Only hardware events move the Confirm key state: an injected key-up
+        // during a hardware hold must not re-arm auto-repeat into a second
+        // gesture, and an injected key-down never confirms (review of #22).
+        if !hardware {
+            return None;
+        }
         if !ev.down {
             self.confirm_down = false;
             return None;
@@ -244,8 +250,7 @@ impl GestureFilter {
             return None;
         }
         let now = Instant::now();
-        if !hardware
-            || !self.hw_mods.exactly(&chord)
+        if !self.hw_mods.exactly(&chord)
             || ev.at > now
             || now.saturating_duration_since(ev.at) > GESTURE_MAX_AGE
             || !self.env.game_in_front()

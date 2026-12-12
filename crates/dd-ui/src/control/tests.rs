@@ -23,7 +23,7 @@ use super::gesture::RawKeyEvent;
 use super::slot::{SlotState, TestSlotGuard};
 use super::stop::{install_panic_stop_for_test, reset_min_delay};
 use super::*;
-use crate::hotkeys::{VK_BACK, VK_CANCEL, VK_PAUSE, VK_RETURN};
+use crate::hotkeys::{VK_BACK, VK_CANCEL, VK_F9, VK_PAUSE};
 
 const VK_LCONTROL: u16 = 0xA2;
 const VK_LSHIFT: u16 = 0xA0;
@@ -90,16 +90,9 @@ impl T {
             .collect()
     }
 
-    /// The user presses Ctrl+Shift+Enter on the hardware keyboard.
+    /// The user presses F9 on the hardware keyboard (D-058).
     fn press(&mut self) -> UserGesture {
-        let mut g = self.feed(&[
-            key(VK_LCONTROL, true),
-            key(VK_LSHIFT, true),
-            key(VK_RETURN, true),
-            key(VK_RETURN, false),
-            key(VK_LSHIFT, false),
-            key(VK_LCONTROL, false),
-        ]);
+        let mut g = self.feed(&[key(VK_F9, true), key(VK_F9, false)]);
         assert_eq!(g.len(), 1, "one hardware confirm press");
         g.pop().expect("gesture")
     }
@@ -928,69 +921,94 @@ fn only_hardware_confirm_presses_with_the_game_in_front_are_gestures() {
         extra_info: OUR_EXTRA_INFO_TAG,
         ..key(vk, down)
     };
-    // Fully injected chord.
-    let chord = |f: &dyn Fn(u16, bool) -> RawKeyEvent| {
-        vec![
-            f(VK_LCONTROL, true),
-            f(VK_LSHIFT, true),
-            f(VK_RETURN, true),
-            f(VK_RETURN, false),
-            f(VK_LSHIFT, false),
-            f(VK_LCONTROL, false),
-        ]
-    };
+    // Fully injected F9.
+    let chord = |f: &dyn Fn(u16, bool) -> RawKeyEvent| vec![f(VK_F9, true), f(VK_F9, false)];
     assert!(t.feed(&chord(&injected)).is_empty());
     assert!(t.feed(&chord(&tagged)).is_empty());
-    // Injected modifiers + a hardware Enter.
-    assert!(
+    // Injected F9 with any modifier combination (hardware or injected
+    // modifiers) never confirms.
+    for mods in [
+        vec![],
+        vec![VK_LCONTROL],
+        vec![VK_LSHIFT],
+        vec![VK_LCONTROL, VK_LSHIFT],
+    ] {
+        for hw_mods in [true, false] {
+            let m = |vk, down| {
+                if hw_mods {
+                    key(vk, down)
+                } else {
+                    injected(vk, down)
+                }
+            };
+            let mut evs: Vec<RawKeyEvent> = mods.iter().map(|&v| m(v, true)).collect();
+            evs.push(injected(VK_F9, true));
+            evs.push(injected(VK_F9, false));
+            evs.extend(mods.iter().rev().map(|&v| m(v, false)));
+            assert!(t.feed(&evs).is_empty(), "{mods:?} hw_mods={hw_mods}");
+        }
+    }
+    // Accepted D-058 semantics: injected Ctrl/Shift held while the user
+    // presses F9 on the hardware keyboard still confirms (only hardware
+    // modifiers count; F9 takes none).
+    for m in [VK_LCONTROL, VK_LSHIFT] {
+        assert_eq!(
+            t.feed(&[
+                injected(m, true),
+                key(VK_F9, true),
+                key(VK_F9, false),
+                injected(m, false)
+            ])
+            .len(),
+            1,
+            "injected {m:#x} + hardware F9"
+        );
+    }
+    // An injected F9 key-up during a hardware hold does not re-arm: the
+    // hardware auto-repeat after it yields no second gesture.
+    assert_eq!(
         t.feed(&[
-            injected(VK_LCONTROL, true),
-            injected(VK_LSHIFT, true),
-            key(VK_RETURN, true),
-            key(VK_RETURN, false),
-            injected(VK_LSHIFT, false),
-            injected(VK_LCONTROL, false),
+            key(VK_F9, true),
+            injected(VK_F9, false),
+            key(VK_F9, true),
+            key(VK_F9, true),
+            key(VK_F9, false),
         ])
-        .is_empty()
+        .len(),
+        1
     );
-    // Wrong modifiers.
-    assert!(
-        t.feed(&[
-            key(VK_LCONTROL, true),
-            key(VK_RETURN, true),
-            key(VK_RETURN, false),
-            key(VK_LCONTROL, false)
-        ])
-        .is_empty()
-    );
+    // Wrong modifiers: Ctrl+F9 or Shift+F9 held on the hardware keyboard.
+    for m in [VK_LCONTROL, VK_LSHIFT] {
+        assert!(
+            t.feed(&[
+                key(m, true),
+                key(VK_F9, true),
+                key(VK_F9, false),
+                key(m, false)
+            ])
+            .is_empty()
+        );
+    }
     // Stale OS time.
     let old = Instant::now()
         .checked_sub(GESTURE_MAX_AGE + Duration::from_millis(100))
         .expect("old instant");
     assert!(
         t.feed(&[
-            key(VK_LCONTROL, true),
-            key(VK_LSHIFT, true),
             RawKeyEvent {
                 at: old,
-                ..key(VK_RETURN, true)
+                ..key(VK_F9, true)
             },
-            key(VK_RETURN, false),
-            key(VK_LSHIFT, false),
-            key(VK_LCONTROL, false),
+            key(VK_F9, false),
         ])
         .is_empty()
     );
     // Auto-repeat gives one gesture.
     let g = t.feed(&[
-        key(VK_LCONTROL, true),
-        key(VK_LSHIFT, true),
-        key(VK_RETURN, true),
-        key(VK_RETURN, true),
-        key(VK_RETURN, true),
-        key(VK_RETURN, false),
-        key(VK_LSHIFT, false),
-        key(VK_LCONTROL, false),
+        key(VK_F9, true),
+        key(VK_F9, true),
+        key(VK_F9, true),
+        key(VK_F9, false),
     ]);
     assert_eq!(g.len(), 1);
     // Another app in front: no gesture.
@@ -1184,6 +1202,8 @@ fn deadline_releases_and_stops_a_hung_perform() {
 fn forbidden_keys_are_refused_and_stop() {
     for vk in [
         0x10, 0x11, 0x12, 0xA2, 0xA3, 0x5B, VK_PAUSE, VK_CANCEL, VK_BACK,
+        // D-058: our own F7-F11 (F9 = Confirm) and Steam's F12.
+        0x76, 0x77, VK_F9, 0x79, 0x7A, 0x7B,
     ] {
         struct Sends(u16);
         impl Actuator for Sends {
@@ -1203,6 +1223,43 @@ fn forbidden_keys_are_refused_and_stop() {
         );
         assert!(t.rec.take().is_empty());
         assert!(t.root.stop.is_stopped());
+    }
+}
+
+/// Review of #22: releasing one of our function keys is forbidden too, and
+/// the neighbours F6 (0x75) and F13 (0x7C) are ordinary keys.
+#[test]
+fn function_key_ups_are_forbidden_and_neighbours_allowed() {
+    struct Sends(InputEvent);
+    impl Actuator for Sends {
+        fn perform(&mut self, exec: &Execution<'_>) -> Result<(), ActuateError> {
+            exec.send(self.0)
+        }
+    }
+    for vk in [0x76u16, 0x77, VK_F9, 0x79, 0x7A, 0x7B] {
+        let mut t = harness();
+        t.ready();
+        t.auto();
+        let legal = t.legal(skill());
+        let p = t.allow(&legal);
+        assert_eq!(
+            actuate(t.gate(), &mut Sends(InputEvent::KeyUp(vk)), p, &legal),
+            Err(ActuateError::Gate(GateError::ForbiddenInput)),
+            "KeyUp {vk:#x}"
+        );
+    }
+    for vk in [0x75u16, 0x7C] {
+        let mut t = harness();
+        t.ready();
+        t.auto();
+        let legal = t.legal(skill());
+        let p = t.allow(&legal);
+        assert_ne!(
+            actuate(t.gate(), &mut Sends(InputEvent::KeyDown(vk)), p, &legal),
+            Err(ActuateError::Gate(GateError::ForbiddenInput)),
+            "{vk:#x} must not be forbidden"
+        );
+        assert!(!t.root.stop.is_stopped(), "{vk:#x}");
     }
 }
 
