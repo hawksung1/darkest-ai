@@ -77,7 +77,9 @@ fn detects_a_real_tree_and_opens_only_the_selected_non_zero_profile() {
     // The manual override path also refuses profile_0.
     let zero = steam.join("userdata/4242/262060/remote/profile_0");
     assert!(SaveFolder::open(&zero, &selector).is_err());
-    fs::remove_dir_all(&root).unwrap();
+    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
+    // "Access is denied"); the assertions above are what the test checks.
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -92,7 +94,9 @@ fn a_remote_dir_override_skips_steam_detection() {
     let found = detect(&config, &RealFs, &NoRegistry, &[]);
     let ids: Vec<u8> = found.profiles().iter().map(|p| p.id().0).collect();
     assert_eq!(ids, [0, 1]);
-    fs::remove_dir_all(&root).unwrap();
+    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
+    // "Access is denied"); the assertions above are what the test checks.
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -107,7 +111,9 @@ fn a_symlink_into_profile_zero_is_refused_too() {
         Err(FolderError::ProfileZeroRefused)
     ));
     assert!(SaveFolder::open(&link, &ProfileSelector::new().allow_profile_0(true)).is_ok());
-    fs::remove_dir_all(&root).unwrap();
+    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
+    // "Access is denied"); the assertions above are what the test checks.
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -159,7 +165,9 @@ fn selector_refuses_a_profile_that_is_a_link_to_profile_zero() {
     let allow = ProfileSelector::new().allow_profile_0(true);
     let folder = allow.open(found.profiles(), ProfileId(1)).unwrap();
     assert_eq!(folder.list().unwrap().len(), 1);
-    fs::remove_dir_all(&root).unwrap();
+    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
+    // "Access is denied"); the assertions above are what the test checks.
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[cfg(unix)]
@@ -176,7 +184,9 @@ fn a_differently_cased_profile_zero_behind_a_link_is_refused() {
         ProfileSelector::new().open(found.profiles(), ProfileId(1)),
         Err(FolderError::ProfileZeroRefused)
     ));
-    fs::remove_dir_all(&root).unwrap();
+    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
+    // "Access is denied"); the assertions above are what the test checks.
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// Where a folder leads can change after it was opened; every read re-checks.
@@ -219,7 +229,9 @@ fn a_folder_retargeted_to_profile_zero_after_open_is_refused_on_every_read() {
     )
     .unwrap();
     assert!(allowed.load(&SaveKind::Game).is_ok());
-    fs::remove_dir_all(&root).unwrap();
+    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
+    // "Access is denied"); the assertions above are what the test checks.
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// A link loop cannot be resolved, so where it leads is unknown: refuse.
@@ -235,7 +247,9 @@ fn a_profile_that_cannot_be_resolved_is_refused_not_trusted() {
         Err(FolderError::Io(_))
     ));
     assert!(dd_save::folder::points_at_profile_zero(&loop_path));
-    fs::remove_dir_all(&root).unwrap();
+    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
+    // "Access is denied"); the assertions above are what the test checks.
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// Review 2026-12-12 B-1: a save *file* in the spare slot that is a link to
@@ -266,7 +280,9 @@ fn file_links_into_profile_zero_are_refused_on_the_handle() {
     // Also refused through the plain decoder entry point, without retries.
     let e = dd_save::Document::read(&one.join("persist.game.json")).unwrap_err();
     assert!(!e.is_retryable());
-    fs::remove_dir_all(&root).unwrap();
+    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
+    // "Access is denied"); the assertions above are what the test checks.
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// Output-path helpers (review follow-up): a not-yet-existing path is
@@ -289,5 +305,7 @@ fn output_path_helpers_resolve_missing_tails_and_flag_parent_dirs() {
     assert!(has_parent_dir(&root.join("a/../b")));
     assert!(has_parent_dir(std::path::Path::new(r"C:\x\..\y")));
     assert!(!has_parent_dir(&root.join("a/b")));
-    fs::remove_dir_all(&root).unwrap();
+    // Best effort: on Windows a scanner can hold a handle briefly (CI flake,
+    // "Access is denied"); the assertions above are what the test checks.
+    let _ = fs::remove_dir_all(&root);
 }
