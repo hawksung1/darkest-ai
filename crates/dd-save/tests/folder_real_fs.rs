@@ -312,6 +312,16 @@ fn windows_links_into_profile_zero_are_refused() {
     let refused = |r: Result<dd_save::Document, LoadError>| {
         matches!(r, Err(LoadError::Folder(FolderError::LinkRefused(_))))
     };
+    // A skipped part is counted and printed; on CI (where the runner may
+    // create symlinks) a skip fails the test instead of passing silently.
+    let mut skipped = 0u32;
+    let skip = |n: &mut u32, what: &str, e: &std::io::Error| {
+        if std::env::var_os("CI").is_some() {
+            panic!("{what} part skipped on CI: {e}");
+        }
+        *n += 1;
+        eprintln!("skipped {what} part: {e}");
+    };
     // Hard link (no privilege needed on NTFS).
     fs::remove_file(one.join("persist.game.json")).unwrap();
     fs::hard_link(&zero, one.join("persist.game.json")).unwrap();
@@ -322,7 +332,7 @@ fn windows_links_into_profile_zero_are_refused() {
     // File symbolic link.
     match std::os::windows::fs::symlink_file(&zero, one.join("persist.game.json")) {
         Ok(()) => assert!(refused(folder.load(&SaveKind::Game))),
-        Err(e) => eprintln!("skipped file symlink part: {e}"),
+        Err(e) => skip(&mut skipped, "file symlink", &e),
     }
     // Directory symbolic link with an innocent name pointing at profile_0.
     let link = root.join("innocent_name");
@@ -331,7 +341,8 @@ fn windows_links_into_profile_zero_are_refused() {
             SaveFolder::open(&link, &ProfileSelector::new()),
             Err(FolderError::ProfileZeroRefused)
         )),
-        Err(e) => eprintln!("skipped directory symlink part: {e}"),
+        Err(e) => skip(&mut skipped, "directory symlink", &e),
     }
+    eprintln!("windows_links_into_profile_zero_are_refused: {skipped} part(s) skipped");
     common::cleanup(&root);
 }
