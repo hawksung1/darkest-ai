@@ -156,6 +156,15 @@ pub struct LiveState {
 
 /// Hit points from the save are floats; the simulator uses integers. A
 /// fractional value is rounded up (a unit at 2.4 HP survives 2 damage).
+/// A hero's maximum HP from the class/armour `base`: quirk and disease
+/// multipliers from the game data plus the save's own `max_hp` buffs (see
+/// [`dd_save::views::SnapshotHero::effective_max_hp`]). Trinkets are not
+/// resolved (the data loader skips `trinkets/`); see `LiveState::omitted`.
+pub fn effective_max_hp(c: &Content, h: &dd_save::views::SnapshotHero, base: f32) -> i16 {
+    let quirks = c.quirks_max_hp_multiplier(h.quirks.iter().map(String::as_str));
+    h.effective_max_hp(base, quirks).min(f32::from(i16::MAX)) as i16
+}
+
 fn hp_i16(hp: f32) -> i16 {
     hp.max(0.0).ceil().min(f32::from(i16::MAX)) as i16
 }
@@ -267,6 +276,26 @@ pub fn battle_state_with(
         if h.stunned.is_some_and(|v| v > 0) {
             s.flags[spec_slot] |= flag::STUNNED;
         }
+        // Maximum HP: the class/armour base with the max HP multipliers of
+        // the hero's quirks and diseases (game data) and of the save's own
+        // max_hp buffs (district buffs). The armour value alone was wrong
+        // for modified heroes (live run 2026-12-13: crusader 33 instead of
+        // the game's 40). The save's current HP is then applied against
+        // the real maximum, and the diseases the hero already has are
+        // marked so the simulator does not apply them a second time.
+        let base = f32::from(s.max_hp[spec_slot]);
+        let max = effective_max_hp(c, h, base);
+        s.max_hp[spec_slot] = max;
+        if let Some(hp) = h.hp {
+            s.hp[spec_slot] = hp_i16(hp).clamp(0, max);
+        }
+        for q in &h.quirks {
+            if let Some(i) = c.diseases.iter().position(|d| d.id == *q)
+                && i < 64
+            {
+                s.diseases[spec_slot] |= 1u64 << i;
+            }
+        }
     }
     for (i, (e, class, hp)) in enemies.iter().enumerate() {
         let slot = SIDE + i;
@@ -330,6 +359,10 @@ pub fn battle_state_with(
         || snap.enemies.iter().any(|e| !e.buffs.is_empty())
     {
         omitted.insert(0, "active buffs present");
+    }
+    if snap.heroes.iter().any(|h| !h.trinkets.is_empty()) {
+        // Trinket stats (max HP included) are not in the loaded data.
+        omitted.push("trinkets");
     }
     Ok(LiveState {
         state: s,
@@ -1175,7 +1208,7 @@ fn hero_max_hp(c: &Content, h: &dd_save::views::SnapshotHero) -> Option<f32> {
         .get(lvl)
         .copied()
         .flatten()?;
-    Some(f32::from(a.hp))
+    Some(f32::from(effective_max_hp(c, h, f32::from(a.hp))))
 }
 
 /// Compares a screen reading with a save snapshot.

@@ -536,6 +536,23 @@ pub struct Content {
     /// Some monster has an aura (`MonsterDef::aura`); skips the aura scan
     /// in the stat functions otherwise.
     pub has_auras: bool,
+    /// Max HP multiplier of each quirk (diseases included) that changes it:
+    /// the sum of its `combat_stat_multiply`/`max_hp` buffs with rule
+    /// `always` (data: `tough` +0.1, `fragile` -0.1, `soft` -0.05, diseases
+    /// -0.1/-0.2). Used to resolve a hero's maximum HP from the save's quirk
+    /// list; the save does not store these buffs.
+    pub quirk_max_hp: BTreeMap<String, f32>,
+}
+
+impl Content {
+    /// Summed max HP multiplier of the given quirks (unknown ids and quirks
+    /// without a max HP buff add nothing).
+    pub fn quirks_max_hp_multiplier<'q>(&self, quirks: impl IntoIterator<Item = &'q str>) -> f32 {
+        quirks
+            .into_iter()
+            .filter_map(|q| self.quirk_max_hp.get(q))
+            .sum()
+    }
 }
 
 fn mask(r: RankSet) -> u8 {
@@ -599,6 +616,7 @@ impl Content {
             diseases: Vec::new(),
         };
         b.diseases = b.compile_diseases();
+        let quirk_max_hp = b.compile_quirk_max_hp();
         let heroes: Vec<HeroDef> = data.heroes.values().map(|h| b.hero(h)).collect();
         let monsters: Vec<MonsterDef> = data.monsters.values().map(|m| b.monster(m)).collect();
         let has_auras = monsters.iter().any(|m| !m.aura.is_empty());
@@ -622,6 +640,7 @@ impl Content {
             summon_tables: b.summon_tables,
             diseases: b.diseases,
             has_auras,
+            quirk_max_hp,
         }
     }
 
@@ -742,6 +761,24 @@ impl Builder<'_> {
     /// Diseases from the quirk table. Buffs that only act outside combat
     /// (camp healing, food) are dropped [design: no meaning inside one
     /// fight]; any other unmodelled buff makes the disease unsupported.
+    fn compile_quirk_max_hp(&self) -> BTreeMap<String, f32> {
+        let mut out = BTreeMap::new();
+        for q in self.data.quirks.values() {
+            let m: f32 = q
+                .buffs
+                .iter()
+                .filter_map(|id| self.data.buffs.get(id))
+                .filter_map(buff_delta)
+                .filter(|d| d.stat == StatKind::MaxHp && d.stress_above.is_none())
+                .map(|d| d.amount)
+                .sum();
+            if m != 0.0 && m.is_finite() {
+                out.insert(q.id.clone(), m);
+            }
+        }
+        out
+    }
+
     fn compile_diseases(&self) -> Vec<DiseaseDef> {
         let mut out = Vec::new();
         for q in self.data.quirks.values() {

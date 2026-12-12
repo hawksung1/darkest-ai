@@ -184,6 +184,23 @@ impl<'a> HeroView<'a> {
             .collect()
     }
 
+    /// `trinkets.items[].id`: ids of the equipped trinkets, in stored order.
+    pub fn trinket_ids(&self) -> Vec<&'a str> {
+        let Some(items) = self
+            .root
+            .and_then(|r| r.object("trinkets"))
+            .and_then(|t| t.object("items"))
+        else {
+            return Vec::new();
+        };
+        items
+            .nodes()
+            .iter()
+            .filter_map(|n| n.value.as_object()?.str("id"))
+            .filter(|id| !id.is_empty())
+            .collect()
+    }
+
     /// `skills.selected_combat_skills`: skill ids the hero has equipped, with
     /// the stored number (the upgrade level of the skill).
     pub fn combat_skills(&self) -> Vec<(&'a str, Option<i32>)> {
