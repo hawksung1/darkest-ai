@@ -10,14 +10,16 @@
 #                 <detected Steam library>\steamapps\common\DarkestDungeon\
 #                 _windows\win64\Darkest.exe; its window is already in front
 #                 (never focused by us) with a 1280x720 client area.
-#  * live session on a spare slot that the game is playing: the newest
-#                 `heartbeat` line of the advisor log (-log) is at most 5 s
-#                 old, names a profile other than 0 and a battle or dungeon
-#                 screen (never the title or profile screen), has
-#                 `slot_live` (the slot's raid file written during this
-#                 expedition) and `agree` (the party on screen is that slot's
-#                 party, checked within 10 s), and its process is a running
-#                 dd-advisor.
+#  * a battle played in the watched spare slot: the newest `heartbeat` line
+#                 of the advisor log (-log) is at most 5 s old, names a
+#                 profile other than 0 and the battle screen (the dungeon,
+#                 title and profile screens are refused), has `slot_live`
+#                 (the slot's save says a battle is running and its raid
+#                 file was written since this battle appeared on screen),
+#                 a raid write after our previous action (each hero action
+#                 writes one), and `agree` (the party on screen is that
+#                 slot's party, checked within 10 s); its process is a
+#                 running dd-advisor.
 #  * user away:   the last input on the PC was ours (within 700 ms after our
 #                 last action) or at least 60 s ago.
 #  * human pace:  at least 5 s since our previous action; at most 150 actions
@@ -123,18 +125,32 @@ function Heartbeat {
   $age = (NowMs) - [int64]$j.unix_ms
   if ($age -gt 5000) { Fail "advisor heartbeat is $age ms old" }
   if ($null -eq $j.profile -or [int]$j.profile -eq 0) { Fail "advisor is not watching a spare slot" }
-  if ($j.screen -notin @("combat", "dungeon_explore")) { Fail "screen is '$($j.screen)': input only in a battle or the dungeon" }
+  # Battles only: the dungeon screen has no signal tied to the watched save
+  # strong enough to rule out another profile (review P15), so it is refused.
+  if ($j.screen -ne "combat") { Fail "screen is '$($j.screen)': input only in a battle" }
   # The game must be playing the watched slot (review P15-B3): the slot's
   # raid file was written during this expedition, and the party on screen
   # (hero count, HP, the acting hero's learned portrait in a battle) is that
   # slot's party, checked within the last 10 s.
   if ($j.slot_live -ne $true) { Fail "the watched slot is not the one being played (slot_live false)" }
+  # Every hero action writes the raid file: after our previous action the
+  # slot must have been written again, else the game is not playing it.
+  $prevDone = LastDoneOnly
+  if ($prevDone -gt 0 -and ($null -eq $j.raid_mtime_ms -or [int64]$j.raid_mtime_ms -le $prevDone)) {
+    Fail "no raid write of the watched slot since our previous action"
+  }
   if ($j.agree -ne $true -or $null -eq $j.agree_age_ms -or [int64]$j.agree_age_ms -gt 10000) { Fail "the party on screen does not match the watched slot (agree false or older than 10 s)" }
   $adv = Get-Process -Id ([int]$j.pid) -ErrorAction SilentlyContinue
   if (-not $adv -or $adv.Name -ne "dd-advisor") { Fail "heartbeat process is not a running dd-advisor" }
 }
 
 # --- user away, pace, cap -----------------------------------------------------------
+function LastDoneOnly {
+  if (-not (Test-Path $actLog)) { return [int64]0 }
+  $l = Get-Content $actLog -Tail 50 | Where-Object { $_ -match '^\d+ DONE' } | Select-Object -Last 1
+  if (-not $l) { return [int64]0 }
+  return [int64]($l -split ' ')[0]
+}
 function LastDone {
   if (-not (Test-Path $actLog)) { return [int64]0 }
   $l = Get-Content $actLog -Tail 50 | Where-Object { $_ -match '^\d+ (DONE|STEP)' } | Select-Object -Last 1

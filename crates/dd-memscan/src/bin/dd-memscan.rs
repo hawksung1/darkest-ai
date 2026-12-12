@@ -435,7 +435,6 @@ fn run(
                         && last_rescan
                             .is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(60))
                     {
-                        last_rescan = Some(Instant::now());
                         let need: Vec<Option<f32>> = (0..cands.len())
                             .map(|i| lost.contains(&i).then(|| by_guid(&hp, guids[i])).flatten())
                             .collect();
@@ -447,6 +446,9 @@ fn run(
                             2 << 20,
                             Duration::from_secs(60),
                         );
+                        // The minute counts from the END of the scan (a scan
+                        // can take up to 60 s itself; review of PR #18).
+                        last_rescan = Some(Instant::now());
                         for &i in &lost {
                             cands[i] = found[i].clone();
                             track[i] = dd_memscan::HeroTrack::scanned();

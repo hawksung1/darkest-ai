@@ -218,20 +218,42 @@ fn heartbeat_line(
     screen: &str,
     slot_live: bool,
     agree: Option<(bool, u128)>,
+    raid_mtime_ms: Option<u128>,
 ) -> String {
     format!(
-        "{{\"kind\":\"heartbeat\",\"unix_ms\":{unix_ms},\"profile\":{},\"screen\":\"{screen}\",\"slot_live\":{slot_live},\"agree\":{},\"agree_age_ms\":{},\"pid\":{}}}",
+        "{{\"kind\":\"heartbeat\",\"unix_ms\":{unix_ms},\"profile\":{},\"screen\":\"{screen}\",\"slot_live\":{slot_live},\"agree\":{},\"agree_age_ms\":{},\"raid_mtime_ms\":{},\"pid\":{}}}",
         profile.map_or("null".into(), |p| p.to_string()),
         agree.is_some_and(|(a, _)| a),
         agree.map_or("null".into(), |(_, age)| age.to_string()),
+        raid_mtime_ms.map_or("null".into(), |m| m.to_string()),
         std::process::id()
     )
 }
 
-/// Max age of the watched slot's raid file for the slot to count as the one
-/// the game is playing: the game rewrites it on every battle turn and room
-/// move of an expedition.
-const SLOT_LIVE_MAX_AGE_MS: u128 = 10 * 60 * 1000;
+/// Slack for the raid write that starts a battle versus the moment the
+/// screen first showed that battle (the write can land a little earlier).
+const BATTLE_START_SLACK_MS: u128 = 2000;
+
+/// Whether the battle on screen is being played in the watched slot
+/// (review P15-B3, combat-scoped, fail closed): the screen shows a battle,
+/// the slot's save says a battle is running, and its raid file was written
+/// at or after the moment the screen first showed this battle (minus
+/// [`BATTLE_START_SLACK_MS`]). A battle in another profile does not write
+/// this slot's raid file, so a file that predates the battle on screen
+/// fails, even when the party looks the same.
+fn slot_live_in_combat(
+    combat_on_screen: bool,
+    save_in_battle: bool,
+    raid_mtime_ms: Option<u128>,
+    battle_seen_ms: Option<u128>,
+) -> bool {
+    match (raid_mtime_ms, battle_seen_ms) {
+        (Some(m), Some(seen)) => {
+            combat_on_screen && save_in_battle && m + BATTLE_START_SLACK_MS >= seen
+        }
+        _ => false,
+    }
+}
 /// HP tolerance of the screen-vs-save party check behind `agree`.
 const AGREE_HP_TOLERANCE: f32 = 0.15;
 
@@ -364,6 +386,10 @@ struct Session {
     last_heartbeat: Option<Instant>,
     /// Last screen-vs-save party check (`party_agrees`) and when.
     agree: Option<(bool, Instant)>,
+    /// When the screen first showed the current battle (unix ms), and since
+    /// when it shows something else (a battle ends after 3 s off screen).
+    battle_seen_ms: Option<u128>,
+    non_combat_since: Option<Instant>,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -453,6 +479,8 @@ impl Session {
                 .map(|p| p.0),
             last_heartbeat: None,
             agree: None,
+            battle_seen_ms: None,
+            non_combat_since: None,
         })
     }
 
@@ -538,6 +566,7 @@ impl Session {
     /// * Bracket and portrait disagree: unsure.
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn decide_actor(&mut self, r: &ScreenRead) -> (Option<u8>, &'static str) {
+        let live_slot = self.slot_live(r.context == screen::Context::Combat);
         let Some(w) = &self.save else {
             return (None, "no_save");
         };
@@ -563,7 +592,11 @@ impl Session {
                 dd_save::views::UnitKey::Enemy(_) => None,
             });
         let bracket = r.acting_hero_rank;
-        if let (Some(p), Some(b), Some(g)) = (stable_portrait, bracket, save_next)
+        // Learn only while the battle on screen is provably this slot's
+        // (review P15-B3: a battle in another profile must not teach a
+        // portrait under this slot's hero).
+        if live_slot
+            && let (Some(p), Some(b), Some(g)) = (stable_portrait, bracket, save_next)
             && rank_of(g) == Some(b)
         {
             self.portraits.learn(g, p);
@@ -599,27 +632,49 @@ impl Session {
         self.last_heartbeat = Some(Instant::now());
         let now = unix_ms();
         let screen = self.screen_context();
-        // The watched slot is the one being played: its raid file was
-        // written during this expedition (recently), and when the screen
-        // shows a battle, the save says a battle is running.
-        let slot_live = self.save.as_ref().is_some_and(|w| {
-            w.raid_mtime_ms
-                .is_some_and(|m| now.saturating_sub(m) <= SLOT_LIVE_MAX_AGE_MS)
-                && !w.snapshot.heroes.is_empty()
-                && (screen != "combat" || w.snapshot.is_live())
-        });
+        let slot_live = self.slot_live(screen == "combat");
         let agree = self.agree.map(|(a, at)| (a, at.elapsed().as_millis()));
-        let line = heartbeat_line(now, self.profile, screen, slot_live, agree);
+        let raid_mtime = self.save.as_ref().and_then(|w| w.raid_mtime_ms);
+        let line = heartbeat_line(now, self.profile, screen, slot_live, agree, raid_mtime);
         if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
+        }
+    }
+
+    /// [`slot_live_in_combat`] for the current save and battle.
+    fn slot_live(&self, combat_on_screen: bool) -> bool {
+        let Some(w) = &self.save else { return false };
+        slot_live_in_combat(
+            combat_on_screen,
+            w.snapshot.is_live(),
+            w.raid_mtime_ms,
+            self.battle_seen_ms,
+        )
+    }
+
+    /// Tracks when the screen first showed the current battle.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn track_battle(&mut self, r: &ScreenRead) {
+        if r.context == screen::Context::Combat {
+            self.non_combat_since = None;
+            if self.battle_seen_ms.is_none() {
+                self.battle_seen_ms = Some(unix_ms());
+            }
+        } else {
+            let since = *self.non_combat_since.get_or_insert_with(Instant::now);
+            if since.elapsed() > Duration::from_secs(3) {
+                self.battle_seen_ms = None;
+            }
         }
     }
 
     /// Screen-vs-save party check for the heartbeat's `agree`.
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn check_party(&mut self, r: &ScreenRead) {
+        // Battles only (review P15: the dungeon screen has no signal tied
+        // to the watched save strong enough; fail closed).
         let combat = r.context == screen::Context::Combat;
-        if !combat && r.context != screen::Context::DungeonExplore {
+        if !combat {
             self.agree = Some((false, Instant::now()));
             return;
         }
@@ -704,6 +759,7 @@ impl Session {
         // for 40 s while a third hero was acting). Only an actor seen in
         // 3 consecutive reads is used; until then the screen gives no
         // actor and the save decides.
+        self.track_battle(&r);
         self.check_party(&r);
         let mut r = r;
         if r.acting_hero_rank == self.actor_streak.0 {
@@ -1315,6 +1371,7 @@ mod tests {
             "combat",
             true,
             Some((true, 120)),
+            Some(1_796_999_999_000),
         );
         let v: serde_json::Value = serde_json::from_str(&l).unwrap();
         assert_eq!(v["kind"], "heartbeat");
@@ -1323,12 +1380,59 @@ mod tests {
         assert_eq!(v["slot_live"], true);
         assert_eq!(v["agree"], true);
         assert_eq!(v["agree_age_ms"], 120);
+        assert_eq!(v["raid_mtime_ms"], 1_796_999_999_000u64);
         assert!(v["pid"].as_u64().is_some());
         let v: serde_json::Value =
-            serde_json::from_str(&heartbeat_line(1, None, "none", false, None)).unwrap();
+            serde_json::from_str(&heartbeat_line(1, None, "none", false, None, None)).unwrap();
         assert!(v["profile"].is_null());
         assert_eq!(v["agree"], false);
         assert!(v["agree_age_ms"].is_null());
+    }
+
+    /// Review P15-B3 (third round): the user plays profile_0 with the same
+    /// classes in the same ranks at full HP, so the party check alone would
+    /// pass; the watched profile_1's raid file was last written before the
+    /// battle on screen began, so the slot is not live and input is refused.
+    #[test]
+    fn same_looking_party_in_another_profile_is_refused_by_the_raid_write_time() {
+        let full = [(1.0, 1.0); 4];
+        assert!(party_agrees(4, 4, &full, true, Some(true)));
+        let battle_seen = 1_797_000_100_000u128;
+        let old_write = Some(battle_seen - 60_000);
+        assert!(!slot_live_in_combat(
+            true,
+            true,
+            old_write,
+            Some(battle_seen)
+        ));
+        // Written when this battle started (within the slack) or later: live.
+        assert!(slot_live_in_combat(
+            true,
+            true,
+            Some(battle_seen - 1_500),
+            Some(battle_seen)
+        ));
+        assert!(slot_live_in_combat(
+            true,
+            true,
+            Some(battle_seen + 4_000),
+            Some(battle_seen)
+        ));
+        // Fail closed: no battle on screen, save not in battle, unknown times.
+        assert!(!slot_live_in_combat(
+            false,
+            true,
+            Some(battle_seen),
+            Some(battle_seen)
+        ));
+        assert!(!slot_live_in_combat(
+            true,
+            false,
+            Some(battle_seen),
+            Some(battle_seen)
+        ));
+        assert!(!slot_live_in_combat(true, true, None, Some(battle_seen)));
+        assert!(!slot_live_in_combat(true, true, Some(battle_seen), None));
     }
 
     /// Review P15-B3 scenario: the user loads profile_0, plays into a
