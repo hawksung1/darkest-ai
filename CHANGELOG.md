@@ -7,6 +7,9 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 ### Added
 - Advice mode: second acting-hero signal (skill-bar portrait learned during the run), explicit "unsure" state that falls back to the save, screen actor timeline in the log, per-hero HP lost and death rate, precompute on a worker thread.
 
+### Changed
+- PC helpers (D-066, expires 2026-12-26): one retry after a click the game ignored (selection or info click, battle state unchanged for 2 s, identity proven before), at most once per raid write; the advisor heartbeat carries `state_sig` / `state_sig_since_ms` and the `INTENT` line `slot_live`, `agree`, `sig`, `retry`.
+
 ### Fixed
 - Advice mode: monster max HP follows the profile's campaign mode (`persist.game` `game_mode`): on `bloodmoon` / `new_game_plus` the data value x (1 + `new_game_plus_monster_max_hp_modifier` of the mode layer, 0.2), as the live run showed (15 in the data, 18 in the game); used in the simulator state and the screen-vs-save check. Unknown modes keep the data value and are listed in `omitted`.
 - Screen reader: a gold skill frame is read as the selected skill only when it is the only coloured frame on the skill bar; gold, green and cyan frames on several buttons (live run 2026-12-13, no skill selected) give `selected_slot: "unknown"` and the advice starts with the skill (`choose_command`) instead of a target-only click.
