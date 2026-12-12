@@ -647,6 +647,12 @@ impl<'a> BuffView<'a> {
     pub fn source_guid(&self) -> Option<i32> {
         self.raw.i32("source_guid")
     }
+
+    /// `rule`: the condition the buff applies under (0 = always; other
+    /// values are conditions such as "against a monster type").
+    pub fn rule(&self) -> Option<i32> {
+        self.raw.i32("rule")
+    }
 }
 
 /// Buffs of an actor object (`actor.buff_group`); shared with the roster view.

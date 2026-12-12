@@ -138,6 +138,45 @@ fn roster_heroes_hp_and_stress() {
     assert!(roster.hero(-1).is_none());
 }
 
+/// Where a hero's max HP modifiers live: district buffs are stored in the
+/// actor's `buff_group` (`stat_type` 3 = multiply, `rule` 0); quirks such as
+/// `tough` (+10 % max HP in the data) and trinkets are not.
+#[test]
+fn max_hp_buffs_trinkets_and_quirks_of_roster_heroes() {
+    let doc = common::fixture("added_buffs", "persist.roster.json");
+    let roster = RosterView::new(&doc).unwrap();
+
+    let ring = roster.hero(58).unwrap();
+    let hp_buffs: Vec<_> = ring
+        .buffs()
+        .into_iter()
+        .filter(|b| b.stat_sub_type() == Some("max_hp"))
+        .collect();
+    assert_eq!(hp_buffs.len(), 1);
+    assert_eq!(hp_buffs[0].id(), Some("districts_training_ring_2"));
+    assert_eq!(hp_buffs[0].stat_type(), Some(3));
+    assert_eq!(hp_buffs[0].amount(), Some(0.1));
+    assert_eq!(hp_buffs[0].rule(), Some(0));
+
+    let tough = roster.hero(9825).unwrap();
+    assert!(tough.quirks().iter().any(|q| q.id() == "tough"));
+    assert!(
+        tough
+            .buffs()
+            .iter()
+            .all(|b| b.stat_sub_type() != Some("max_hp"))
+    );
+
+    let with_trinkets = roster.hero(194).unwrap();
+    assert_eq!(with_trinkets.trinket_ids(), ["padlock_2", "reckless_charm"]);
+    assert!(
+        with_trinkets
+            .buffs()
+            .iter()
+            .all(|b| b.stat_sub_type() != Some("max_hp"))
+    );
+}
+
 #[test]
 fn party_join_reads_hp_for_party_members_and_none_for_unknown_guids() {
     // The profile1 raid party (15, 51, 24, 14) is in the profile1 roster.

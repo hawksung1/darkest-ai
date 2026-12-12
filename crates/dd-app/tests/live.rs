@@ -33,6 +33,8 @@ fn hero(index: usize, guid: i32, class: &str, skills: &[&str], hp: f32, init: f3
         in_roster: true,
         weapon_rank: Some(0),
         armour_rank: Some(0),
+        quirks: Vec::new(),
+        trinkets: Vec::new(),
         combat_skills: skills.iter().map(|s| ((*s).to_owned(), Some(0))).collect(),
     }
 }
@@ -672,4 +674,148 @@ fn saturated_estimates_keep_the_brain_order_and_say_so() {
         opts(),
     );
     assert_eq!(rec.ranked, again.ranked);
+}
+
+// ------------------------------------------------------------- max HP ----
+
+use dd_save::views::SnapshotBuff;
+use dd_sim::{Content, SimRules};
+
+/// Synthetic content with the live run's armour bases (crusader 33,
+/// highwayman 23, plague doctor 22, vestal 24 on the four synthetic
+/// classes) and invented max HP quirks shaped like the data's (`tough`
+/// +10 %, `fragile` -10 %, `soft` -5 %, a -10 % disease).
+fn hp_content() -> Content {
+    let mut g = synthetic::game_data();
+    let mut d = dd_data::Diagnostics::new();
+    let buffs = r#"{"buffs": [
+     {"id": "syn_maxhp_up", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.1, "rule_type": "always"},
+     {"id": "syn_maxhp_down", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": -0.1, "rule_type": "always"},
+     {"id": "syn_maxhp_bit", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": -0.05, "rule_type": "always"},
+     {"id": "syn_maxhp_lit", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.5, "rule_type": "lightabove", "rule_data": {"float": 75, "string": ""}}
+    ]}"#;
+    for b in dd_data::buffs::parse_buffs(buffs, &mut d) {
+        g.buffs.insert(b.id.clone(), b);
+    }
+    let quirks = r#"{"quirks": [
+     {"id": "syn_tough", "is_positive": true, "is_disease": false, "buffs": ["syn_maxhp_up"]},
+     {"id": "syn_fragile", "is_positive": false, "is_disease": false, "buffs": ["syn_maxhp_down"]},
+     {"id": "syn_soft", "is_positive": false, "is_disease": false, "buffs": ["syn_maxhp_bit"]},
+     {"id": "syn_lit", "is_positive": true, "is_disease": false, "buffs": ["syn_maxhp_lit"]},
+     {"id": "syn_runs", "is_positive": false, "is_disease": true, "buffs": ["syn_maxhp_down"], "random_chance": 1}
+    ]}"#;
+    for q in dd_data::quirks::parse_quirks(quirks, &mut d) {
+        g.quirks.insert(q.id.clone(), q);
+    }
+    let mut c = Content::from_game_data(&g, SimRules::fallback());
+    for (class, hp) in [
+        ("syn_guard", 33),
+        ("syn_rogue", 23),
+        ("syn_archer", 22),
+        ("syn_healer", 24),
+    ] {
+        let i = c.hero(class).unwrap() as usize;
+        c.heroes[i].armours[0].as_mut().unwrap().hp = hp;
+    }
+    c
+}
+
+/// Wiring test shaped on the live run of 2026-12-13 (profile_1). Only the
+/// crusader's maximum (40, armour 33) and current HP (25) are observed game
+/// values; the other heroes' maxima (21, 21, 24), their current HP and all
+/// modifiers (a +10 % district buff in the save, `tough`, `fragile`,
+/// `soft`) are invented to exercise the code paths. No real save content.
+fn hp_snapshot() -> BattleSnapshot {
+    let mut snap = snapshot();
+    let hp = [24.6, 11.0, 8.0, 7.0];
+    let quirks: [&[&str]; 4] = [
+        &["syn_tough", "syn_lit"],
+        &["syn_fragile"],
+        &["syn_soft"],
+        &[],
+    ];
+    for (i, h) in snap.heroes.iter_mut().enumerate() {
+        h.hp = Some(hp[i]);
+        h.quirks = quirks[i].iter().map(|q| (*q).to_owned()).collect();
+    }
+    let buff = |stat_type: i32, amount: f32, rule: i32| SnapshotBuff {
+        id: Some("syn_district".into()),
+        stat_type: Some(stat_type),
+        stat_sub_type: Some("max_hp".into()),
+        amount: Some(amount),
+        duration: Some(-1),
+        duration_type: Some("after_turn".into()),
+        source_guid: Some(0),
+        rule: Some(rule),
+    };
+    // Counted: unconditional multiplier. Ignored: a conditional one.
+    snap.heroes[0].buffs = vec![buff(3, 0.1, 0), buff(3, 0.5, 14)];
+    snap
+}
+
+#[test]
+fn hero_max_hp_includes_quirks_and_save_buffs_like_the_game() {
+    let c = hp_content();
+    let snap = hp_snapshot();
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    let s = &live.state;
+    assert_eq!(s.max_hp[..4], [40, 21, 21, 24]);
+    assert_eq!(s.hp[..4], [25, 11, 8, 7]);
+    // The observation the brain sees carries the same values.
+    let obs = dd_app::live::observation(&c, s);
+    assert_eq!(obs.heroes[0].max_hp, 40);
+    assert_eq!(obs.heroes[0].hp, 25);
+    // `syn_lit`'s max HP buff (rule `lightabove`) is dropped and reported.
+    assert!(live.omitted.contains(&"quirk max HP conditions"));
+    // The screen check (first-click party gate) compares against the same
+    // maxima: the game's bars agree; with the armour value alone the
+    // crusader read 24.6/33 = 0.75 against the game's 0.625.
+    let r = ScreenRead {
+        context: Context::Combat,
+        hero_hp: [
+            Some(25.0 / 40.0),
+            Some(11.0 / 21.0),
+            Some(8.0 / 21.0),
+            Some(7.0 / 24.0),
+        ],
+        enemy_hp: [None; 4],
+        acting_hero_rank: Some(2),
+        selected_slot: None,
+        portrait: None,
+    };
+    let chk = screen_vs_save(&c, &snap, &r);
+    assert_eq!(chk.hp.len(), 4);
+    for (u, screen, save) in &chk.hp {
+        assert!((screen - save).abs() <= 0.02, "{u}: {screen} vs {save}");
+    }
+    let mut plain = snap.clone();
+    for h in &mut plain.heroes {
+        h.quirks.clear();
+        h.buffs.clear();
+    }
+    assert!(screen_vs_save(&c, &plain, &r).hp_mismatches > 0);
+}
+
+#[test]
+fn a_disease_the_hero_has_counts_once_and_trinkets_are_reported() {
+    let c = hp_content();
+    let mut snap = hp_snapshot();
+    snap.heroes[3].quirks = vec!["syn_runs".into()];
+    snap.heroes[3].trinkets = vec!["syn_charm".into()];
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    let s = &live.state;
+    assert_eq!(s.max_hp[3], 22); // 24 x 0.9 = 21.6
+    let runs = c.diseases.iter().position(|d| d.id == "syn_runs").unwrap();
+    assert_ne!(s.diseases[3] & (1u64 << runs), 0);
+    assert!(live.omitted.contains(&"trinkets"));
+    assert!(
+        !battle_state(&c, &hp_snapshot(), 1)
+            .unwrap()
+            .omitted
+            .contains(&"trinkets")
+    );
+    let mut plain = hp_snapshot();
+    plain.heroes[0].quirks = vec!["syn_tough".into()];
+    let omitted = battle_state(&c, &plain, 1).unwrap().omitted;
+    assert!(!omitted.contains(&"quirk max HP conditions"));
 }

@@ -104,6 +104,7 @@ Status: **M** modelled from data, **A** approximated (rule or fallback value we 
 | Mechanic | Status | Conf. | Source / config | Validation note |
 |---|---|---|---|---|
 | Hero stats from class + weapon/armour level | M | M | [data] weapon/armour rows | check vs hero screen |
+| Hero max HP in live advice: armour HP x (1 + max HP multipliers of quirks/diseases + the save's own `max_hp` buffs) | A | L | [data] quirk buffs (`combat_stat_multiply`/`max_hp`, rule `always`); [save] `buff_group` `stat_type` 3, `rule` 0 (district buffs; quirks and trinkets are not stored there, upstream fixtures); current HP from the save against this maximum; diseases the hero has are marked as present only (not caught again; their non-HP effects are not applied). Open: summed vs chained multipliers and rounding to nearest [unverified]; only the crusader's 33 -> 40 observed in a live run; trinkets unresolved (data not loaded; `trinkets` in `omitted`); quirk max HP buffs under other rules dropped (`quirk max HP conditions` in `omitted`) | live run 2026-12-13: crusader 33 armour HP vs game 40; check every hero vs the hero screen |
 | Monster stats, skills | M | M | [data] | |
 | Launch/target ranks, `@`, `~` | M | M | [data], prefix meaning [unverified] | |
 | `?` random target skills | X | - | scenario unsupported | |

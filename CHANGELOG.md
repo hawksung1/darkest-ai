@@ -8,6 +8,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 - Advice mode: second acting-hero signal (skill-bar portrait learned during the run), explicit "unsure" state that falls back to the save, screen actor timeline in the log, per-hero HP lost and death rate, precompute on a worker thread.
 
 ### Fixed
+- Advice mode: hero maximum HP now includes the max HP multipliers of the hero's quirks and diseases (game data) and the save's own `max_hp` buffs, instead of the armour value alone (crusader 33 instead of the game's 40); the simulator, the brain's observation and the screen-vs-save / first-click party check use the same maximum. Trinkets are not resolved yet and are reported in `omitted`.
 - Screen reader: dark floor next to the hero HP bars was read as an empty bar (ranks shifted by one in an ambush layout).
 - Review follow-ups: memory signature re-find keeps only the latest signature per hero of the running build, one walk, 20 s cap; frame dumps limited (300 frames, own battle frames only, out-dir in a work tree only under `logs`); `allow_profile_0` test-only.
 

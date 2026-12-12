@@ -103,6 +103,8 @@ pub struct SnapshotBuff {
     pub duration_type: Option<String>,
     /// `source_guid`.
     pub source_guid: Option<i32>,
+    /// `rule` (0 = always applies).
+    pub rule: Option<i32>,
 }
 
 impl SnapshotBuff {
@@ -115,6 +117,60 @@ impl SnapshotBuff {
             duration: b.duration(),
             duration_type: b.duration_type().map(str::to_owned),
             source_guid: b.source_guid(),
+            rule: b.rule(),
+        }
+    }
+}
+
+/// `stat_type` of buffs that multiply a stat (`combat_stat_multiply`): seen
+/// with `damage_low`, `damage_high` and `max_hp` sub-types only in real and
+/// upstream test saves.
+pub const STAT_TYPE_MULTIPLY: i32 = 3;
+/// `stat_type` of buffs that add to a stat (`combat_stat_add`): seen with
+/// `attack_rating`, `crit_chance`, `defense_rating`, `speed_rating` and
+/// similar.
+pub const STAT_TYPE_ADD: i32 = 2;
+
+impl SnapshotHero {
+    /// Maximum HP modifiers stored in the hero's own `buff_group`: the sums
+    /// of unconditional (`rule` 0) `max_hp` multipliers and adds, as
+    /// `(multiplier, add)`. Upstream test saves hold district buffs there
+    /// (`districts_training_ring_2`, +10 %); quirks, diseases and trinkets
+    /// are **not** stored there (heroes with the `tough` quirk or with
+    /// trinkets carry no matching buff), so their share comes from the game
+    /// data (see `dd-app` `live`).
+    pub fn max_hp_modifiers(&self) -> (f32, f32) {
+        let (mut mult, mut add) = (0.0f32, 0.0f32);
+        for b in &self.buffs {
+            if b.stat_sub_type.as_deref() != Some("max_hp") || b.rule.is_some_and(|r| r != 0) {
+                continue;
+            }
+            let Some(a) = b.amount.filter(|a| a.is_finite()) else {
+                continue;
+            };
+            match b.stat_type {
+                Some(STAT_TYPE_MULTIPLY) => mult += a,
+                Some(STAT_TYPE_ADD) => add += a,
+                _ => {}
+            }
+        }
+        (mult, add)
+    }
+
+    /// Maximum HP from the class/armour-level `base`, the `max_hp` buffs of
+    /// the save and `extra_mult` (the summed multipliers of the hero's
+    /// quirks, from the game data): `(base + adds) x (1 + multipliers)`,
+    /// multipliers summed, rounded to the nearest whole HP, at least 1.
+    /// Summing (rather than chaining) the multipliers and the order of adds
+    /// and multipliers are [unverified]; no `max_hp` add exists in the data
+    /// or the saves seen so far.
+    pub fn effective_max_hp(&self, base: f32, extra_mult: f32) -> f32 {
+        let (mult, add) = self.max_hp_modifiers();
+        let m = (base + add) * (1.0 + mult + extra_mult);
+        if m.is_finite() {
+            m.round().max(1.0)
+        } else {
+            base.max(1.0)
         }
     }
 }
@@ -152,6 +208,10 @@ pub struct SnapshotHero {
     pub weapon_rank: Option<i32>,
     /// `armour_rank` from the roster (equipment upgrade level).
     pub armour_rank: Option<i32>,
+    /// Quirk ids (diseases included) from the roster.
+    pub quirks: Vec<String>,
+    /// Ids of the equipped trinkets from the roster.
+    pub trinkets: Vec<String>,
     /// `skills.selected_combat_skills`: equipped skill ids with their stored
     /// upgrade level, in stored order (empty without a roster entry).
     pub combat_skills: Vec<(String, Option<i32>)>,
@@ -286,6 +346,12 @@ impl BattleSnapshot {
                         in_roster: hero.is_some(),
                         weapon_rank: hero.and_then(|h| h.weapon_rank()),
                         armour_rank: hero.and_then(|h| h.armour_rank()),
+                        quirks: hero
+                            .map(|h| h.quirks().iter().map(|q| q.id().to_owned()).collect())
+                            .unwrap_or_default(),
+                        trinkets: hero
+                            .map(|h| h.trinket_ids().into_iter().map(str::to_owned).collect())
+                            .unwrap_or_default(),
                         combat_skills: hero
                             .map(|h| {
                                 h.combat_skills()
@@ -414,4 +480,74 @@ impl BattleSnapshot {
 
 fn rank_of(index: usize) -> Option<u8> {
     (index < 4).then(|| index as u8 + 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buff(stat_type: i32, sub: &str, amount: f32, rule: i32) -> SnapshotBuff {
+        SnapshotBuff {
+            id: Some(String::new()),
+            stat_type: Some(stat_type),
+            stat_sub_type: Some(sub.into()),
+            amount: Some(amount),
+            duration: Some(-1),
+            duration_type: Some("after_turn".into()),
+            source_guid: Some(0),
+            rule: Some(rule),
+        }
+    }
+
+    fn hero(buffs: Vec<SnapshotBuff>) -> SnapshotHero {
+        SnapshotHero {
+            index: 0,
+            rank: Some(1),
+            guid: 1,
+            class_id: Some("syn".into()),
+            hp: Some(10.0),
+            stress: Some(0.0),
+            stunned: Some(0),
+            performing_turn: Some(0),
+            buffs,
+            initiative: None,
+            initiative_is_bonus: None,
+            in_roster: true,
+            weapon_rank: Some(0),
+            armour_rank: Some(0),
+            quirks: Vec::new(),
+            trinkets: Vec::new(),
+            combat_skills: Vec::new(),
+        }
+    }
+
+    /// Synthetic buffs (not from a real save): a district +10 % max HP buff
+    /// in the save plus a +10 % quirk multiplier from the data gives the
+    /// live run's crusader 33 -> 40.
+    #[test]
+    fn save_max_hp_buffs_and_quirk_multipliers_sum() {
+        let h = hero(vec![buff(STAT_TYPE_MULTIPLY, "max_hp", 0.1, 0)]);
+        assert_eq!(h.max_hp_modifiers(), (0.1, 0.0));
+        assert_eq!(h.effective_max_hp(33.0, 0.1), 40.0);
+        assert_eq!(h.effective_max_hp(33.0, 0.0), 36.0);
+    }
+
+    #[test]
+    fn conditional_other_stat_and_unknown_type_buffs_are_ignored() {
+        let h = hero(vec![
+            buff(STAT_TYPE_MULTIPLY, "max_hp", 0.5, 14),
+            buff(STAT_TYPE_MULTIPLY, "damage_low", 0.15, 0),
+            buff(5, "max_hp", 2.0, 0),
+        ]);
+        assert_eq!(h.max_hp_modifiers(), (0.0, 0.0));
+        assert_eq!(h.effective_max_hp(24.0, 0.0), 24.0);
+    }
+
+    #[test]
+    fn adds_apply_before_multipliers_and_the_result_stays_positive() {
+        let h = hero(vec![buff(STAT_TYPE_ADD, "max_hp", 2.0, 0)]);
+        assert_eq!(h.effective_max_hp(20.0, 0.1), 24.0);
+        assert_eq!(hero(Vec::new()).effective_max_hp(5.0, -2.0), 1.0);
+        assert_eq!(hero(Vec::new()).effective_max_hp(5.0, f32::NAN), 5.0);
+    }
 }
