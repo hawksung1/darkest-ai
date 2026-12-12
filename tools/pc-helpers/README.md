@@ -5,7 +5,7 @@ PowerShell helpers for the advice-mode play-tests on the test PC
 (D-061, accepted by the user 2026-12-12). They are not part of the
 product, and the release zip does not include them.
 
-**`act2.ps1` is the only input gate.** Every input (mouse clicks only) goes
+**`act2.ps1` is the only input gate** (since D-063: `act2.ps1` and the experimental `act_msg.ps1`; the D-061 row itself is unchanged). Every input (mouse clicks only) goes
 through it, and it runs all checks right before each input:
 
 - **STOP file:** `%USERPROFILE%\dd-watch\STOP` halts every helper. Delete it to allow input again.
@@ -28,15 +28,24 @@ No loops and no auto-follow: a helper never plays the advisor's choice by itself
 |---|---|
 | `act2.ps1` | one click (optionally a second click: skill, then target) on the game, then a screenshot |
 | `focus.ps1` | D-062: brings the game window to the front (restore if minimized; no input, no move/resize) when the user has been idle >= 120 s, at most once per 10 min, with a reason; then `act2.ps1` can act |
+| `act_msg.ps1` | D-063 experiment: one click sent as posted mouse messages to the verified game window (game in the background or on another virtual desktop); every `act2.ps1` gate except game in front / user idle / window under the point; needs dd-advisor `--capture-in-background` |
 | `turn.ps1` | one battle action (skill slot + target) through `act2.ps1`; logs the advice shown before the click, the action taken and the reason |
 | `latency.ps1` | read-only: turn start to advice (median/p95), click to turn start, correct-hero rate per record |
 
-CI forbids input-sending calls everywhere, with two narrow exemptions:
+CI forbids input-sending calls everywhere, with these narrow per-file exemptions:
 
 - `mouse_event` and `SetCursorPos` are allowed only in `tools/pc-helpers/act2.ps1`.
+- `PostMessage*` is allowed only in `tools/pc-helpers/act_msg.ps1` (D-063 experiment, mouse messages only).
 - `SetWindowsHookEx*` is allowed only in `crates/dd-ui/src/win32/safety.rs`, the emergency-stop keyboard hook, which only listens.
 - `SetForegroundWindow` is allowed only in `tools/pc-helpers/focus.ps1`. The other focus or activation calls (`BringWindowToTop`, `SwitchToThisWindow`, `SetActiveWindow`, `AllowSetForegroundWindow`, `LockSetForegroundWindow`, `SetFocus`, `AttachThreadInput`, `OpenIcon`, `FlashWindow*`) are allowed nowhere. `ShowWindow` is allowed only in `focus.ps1` and, in `crates/dd-ui/src/win32.rs`, only as `ShowWindow(self.hwnd, ...)` on the overlay's own window.
 
-`SendInput`, `keybd_event`, `PostMessage*`, `SendMessage*` (including `SendMessageTimeout*`), `SendNotifyMessage*`, `PostThreadMessage*`, and in scripts `SendKeys`, `SendWait` and `WScript.Shell` are allowed nowhere. Neither is any DllImport `EntryPoint =` renaming, nor `[Cursor]::Position`, UI Automation (`InvokePattern`, `UIAutomation`), `AppActivate`, or input tools (`nircmd`, AutoHotkey / `.ahk`, `xdotool`). The names are matched as bare identifiers with word boundaries, so imports, aliases and comments count too.
+`SendInput`, `keybd_event`, `SendMessage*` (including `SendMessageTimeout*` and `SendMessageCallback*`), `BroadcastSystemMessage*`, `SendDlgItemMessage*`, `SendNotifyMessage*`, `PostThreadMessage*`, and in scripts `SendKeys`, `SendWait` and `WScript.Shell` are allowed nowhere. Neither is any DllImport `EntryPoint =` renaming, nor `[Cursor]::Position`, UI Automation (`InvokePattern`, `UIAutomation`), `AppActivate`, or input tools (`nircmd`, AutoHotkey / `.ahk`, `xdotool`). The names are matched as bare identifiers with word boundaries, so imports, aliases and comments count too.
+
+**Window-message experiment (D-063).** `act_msg.ps1` posts mouse messages to the game window while the user keeps using the PC.
+- dd-advisor must run with `--capture-in-background`. This also hides the panel whenever the game is not in front, unless `--show-in-background` is given; otherwise the topmost panel would cover the user's own windows.
+- Background frames that are identical to the previous one are not read, so a stale frame never keeps the heartbeat on "combat".
+- While the game is in front, the act2 idle rule still applies.
+- **Open question:** during the ~90 ms between button down and up, SDL may capture the mouse, and the user's real mouse could be misrouted to the game. This is unverified and is checked once in the first experiment.
+- The experiment ends for review after its first results, or after 14 days (2026-12-26), whichever comes first.
 
 **Focus helper caveat (D-062).** `focus.ps1` waits until the user has been idle for at least 120 s, and checks this again right before the call. A user who stopped typing for more than 2 minutes and then starts again can still see the game jump in front mid-typing. The idle gate is the protection against this, and it must not be loosened. The STOP file stops the helper at once.
