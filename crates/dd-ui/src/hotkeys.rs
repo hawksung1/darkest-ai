@@ -8,6 +8,12 @@
 //!   the gate decides, this table only names the key), `F11` settings.
 //!   `F12` is left to Steam (in-game screenshot key). DD1's own bindings
 //!   use no function keys.
+//! - **F9 (Confirm / single step) and F10 turning auto-play on must never be
+//!   driven from `WM_HOTKEY`**: `RegisterHotKey` also fires for injected
+//!   keystrokes. They act only through `control::GestureFilter` (low-level
+//!   hook, hardware events only). `WM_HOTKEY` may drive only F7, F8, F11,
+//!   F10 turning auto-play *off*, and the emergency stop (where an injected
+//!   press is the safe direction).
 //! - Non-stop keys take no modifiers and are registered only while DD1 is
 //!   in the foreground ([`HotkeyAction::foreground_only`]), so they never
 //!   swallow the same key in other apps.
