@@ -66,3 +66,26 @@ pub fn cleanup(root: &Path) {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
+
+/// Runs a setup file operation, retrying up to 5 times 100 ms apart when
+/// Windows reports the file busy (sharing violation 32, lock violation 33,
+/// or access denied: a scanner holding a file the test just wrote). Any
+/// other error, or the last try's error, panics with the operation name.
+#[allow(dead_code)]
+pub fn retry_io<T>(what: &str, mut op: impl FnMut() -> std::io::Result<T>) -> T {
+    let mut last = None;
+    for _ in 0..5 {
+        match op() {
+            Ok(v) => return v,
+            Err(e)
+                if matches!(e.raw_os_error(), Some(32 | 33))
+                    || e.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                last = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => panic!("{what}: {e}"),
+        }
+    }
+    panic!("{what}: {:?}", last)
+}
