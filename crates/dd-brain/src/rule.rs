@@ -31,6 +31,8 @@ pub struct RuleBrain {
     pub w_heal: f32,
     /// Weight of stress healing x party stress.
     pub w_stress: f32,
+    /// Weight of the light-band gain of an item use (torch).
+    pub w_light: f32,
 }
 
 impl Default for RuleBrain {
@@ -44,6 +46,7 @@ impl Default for RuleBrain {
             w_dot: 0.8,
             w_heal: 3.0,
             w_stress: 2.0,
+            w_light: 6.0,
         }
     }
 }
@@ -129,6 +132,16 @@ impl RuleBrain {
                     0.5 + 0.1 * after as f32
                 } else {
                     -0.3 - 0.05 * delta.unsigned_abs() as f32
+                }
+            }
+            Some(SimAction::UseItem { .. }) => {
+                // Only the light effect of the torch is modelled: worth
+                // using when the bands improve, below a good attack, above
+                // a pass. A use without gain is worse than passing.
+                if info.light_gain > 0.0 {
+                    (self.w_light * info.light_gain).min(0.6) - 0.1
+                } else {
+                    -0.6
                 }
             }
             Some(SimAction::Pass) => -0.5 - f32::from(s.stress[actor].max(0)) / 200.0,

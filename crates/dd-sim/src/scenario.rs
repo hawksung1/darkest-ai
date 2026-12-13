@@ -1,6 +1,7 @@
 //! Scenario builders (design doc section 8).
 
 use crate::content::{Content, NONE16};
+use crate::items::{ItemStack, MAX_ITEM_SLOTS};
 use crate::rng::{Seed, Streams};
 use crate::sim;
 use crate::stall::StallState;
@@ -144,6 +145,7 @@ fn empty_state() -> BattleState {
         retreat_allowed: true,
         max_rounds: 0,
         torch: TORCH_UNKNOWN,
+        items: [ItemStack::EMPTY; MAX_ITEM_SLOTS],
         surprise: 0,
         stall: StallState::default(),
         rng: Streams::from_seed(Seed::default()),

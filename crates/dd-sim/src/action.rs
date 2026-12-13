@@ -1,23 +1,31 @@
 //! Fixed action space, legality mask and the `dd_core` mapping (design 6).
 //!
 //! Indices: `0..16` skill entry `i` (0-3) at target index `t` (0-3) as
-//! `i * 4 + t`; `16..20` move to rank 1-4; `20` pass; `21` retreat. Area and
-//! self skills use target index 0. [`mask`] is the only legality function;
+//! `i * 4 + t`; `16..20` move to rank 1-4; `20` pass; `21` retreat;
+//! `22..30` use item kind `a - 22` (`items::VERIFIED`) (D-071, `items`
+//! module; breaking change to the 22-action layout of D-032, so models
+//! trained on it are incompatible). Area and self skills use target index 0. [`mask`] is the only legality function;
 //! [`legal_core_actions`] is derived from it, so `dd_core::enforce_legal`
 //! over core actions and the training mask always agree.
 
 use dd_core::Action;
 
 use crate::content::{Content, NONE16, Side};
+use crate::items::{self, MAX_ITEM_KINDS};
 use crate::sim::{self, move_mask, skill_target_mask};
 use crate::state::{BattleState, NO_SLOT, Outcome};
 
+/// First item action (item kind 0).
+pub const ITEM_BASE: u8 = 22;
+/// One past the last item action.
+const ITEM_END: u8 = ITEM_BASE + MAX_ITEM_KINDS as u8;
 /// Number of actions.
-pub const NUM_ACTIONS: usize = 22;
+pub const NUM_ACTIONS: usize = ITEM_BASE as usize + MAX_ITEM_KINDS;
 /// First move action (rank 1).
 pub const MOVE_BASE: u8 = 16;
 /// Pass.
 pub const PASS: u8 = 20;
+const _: () = assert!(NUM_ACTIONS <= 32, "the legality mask is a u32");
 /// Retreat.
 pub const RETREAT: u8 = 21;
 
@@ -32,6 +40,9 @@ pub enum SimAction {
     Pass,
     /// Try to retreat.
     Retreat,
+    /// Use item kind `item` (index into `items::VERIFIED`) from its first
+    /// useful inventory stack.
+    UseItem { item: u8 },
 }
 
 impl SimAction {
@@ -45,6 +56,9 @@ impl SimAction {
             16..20 => SimAction::Move { rank: a - 15 },
             PASS => SimAction::Pass,
             RETREAT => SimAction::Retreat,
+            ITEM_BASE..ITEM_END => SimAction::UseItem {
+                item: a - ITEM_BASE,
+            },
             _ => return None,
         })
     }
@@ -66,6 +80,7 @@ pub fn mask(c: &Content, s: &BattleState) -> u32 {
     if c.rules.allow_retreat && s.retreat_allowed && !crate::surprise::blocks_retreat(s) {
         m |= 1 << RETREAT;
     }
+    m |= items::mask_bits(s, ITEM_BASE);
     m
 }
 
@@ -78,7 +93,9 @@ pub enum ActionError {
     Illegal(u8),
 }
 
-/// Applies a hero action and ends the hero's turn (does not advance).
+/// Applies a hero action and ends the hero's turn (does not advance); an
+/// item use ends it only with `SimRules::item_ends_turn` [unverified]; the
+/// acting hero stays `s.actor` after a turn-keeping item use.
 pub fn apply(c: &Content, s: &mut BattleState, a: u8) -> Result<(), ActionError> {
     if s.actor == NO_SLOT || s.outcome != Outcome::Ongoing {
         return Err(ActionError::NotHeroTurn);
@@ -98,6 +115,16 @@ pub fn apply(c: &Content, s: &mut BattleState, a: u8) -> Result<(), ActionError>
         }
         SimAction::Pass => {
             sim::add_stress(c, s, actor, c.rules.passed_turn_stress);
+        }
+        SimAction::UseItem { item } => {
+            items::use_item(s, item);
+            if !c.rules.item_ends_turn {
+                // User-stated, not measured: the item is a separate action
+                // and the same hero acts again. The actor stays set (the
+                // caller must not advance; `env::step` checks), and the use
+                // consumed an item, so this cannot repeat forever.
+                return Ok(());
+            }
         }
         SimAction::Retreat => {
             s.retreat_attempts = s.retreat_attempts.saturating_add(1);
@@ -175,6 +202,15 @@ pub fn to_core_action(c: &Content, s: &BattleState, a: u8) -> Action {
         Some(SimAction::Move { rank }) => Action::new("move").with("target", i64::from(rank)),
         Some(SimAction::Pass) => Action::new("pass"),
         Some(SimAction::Retreat) => Action::new("retreat"),
+        Some(SimAction::UseItem { item }) => {
+            // The slot the click goes to: the first useful stack of the
+            // kind. No useful stack means the action is not legal, so there
+            // is no click to describe (an invalid action, never slot 0).
+            match items::first_slot(s, item) {
+                Some(slot) => Action::use_item(items::id_of_kind(item), slot as u8),
+                None => Action::new("invalid").with("index", i64::from(a)),
+            }
+        }
         None => Action::new("invalid").with("index", i64::from(a)),
     }
 }

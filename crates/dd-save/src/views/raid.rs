@@ -250,22 +250,34 @@ impl<'a> RaidView<'a> {
     }
 
     /// `party.inventory.items`: supplies, gold, heirlooms carried in the dungeon.
-    pub fn inventory(&self) -> Vec<InventoryItem<'a>> {
-        let Some(items) = self
+    /// `None` when the block is missing (unreadable, not "empty"); a stack
+    /// that is not an object is listed with every field `None` instead of
+    /// being dropped.
+    pub fn inventory(&self) -> Option<Vec<InventoryItem<'a>>> {
+        let items = self
             .root
             .object("party")
             .and_then(|p| p.object("inventory"))
-            .and_then(|i| i.object("items"))
-        else {
-            return Vec::new();
-        };
-        indexed_objects(items)
-            .map(|(_, o)| InventoryItem {
-                id: o.str("id"),
-                kind: o.str("type"),
-                amount: o.i32("amount"),
-            })
-            .collect()
+            .and_then(|i| i.object("items"))?;
+        Some(
+            items
+                .indexed()
+                .map(|(slot, v)| match v.as_object() {
+                    Some(o) => InventoryItem {
+                        slot,
+                        id: o.str("id"),
+                        kind: o.str("type"),
+                        amount: o.i32("amount"),
+                    },
+                    None => InventoryItem {
+                        slot,
+                        id: None,
+                        kind: None,
+                        amount: None,
+                    },
+                })
+                .collect(),
+        )
     }
 
     /// The `battle` block, present whenever the game wrote one. Check
@@ -322,6 +334,10 @@ impl<'a> CampView<'a> {
 /// One stack in the party inventory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InventoryItem<'a> {
+    /// The key of the stack in `party.inventory.items` (`"0"`, `"1"`, ...).
+    /// That it equals the stack's grid position in the game's inventory
+    /// panel is **unverified**.
+    pub slot: u64,
     /// Item id (empty for gold and provisions).
     pub id: Option<&'a str>,
     /// Item type (`supply`, `gold`, `heirloom`, `trinket`, `provision`).

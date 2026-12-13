@@ -7,7 +7,7 @@ use dd_core::{RankedAction, enforce_legal};
 use dd_sim::{BattleState, Content, NUM_ACTIONS, legal_core_actions, mask, to_core_action};
 
 /// A Brain's view of one action choice: a probability per fixed action
-/// (22, see `dd_sim::action`) and a value estimate of the state.
+/// (`NUM_ACTIONS`, see `dd_sim::action`) and a value estimate of the state.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Decision {
     /// Probability per action index; zero for illegal actions after [`Decision::masked`].

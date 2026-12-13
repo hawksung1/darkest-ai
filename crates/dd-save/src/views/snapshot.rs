@@ -265,6 +265,20 @@ pub struct InitiativeSlot {
     pub is_bonus: Option<bool>,
 }
 
+/// One stack of the party inventory (`party.inventory.items`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotItem {
+    /// The stack's key in the save (0-based; equal to its grid position is
+    /// **unverified**).
+    pub slot: u64,
+    /// Item id (`torch`, ...), `None` when the stack has none (gold).
+    pub id: Option<String>,
+    /// Item type (`supply`, `gold`, `heirloom`, `trinket`, `provision`).
+    pub kind: Option<String>,
+    /// Stack size.
+    pub amount: Option<i32>,
+}
+
 /// The battle as last written (see the module docs for every caveat).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BattleSnapshot {
@@ -286,6 +300,11 @@ pub struct BattleSnapshot {
     pub round_stall_count: Option<i32>,
     /// `torchlight`.
     pub torchlight: Option<f32>,
+    /// `party.inventory.items` as stored: every stack with its key, id,
+    /// type and amount. Gold, heirlooms and trinkets are included; callers
+    /// pick what they model. `None` when the save has no inventory block
+    /// (unreadable); `Some(empty)` when it lists no stack.
+    pub inventory: Option<Vec<SnapshotItem>>,
     /// The party, in `party.heroes` order.
     pub heroes: Vec<SnapshotHero>,
     /// The monsters, in `battle.enemies` order.
@@ -449,6 +468,16 @@ impl BattleSnapshot {
             retreat_attempts: battle.as_ref().and_then(BattleView::retreat_attempts),
             round_stall_count: battle.as_ref().and_then(BattleView::round_stall_count),
             torchlight: raid.torchlight(),
+            inventory: raid.inventory().map(|v| {
+                v.into_iter()
+                    .map(|i| SnapshotItem {
+                        slot: i.slot,
+                        id: i.id.map(str::to_owned),
+                        kind: i.kind.map(str::to_owned),
+                        amount: i.amount,
+                    })
+                    .collect()
+            }),
             heroes,
             enemies,
             initiative,

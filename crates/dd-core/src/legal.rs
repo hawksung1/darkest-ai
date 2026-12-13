@@ -206,6 +206,19 @@ mod tests {
     }
 
     #[test]
+    fn enforce_legal_drops_an_item_use_that_is_not_legal() {
+        let legal = vec![smite(1), Action::use_item("torch", 0)];
+        let ranked = vec![
+            RankedAction::new(Action::use_item("torch", 0), 0.5),
+            RankedAction::new(Action::use_item("torch", 1), 0.4),
+            RankedAction::new(Action::use_item("holy_water", 0), 0.3),
+        ];
+        let out = enforce_legal(ranked, &legal);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].action.item_slot(), Some(0));
+    }
+
+    #[test]
     fn enforce_legal_ignores_labels() {
         let mut labelled = smite(2);
         labelled.label = "advice.skill.smite".into();

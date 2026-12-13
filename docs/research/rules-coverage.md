@@ -39,7 +39,7 @@ Columns: **Rule** | **Source** | **Modeled in dd-sim?** | **Used by advisor?** |
 | Surprise and stall penalty in a fight | W-Exped (surprise rolled at battle start; light can trigger ambushes); stall: [data] key `does_count_towards_stall_penalty` | no (ledger X; keys treated benign) | no | P1 |
 | Passing a turn costs stress (base 5 per W-Exped) | W-Exped; [data] `passed_turn_stress_dmg` | yes: `passed_turn_stress_dmg` key | yes | P2 |
 | Retreat from a fight, failed retreat loses the turn | W-Exped | partly: `combat_retreat_chance` or 0.75 fallback | partly | P2 |
-| Combat items (herbs, holy water, etc.) | repo `ActionKind::UseItem` | no (D-032 amendment) | no | P1 |
+| Combat items (herbs, holy water, etc.) | repo `ActionKind::UseItem` | partly: torch only (D-075, `dd-sim::items`); other items excluded, effects unverified | yes (torch, slot badge) | P1 |
 | Skill limits (`per_battle_limit`, `per_turn_limit`) | [data] hero skills | partly: battle limit read, turn limit only checked in content | partly | P2 |
 
 ### 2.2 Stress, resolve, afflictions, virtues
@@ -78,7 +78,7 @@ Columns: **Rule** | **Source** | **Modeled in dd-sim?** | **Used by advisor?** |
 
 | Rule | Source | dd-sim | Advisor | Prio |
 |---|---|---|---|---|
-| Torch item: 75 gold, stack 8, +25 light | W-Torch | no (torch changes in combat yes; item use no) | no | P1 |
+| Torch item: 75 gold, stack 8, +25 light | W-Torch | partly: torch changes in combat and the torch item use (D-075, `dd-sim::items`; turn cost unverified); other items excluded | yes (torch, slot badge) | P1 |
 | Light meter bands and their effect on monsters, heroes, loot, surprise, scouting | [data] `rules.json` `darkness.range_table` (six combat columns, five out-of-combat); band semantics [unverified] (W-Torch gave no numbers) | partly: `sim::light`, `LightBand`, units unverified except hero crit | partly: scenario start torch level read from save | P0 |
 | Light changes: curios (Shambler's Altar sets to 0 and summons the Shambler; Alchemy Table sets to 100), camp resets to 100, hand-clearing an obstacle costs 20 | W-Torch, W-Camp, W-Obst | no | no | P1 |
 | Shambler ambush at torch 0 | W-Bosses | no | no | P1 |

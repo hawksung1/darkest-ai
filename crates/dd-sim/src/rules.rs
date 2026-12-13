@@ -182,6 +182,14 @@ pub struct SimRules {
     pub retreat_chance: f32,
     /// Retreat action enabled.
     pub allow_retreat: bool,
+    /// Using a combat item ends the hero's turn. Default `false`: the item
+    /// is a separate action and the same hero acts again in the same turn
+    /// (user-stated 2026-12-13, "using an item does not end the turn"; **not
+    /// yet measured**, experiment in `docs/phase0-recon.md`; no written
+    /// source found). `true` makes the item replace the hero's action. Each
+    /// use consumes one item, so a turn cannot loop forever. Reported as
+    /// approximated whenever an item is usable.
+    pub item_ends_turn: bool,
     /// When durations count down [unverified switch].
     pub duration_tick: DurationTick,
     /// Rounds a stat buff/debuff effect lasts when its `.duration` is absent
@@ -255,6 +263,7 @@ impl SimRules {
             heart_attack_stress: 150,
             retreat_chance: 0.75,
             allow_retreat: true,
+            item_ends_turn: false,
             duration_tick: DurationTick::TurnStart,
             default_buff_duration: Some(3),
             negative_duration_is_battle: true,

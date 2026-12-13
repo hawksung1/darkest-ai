@@ -10,7 +10,7 @@ use dd_sim::action::{SimAction, mask};
 use dd_sim::content::{Content, NONE16, Op, ResistKind, Side, StatKind};
 use dd_sim::obs::{ObsEncoder, preview};
 use dd_sim::sim::stat_mod;
-use dd_sim::state::{BattleState, NO_SLOT, SIDE, SLOTS, flag};
+use dd_sim::state::{BattleState, NO_SLOT, SIDE, SLOTS, TORCH_MAX, TORCH_UNKNOWN, flag};
 
 /// Closed-form consequences of one action for the acting hero.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -50,6 +50,11 @@ pub struct ActionInfo {
     pub area: bool,
     /// Skill on the enemy side (attack or debuff).
     pub offensive: bool,
+    /// The action uses an item.
+    pub item: bool,
+    /// Items only: how much the light bands improve if used now
+    /// (`dd_sim::items::light_gain`).
+    pub light_gain: f32,
 }
 
 /// Effective effect chance against a target (opponents roll resistance).
@@ -144,8 +149,15 @@ pub fn action_info(c: &Content, s: &BattleState, a: u8) -> ActionInfo {
         return info;
     }
     let actor = s.actor as usize;
-    let Some(SimAction::Skill { entry, target }) = SimAction::decode(a) else {
-        return info;
+    let (entry, target) = match SimAction::decode(a) {
+        Some(SimAction::Skill { entry, target }) => (entry, target),
+        Some(SimAction::UseItem { item }) => {
+            info.item = true;
+            info.hit = 1.0;
+            info.light_gain = dd_sim::items::light_gain(c, s, item);
+            return info;
+        }
+        _ => return info,
     };
     let skill = s.skills[actor][entry as usize];
     if skill == NONE16 {
@@ -214,11 +226,11 @@ pub fn action_info(c: &Content, s: &BattleState, a: u8) -> ActionInfo {
 }
 
 /// Global features at the start of the vector.
-pub const GLOBAL_FEATURES: usize = 8;
+pub const GLOBAL_FEATURES: usize = 10;
 /// Features per unit slot.
 pub const SLOT_FEATURES: usize = 24;
 /// Features per action.
-pub const ACTION_FEATURES: usize = 12;
+pub const ACTION_FEATURES: usize = 14;
 /// Offset of the per-action block.
 pub const ACTION_OFFSET: usize = GLOBAL_FEATURES + SLOTS * SLOT_FEATURES;
 /// Total observation width of [`FeatureEncoder`].
@@ -232,7 +244,7 @@ pub fn acts_later(s: &BattleState, slot: usize) -> bool {
 }
 
 /// Observation encoder v1 (layout in `docs/design/dd-brain.md`): global
-/// features, 8 unit slots, 22 actions with [`action_info`] consequences.
+/// features, 8 unit slots, `NUM_ACTIONS` actions with [`action_info`] consequences.
 /// Class identity is not encoded (no embedding yet).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FeatureEncoder;
@@ -258,6 +270,13 @@ impl ObsEncoder for FeatureEncoder {
             (n + 1.0, st + f32::from(s.stress[h]))
         });
         out[7] = if n > 0.0 { stress / n / 200.0 } else { 0.0 };
+        // Torch level (0-1) and an "unknown" bit: the light bands change hit,
+        // crit, damage and stress, so the policy sees the level (review m-E).
+        if s.torch == TORCH_UNKNOWN {
+            out[9] = 1.0;
+        } else {
+            out[8] = f32::from(s.torch.min(TORCH_MAX)) / f32::from(TORCH_MAX);
+        }
         // Slots.
         for slot in 0..SLOTS {
             let o = GLOBAL_FEATURES + slot * SLOT_FEATURES;
@@ -315,6 +334,8 @@ impl ObsEncoder for FeatureEncoder {
                 0.0
             };
             o[11] = f32::from(i.targets) / SIDE as f32;
+            o[12] = b(i.item);
+            o[13] = i.light_gain.clamp(-1.0, 1.0);
         }
     }
 }
@@ -326,7 +347,10 @@ mod tests {
 
     #[test]
     fn dim_matches_layout() {
-        assert_eq!(FeatureEncoder.dim(), 8 + 8 * 24 + 22 * 12);
+        assert_eq!(
+            FeatureEncoder.dim(),
+            GLOBAL_FEATURES + 8 * 24 + NUM_ACTIONS * ACTION_FEATURES
+        );
     }
 
     #[test]
@@ -342,6 +366,19 @@ mod tests {
                 assert_eq!(legal == 1.0, m & (1 << a) != 0, "action {a}");
             }
         }
+    }
+
+    #[test]
+    fn the_torch_level_and_an_unknown_bit_are_in_the_global_block() {
+        let (c, sc) = setup();
+        let mut s = play_states(&c, &sc, 1)[0];
+        let mut out = vec![0.0; OBS_DIM];
+        s.torch = 25;
+        FeatureEncoder.encode(&c, &s, &mut out);
+        assert_eq!((out[8], out[9]), (0.25, 0.0));
+        s.torch = TORCH_UNKNOWN;
+        FeatureEncoder.encode(&c, &s, &mut out);
+        assert_eq!((out[8], out[9]), (0.0, 1.0));
     }
 
     #[test]

@@ -44,6 +44,7 @@ fn command_anchor(a: &HudAction) -> Option<AnchorId> {
                 | AnchorId::MoveButton
                 | AnchorId::PassButton
                 | AnchorId::RetreatButton
+                | AnchorId::InventorySlot(_)
         )
     })
 }
@@ -225,6 +226,7 @@ fn anchor_text(a: AnchorId) -> String {
         AnchorId::MoveButton => "move".into(),
         AnchorId::PassButton => "pass".into(),
         AnchorId::RetreatButton => "retreat".into(),
+        AnchorId::InventorySlot(n) => format!("item slot {n}"),
         other => format!("{other:?}"),
     }
 }
@@ -275,6 +277,44 @@ mod tests {
             row(0.05, 5, &[MoveButton, HeroRank(2)]),
             row(0.05, 5, &[PassButton]),
         ]
+    }
+
+    /// An item use is one click on its inventory slot (D-071): it is a
+    /// command like pass, with its own percent in step A, and the percents
+    /// of all commands still sum to 100.
+    #[test]
+    fn item_use_is_a_command_with_its_own_percent() {
+        use AnchorId::*;
+        let rows = vec![
+            row(0.50, 50, &[SkillSlot(1), EnemyRank(1)]),
+            row(0.30, 30, &[InventorySlot(1)]),
+            row(0.15, 15, &[InventorySlot(6)]),
+            row(0.05, 5, &[PassButton]),
+        ];
+        let b = badges(&rows, ClickStep::ChooseCommand, 16);
+        let got: Vec<_> = b.iter().map(|h| (h.anchor, h.pct)).collect();
+        assert_eq!(
+            got,
+            [
+                (SkillSlot(1), Some(50)),
+                (InventorySlot(1), Some(30)),
+                (InventorySlot(6), Some(15)),
+                (PassButton, Some(5)),
+            ]
+        );
+        assert_eq!(
+            b.iter().filter_map(|h| h.pct).map(u32::from).sum::<u32>(),
+            100
+        );
+        // With a skill selected the item stays a switch option with its
+        // step-A number, and the targets still sum to 100.
+        let b = badges(&rows, ClickStep::ChooseTarget { slot: 1 }, 16);
+        let item = b.iter().find(|h| h.anchor == InventorySlot(1)).unwrap();
+        assert_eq!(item.pct, Some(30));
+        // The plan names one click for an item action.
+        let best_item = vec![rows[1].clone()];
+        assert!(plan(&best_item).is_some());
+        assert_eq!(anchor_text(InventorySlot(6)), "item slot 6");
     }
 
     #[test]

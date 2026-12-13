@@ -41,6 +41,7 @@ action-skill-ally = { $skill } → 아군 { $rank }번
 action-move = { $rank }번 위치로 이동
 action-pass = 턴 넘기기
 action-retreat = 후퇴
+action-use-item = { $item } 사용 (인벤토리 { $slot }번 칸)
 action-other = { $kind }
 
 brain-rule = 규칙형 AI
@@ -72,6 +73,9 @@ live-near-tie = 선택지가 거의 비슷함
 live-estimate-invalid = 일부 행동은 시뮬레이션할 수 없어 n/a로 표시됨
 live-switch-sums = 다른 스킬은 해당 스킬의 전체 확률을 표시
 live-badge-unconfirmed = 최선의 클릭({ $clickable })을 표시하지 않음: 위치 미확인
+live-items-excluded = 일부 소지품은 규칙 미확인으로 시뮬레이션에서 제외됨
+live-inventory-unreadable = 소지품을 읽지 못함: 아이템 조언 없음
+live-item-turn-unverified = 아이템 조언은 잠정적임: 턴 소모 여부와 인벤토리 칸 번호를 아직 측정하지 못함
 live-simplified-short = 단순화된 시뮬레이션: 버프, 쿨다운, 지속 피해 미반영
 note-emergency-stop = 긴급 정지: 모든 자동화 중단
 walk-to = { $area }(으)로 이동

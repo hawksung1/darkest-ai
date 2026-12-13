@@ -8,7 +8,7 @@ use dd_sim::{NUM_ACTIONS, Pcg32};
 /// Output of one batched forward pass.
 #[derive(Debug, Clone, Default)]
 pub struct PolicyOut {
-    /// Masked log-probabilities, `n x 22`.
+    /// Masked log-probabilities, `n x NUM_ACTIONS`.
     pub logp: Vec<f32>,
     /// Value estimates, `n`.
     pub value: Vec<f32>,
@@ -44,7 +44,7 @@ pub fn unit(rng: &mut Pcg32) -> f64 {
     f64::from(rng.next_u32()) / 4_294_967_296.0
 }
 
-/// Samples a legal action from `probs` (22 entries). Only legal entries are
+/// Samples a legal action from `probs` (`NUM_ACTIONS` entries). Only legal entries are
 /// ever considered; with no usable mass the choice is uniform over the mask.
 /// Panics on an empty mask.
 pub fn sample(probs: &[f32], mask: u32, rng: &mut Pcg32) -> u8 {
