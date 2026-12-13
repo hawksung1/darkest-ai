@@ -10,6 +10,7 @@ pub mod eval;
 pub mod policy;
 pub mod ppo;
 pub mod system;
+pub mod validate;
 
 pub use bc::{BcConfig, Dataset, dagger_round};
 pub use env::{SimVecEnv, ToyEnv, VecEnv};
