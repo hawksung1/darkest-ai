@@ -18,6 +18,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Dungeon walk v0 (PR #48, D-074 proposed): pure planner and map snapshot, closed end to end; no click is possible until measurements M1-M7 are run on the PC (`docs/research/dungeon-walk-measurements.md`).
 - Start-up slot binding (PR #38): design only (`docs/design/startup-slot-binding.md`, D-069 proposed); nothing implemented.
 - Release: README and release zip (PR #39), Korean catalog (PR #40), rules coverage matrix and 20-item backlog (PR #41, `docs/research/rules-coverage.md`).
+- dd-save test flake fix (2026-12-14): `common::scratch_dir` now adds an atomic counter and uses `create_dir`; same-named scratch dirs in parallel tests (coarse Windows clock) let one test's cleanup delete another's tree (path-not-found / GameNotFound flakes). Test-only; no profile_0 behaviour change.
 
 ## What is blocked and why
 - Any new click type (dungeon walk, inventory, first-start popup): needs live measurements or experiments on the user's PC (M1-M7, E-ITEM, E7); agents never click on their own (D-061..D-067, D-073, D-076 scopes only).
