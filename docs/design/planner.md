@@ -1,6 +1,6 @@
 # Out-of-combat planner design: town, prep, dungeon walk, camp, campaign (v0 proposal)
 
-Date: 2026-12-13. Status: **design only, no code**. Trigger: user instruction of 2026-12-13: the AI must clear Darkest Dungeon 1 on its own (hardest difficulty, all story DLCs, Butcher's Circus excluded; D-057), so it must also play town, expedition preparation, dungeon walking (map, rooms, corridors, curios, traps, obstacles, light), popups and camping, not only combat. Proposed as D-072 in `docs/decision-log.md`.
+Date: 2026-12-13. Status: **design; S0 type skeleton of `dd-plan` exists (see "Status" below), no planning logic**. Trigger: user instruction of 2026-12-13: the AI must clear Darkest Dungeon 1 on its own (hardest difficulty, all story DLCs, Butcher's Circus excluded; D-057), so it must also play town, expedition preparation, dungeon walking (map, rooms, corridors, curios, traps, obstacles, light), popups and camping, not only combat. Proposed as D-072 in `docs/decision-log.md`.
 Reads and builds on: `docs/research/rules-coverage.md` (backlog items 4, 5, 6, 9, 10, 11, 14, 15), `docs/design.md` (sections 3, 4, 6, 7, 11), `docs/design/dd-hud.md`, `docs/design/hud-scoring.md` (D-068, D-070, D-071), `docs/research/modular-ai-architecture.md` (D-053), `docs/design/dd-sim.md`.
 Tags: **[user]** stated by the user; **[verified]** checked in the repo on this date (code or doc read, nothing run on the user's PC); **[design]** our proposal, needs review; **[unverified]** unknown, to be measured or looked up. Every weight, size and budget is a placeholder. Nothing here was run on the user's PC, and no game file is in the repo.
 
@@ -250,3 +250,20 @@ Rule: **one agent owns each file; shared files get one "wiring" commit first, th
 - Amends the location sentence of D-053 (`modular-ai-architecture.md` 4.1) and splits `camp` out of `dungeon`; the router, value currency and stage order stand.
 - `design.md` 4 layers 2-5 and 6 (legal-action filter for town and dungeon actions) are implemented by sections 3 and 5 here; `design.md` 7 (ConfirmGate deny-list) gains the kinds of section 3.3.
 - `dd-hud.md` 5.1 "dungeon and town buttons need a non-combat Brain": section 5 here defines the clickable names to measure.
+
+## 12. Status
+**S0, track T0-b (partial), branch `feature/dd-plan-s0`:** the crate `crates/dd-plan` exists as a typed skeleton. It depends on `dd-core`, `dd-data` and `dd-sim` only (a unit test checks the manifest). No I/O, no game files, no click path, no ranking.
+
+| Piece | Where | State |
+|---|---|---|
+| Modules `town`, `prep`, `dungeon`, `camp`, `campaign` | `crates/dd-plan/src/*.rs` | stubs implementing `PlanModule`; each returns `Unresolved::MissingInput` / `MissingData` / `WrongPhase` for absent inputs, and `NotImplemented` when inputs are complete (never a guessed default, rule 3) |
+| `Unresolved`, `Resolved<T>` | `lib.rs` | the single "n/a" type; a caller shows no advice and sends no click |
+| `WorldView` | `world.rs` | S0 subset of 3.1, every field `Option`; `dd-app` fills it later (T0-f) |
+| `Task`, `ClickPlan`, `ClickStep`, `PlanDecision` | `decision.rs` | percent-of-best split: whole percents summing to exactly 100 (largest remainder, same rule as `dd-app` `scoring::largest_remainder`), best first, ties keep input order; `next_click_percents` = sum over live tasks (3.2) |
+| `legalize` | `decision.rs` | passes every decision through `dd_core::enforce_legal` (action identity), renormalises the survivors to 100, `NoLegalAction` when none remain |
+| Campaign clock | `campaign.rs` | `Mode::{Stygian, Bloodmoon}`, `Limits` (from the install's mode rules via `dd_sim::mode::ModeClocks`, or `wiki_unverified`: Stygian 86 weeks / 12 deaths, Bloodmoon 100 / 16), `Clock::status` |
+| Predicates | `campaign.rs` | `expedition_outcome` / `is_clear_expedition` (goal met and party back; deaths do not disqualify, open question Q1), `campaign_outcome` / `is_clear_campaign` (final quest done with its own clock reading inside the limits) |
+
+**Not done in S0 (deliberately):** new `dd-core` `ActionKind`s and `Screen` (T0-a: the stubs use plain `Action` kinds and the existing identity filter), `FightPolicy`, `rank_by_paired_utilities` in `dd-core` (the local `largest_remainder` copy is to be replaced by it), `PlanWeights`, the router (T0-c), `plan_live` (T0-f), map decode (T0-d), data loaders (T0-e), the CI dependency check (the unit test covers the manifest only).
+
+**Unverified items:** the limit numbers (wiki, open question 10); whether reaching or exceeding the limit fails (`Limits::fail_on_reaching`, named switch, default reaching, [unverified]); the per-module required inputs and data domains are placeholders chosen for the skeleton, not game rules; "clear expedition" ignoring hero deaths is the proposed definition (Q1).

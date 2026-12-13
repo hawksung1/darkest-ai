@@ -20,6 +20,7 @@ dd-core = { path = "crates/dd-core" }
 dd-data = { path = "crates/dd-data" }
 dd-save = { path = "crates/dd-save" }
 dd-sim = { path = "crates/dd-sim" }
+dd-plan = { path = "crates/dd-plan" }
 dd-brain = { path = "crates/dd-brain" }
 dd-ui = { path = "crates/dd-ui" }
 ddsavelib = { path = "crates/ddsavelib" }
