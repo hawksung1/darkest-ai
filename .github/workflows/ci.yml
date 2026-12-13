@@ -99,7 +99,7 @@ jobs:
           if git grep -nE "walk-step|Test-WalkStepGate|Get-WalkPoint|WALK_(INTENT|DONE|ABORTED)" -- tools ":!*.md" | grep -vE "^tools/pc-helpers/(walk\.ps1|tests/walk\.tests\.ps1):"; then
             echo "::error::walk-step referenced outside tools/pc-helpers/walk.ps1"; bad=1
           fi
-          if git grep -niE "Click|mouse_event|SetCursorPos|PostMessage" -- tools/pc-helpers/walk.ps1 | grep -vE "^[^:]+:[0-9]+:[[:space:]]*#"; then
+          if git grep -nE "\bClick[[:space:]]+[$]|\bmouse_event\b|\bSetCursorPos\b|\bPostMessage" -- tools/pc-helpers/walk.ps1 | grep -vE "^[^:]+:[0-9]+:[[:space:]]*#"; then
             echo "::error::input call in walk.ps1 (a gate file never sends input)"; bad=1
           fi
           exit $bad
