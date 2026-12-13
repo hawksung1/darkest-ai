@@ -14,7 +14,9 @@ pub mod camp;
 pub mod campaign;
 pub mod decision;
 pub mod dungeon;
+pub mod party;
 pub mod prep;
+pub mod provision;
 pub mod town;
 pub mod world;
 
