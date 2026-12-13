@@ -62,8 +62,8 @@ $ownLines = @("$($now - 50) WALK_INTENT save_mtime=$mt x=700 y=640 label=b reaso
 Check "own INTENT does not block its own re-check" (Test-WalkStepGate $ownLines (Hb @{}) $now $own) ""
 Check "without own marker it would" (Test-WalkStepGate $ownLines (Hb @{}) $now 0) "not written"
 # Other line kinds are not walk clicks.
-$battle = @("$($now - 1000) INTENT click first_click=False x=700 y=640 label=c reason=z", "$($now - 900) DONE click label=c", "$($now - 800) POPUP_INTENT popup_since=1 x=1 y=2 label=d reason=z")
-Check "battle and popup lines do not count as walk clicks" (Test-WalkStepGate $battle (Hb @{}) $now 0) ""
+$battle = @("$($now - 1000) INTENT click first_click=False x=700 y=640 label=c reason=z", "$($now - 900) DONE click label=c", "$($now - 800) OTHER_INTENT since=1 x=1 y=2 label=d reason=z")
+Check "battle and other helper lines do not count as walk clicks" (Test-WalkStepGate $battle (Hb @{}) $now 0) ""
 
 # 4. Clearing the table closes the gate again.
 $WalkTargets.Clear()

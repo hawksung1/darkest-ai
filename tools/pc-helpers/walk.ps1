@@ -1,8 +1,7 @@
 # Dungeon-walk gate (docs/design/dungeon-walk.md), SKELETON. Dot-sourced by
 # nothing yet: act2.ps1 does not call it, there is no Click in this file and
 # no input of any kind. It exists so the gate is written, reviewed and tested
-# BEFORE the action is wired in (wiring waits for the popup-dismiss helper to
-# land, to avoid editing act2.ps1 in two open PRs).
+# BEFORE the action is wired in (a separate, security-reviewed change).
 #
 # Question it answers: may `act2.ps1 -a walk-step` send its ONE click now?
 # It is CLOSED: $WalkTargets is empty, so Get-WalkPoint never returns a point
