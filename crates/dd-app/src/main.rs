@@ -50,7 +50,14 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
                      read the game's own window (PrintWindow) also while
                      another window is in front (D-063 experiment; never
                      the screen-copy fallback then)
-                     (calibration; contains game graphics, local only)";
+                     (calibration; contains game graphics, local only)
+  --popup-first-start
+                     D-076 (default OFF; the head sets it only after the
+                     profile-switch experiment and a security review): let a
+                     popup that is already up when no battle was played be
+                     anchored by the game process and the profile_1 save
+                     (30 s stable, one click per advisor run; see
+                     docs/research/popup-first-start.md)";
 
 #[derive(Debug)]
 struct Args {
@@ -77,6 +84,8 @@ struct Args {
     /// Save every Nth captured frame (calibration; local logs only).
     dump_frames: u32,
     capture_in_background: bool,
+    /// `--popup-first-start` (D-076, default off).
+    popup_first_start: bool,
 }
 
 /// The game install from `$DD_GAME_DIR`, else Steam detection (registry +
@@ -179,6 +188,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         screen: true,
         dump_frames: 0,
         capture_in_background: false,
+        popup_first_start: false,
     };
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -222,6 +232,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--settings" => a.settings = Some(PathBuf::from(val("--settings")?)),
             "--no-screen" => a.screen = false,
             "--capture-in-background" => a.capture_in_background = true,
+            "--popup-first-start" => a.popup_first_start = true,
             "--dump-frames" => {
                 a.dump_frames = val("--dump-frames")?
                     .parse()
@@ -666,6 +677,13 @@ struct Session {
     /// and whether the overlay currently shows the popup badge.
     popup: dd_app::popup::PopupTracker,
     popup_chain: dd_app::popup::PopupChain,
+    /// D-076: the `process_save` anchor and whether `--popup-first-start`
+    /// was given (off: never anchors).
+    popup_first_start: bool,
+    /// F4: the compiled-in latch (`popup::POPUP_FIRST_START_LATCH`, false
+    /// until E7 is reviewed); a field only so tests can flip it.
+    first_start_latch: bool,
+    first_start: dd_app::popup::FirstStartAnchor,
     /// Followed Darkest process (id, creation unix ms) and when it was read.
     game_identity: Option<(dd_app::popup::GameIdentity, Instant)>,
     /// The overlay's popup state (button, anchor, badge clock) and the
@@ -788,6 +806,9 @@ impl Session {
             walk: dd_app::walk::WalkState::new(args.save_dir.clone()),
             popup: dd_app::popup::PopupTracker::default(),
             popup_chain: dd_app::popup::PopupChain::default(),
+            popup_first_start: args.popup_first_start,
+            first_start_latch: dd_app::popup::POPUP_FIRST_START_LATCH,
+            first_start: dd_app::popup::FirstStartAnchor::default(),
             game_identity: None,
             popup_display: dd_app::popup::PopupDisplay::default(),
             presented_badges: Vec::new(),
@@ -963,6 +984,40 @@ impl Session {
             }),
             identity,
         });
+        // D-076: the process_save anchor (default off). The other-slot
+        // listing (names and times only, D-064 module) runs only when the
+        // flag is on, a popup is on screen and there is no battle anchor.
+        let fs_button = self
+            .screen
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+            .and_then(|(r, _)| r.popup_button);
+        let fs_effective = self.popup_first_start && self.first_start_latch;
+        let fs_listing = dd_app::popup::first_start_listing_allowed(
+            fs_effective,
+            screen == "popup",
+            self.popup_chain.anchor_ms().is_some(),
+            now,
+        );
+        let fs_quiet = fs_listing
+            && identity.is_some_and(|(_, created)| {
+                self.slot_root.as_deref().is_some_and(|root| {
+                    dd_app::slot_quiet::other_slots_quiet(root, "profile_1", u128::from(created))
+                })
+            });
+        self.first_start.update(&dd_app::popup::FirstStartInput {
+            enabled: fs_effective,
+            now_ms: now,
+            screen,
+            button: fs_button,
+            sig: self.state_sig.map(|(s, _)| s),
+            identity,
+            battle_anchor: self.popup_chain.anchor_ms().is_some(),
+            profile: self.profile,
+            raid_mtime_ms: self.save.as_ref().and_then(|w| w.raid_mtime_ms),
+            slot_root_detected: self.slot_root.is_some(),
+            others_quiet_since_game_start: fs_quiet,
+        });
         let agree = self.agree.map(|(a, at)| (a, at.elapsed().as_millis()));
         let raid_mtime = self.save.as_ref().and_then(|w| w.raid_mtime_ms);
         self.combat_streak = if screen == "combat" {
@@ -1021,6 +1076,26 @@ impl Session {
                 .into_iter()
                 .find(|k| k.id == id)
         });
+        // The battle anchor wins; the process_save anchor (D-076) exists
+        // only without one (the first-start tracker is blind to it).
+        let (anchor_kind, anchor_ms, episode_ok, anchor_identity) =
+            if let Some(a) = self.popup_chain.anchor_ms() {
+                (
+                    Some(dd_app::popup::AnchorKind::Battle),
+                    Some(a),
+                    self.popup_chain.episode_ok(),
+                    self.popup_chain.identity(),
+                )
+            } else if let Some(a) = self.first_start.anchor_ms() {
+                (
+                    Some(dd_app::popup::AnchorKind::ProcessSave),
+                    Some(a),
+                    true,
+                    self.first_start.identity(),
+                )
+            } else {
+                (None, None, false, None)
+            };
         let pblock = dd_app::popup::popup_dismiss_blockers(&dd_app::popup::PopupGate {
             now_ms: now,
             uptime_ms: self.started_at.elapsed().as_millis(),
@@ -1029,9 +1104,10 @@ impl Session {
             button_known: target.is_some(),
             button_verified: target.is_some_and(|k| k.verified),
             streak: self.popup.streak(),
-            anchor_ms: self.popup_chain.anchor_ms(),
-            episode_ok: self.popup_chain.episode_ok(),
-            identity_ok: identity.is_some() && identity == self.popup_chain.identity(),
+            anchor_kind,
+            anchor_ms,
+            episode_ok,
+            identity_ok: identity.is_some() && identity == anchor_identity,
             raid_present: raid_mtime.is_some(),
             slot_root_detected: self.slot_root.is_some(),
             other_slots_quiet: self.slot_root.as_deref().is_some_and(|root| {
@@ -1048,19 +1124,15 @@ impl Session {
             .badge_since
             .filter(|_| self.visible && self.popup_view && screen == "popup")
             .map(|t| t.elapsed().as_millis());
+        let fs_quiet_since = identity.filter(|_| fs_quiet).map(|(_, c)| c);
         let popup_fields = format!(
-            ",\"popup_dismiss_ok\":{},\"popup_anchor_ms\":{},\"popup_episode_ok\":{},\"popup_game_pid\":{},\"popup_game_start_ms\":{},\"popup_blockers\":[{}],\"popup_badge_ms\":{},\"popup_streak\":{},\"popup_since_ms\":{},\"popup_button\":{}",
+            ",\"popup_dismiss_ok\":{},\"popup_anchor_ms\":{},\"popup_anchor_kind\":{},\"popup_episode_ok\":{},\"popup_game_pid\":{},\"popup_game_start_ms\":{},\"popup_blockers\":[{}],\"popup_badge_ms\":{},\"popup_streak\":{},\"popup_since_ms\":{},\"popup_button\":{},\"popup_first_start_enabled\":{},\"popup_first_start_stable\":{},\"popup_first_start_quiet_since_ms\":{},\"popup_first_start_blockers\":[{}]",
             pblock.is_empty(),
-            self.popup_chain
-                .anchor_ms()
-                .map_or("null".into(), |v| v.to_string()),
-            self.popup_chain.episode_ok(),
-            self.popup_chain
-                .identity()
-                .map_or("null".into(), |(p, _)| p.to_string()),
-            self.popup_chain
-                .identity()
-                .map_or("null".into(), |(_, t)| t.to_string()),
+            anchor_ms.map_or("null".into(), |v| v.to_string()),
+            anchor_kind.map_or("null".into(), |k| format!("\"{}\"", k.name())),
+            episode_ok,
+            anchor_identity.map_or("null".into(), |(p, _)| p.to_string()),
+            anchor_identity.map_or("null".into(), |(_, t)| t.to_string()),
             pblock
                 .iter()
                 .map(|b| format!("\"{b}\""))
@@ -1075,6 +1147,15 @@ impl Session {
                 "{{\"name\":\"{}\",\"x\":{},\"y\":{},\"verified\":{}}}",
                 k.name, k.cx as i32, k.cy as i32, k.verified
             )),
+            fs_effective,
+            self.first_start.stable(),
+            fs_quiet_since.map_or("null".into(), |v| v.to_string()),
+            self.first_start
+                .blockers()
+                .iter()
+                .map(|b| format!("\"{b}\""))
+                .collect::<Vec<_>>()
+                .join(","),
         );
         let line = heartbeat_line(
             now,
@@ -2339,6 +2420,10 @@ mod tests {
     /// A session around empty game data and a scratch out-dir, for tests of
     /// the overlay state machine (no game, no save folder).
     fn scratch_session(tag: &str) -> (Session, PathBuf) {
+        scratch_session_with(tag, &[])
+    }
+
+    fn scratch_session_with(tag: &str, extra: &[&str]) -> (Session, PathBuf) {
         let dir = std::env::temp_dir().join(format!("dd-app-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let args = parse(
@@ -2351,6 +2436,7 @@ mod tests {
                 dir.to_str().unwrap(),
             ]
             .iter()
+            .chain(extra)
             .map(|s| s.to_string()),
         )
         .unwrap();
@@ -2460,5 +2546,263 @@ mod tests {
         s.on_screen(r, Instant::now(), Vec::new());
         assert!(!s.visible && !s.popup_view);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- D-076: the process_save anchor through the real heartbeat ----------
+
+    /// A save-folder tree (profile_0, profile_1, profile_9), then the game
+    /// process "starts" after it, then the watched slot's raid file is
+    /// written after that. Returns (root, game identity, raid mtime).
+    struct FirstStartWorld {
+        root: PathBuf,
+        game: (u32, u64),
+        raid_ms: u128,
+    }
+
+    fn pause() {
+        std::thread::sleep(Duration::from_millis(60));
+    }
+
+    /// `other_write_after_game_start`: another slot is written after the
+    /// game started (before the advisor "starts").
+    fn first_start_session(
+        tag: &str,
+        flag: bool,
+        other_write_after_game_start: bool,
+        latch: bool,
+    ) -> (Session, PathBuf, FirstStartWorld) {
+        let extra: &[&str] = if flag { &["--popup-first-start"] } else { &[] };
+        let (mut s, dir) = scratch_session_with(tag, extra);
+        let root = std::env::temp_dir().join(format!("dd-app-fs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for p in ["profile_0", "profile_1", "profile_9"] {
+            std::fs::create_dir_all(root.join(p)).unwrap();
+            std::fs::write(root.join(p).join("persist.game.json"), b"x").unwrap();
+        }
+        pause();
+        let game = (4242u32, unix_ms() as u64);
+        pause();
+        if other_write_after_game_start {
+            std::fs::write(root.join("profile_9").join("persist.game.json"), b"y").unwrap();
+            pause();
+        }
+        s.started_ms = unix_ms();
+        pause();
+        let raid_ms = unix_ms();
+        pause();
+        // The shipped latch is false; these tests exercise the path as it
+        // will behave once the latch is flipped.
+        s.first_start_latch = latch;
+        s.slot_root = Some(root.clone());
+        s.started_at = Instant::now()
+            .checked_sub(Duration::from_secs(60))
+            .unwrap_or_else(Instant::now);
+        let mut save = idle_save();
+        save.raid_mtime_ms = Some(raid_ms);
+        s.on_snapshot(save);
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        assert!(!s.frame(1280, 720, 96).is_empty());
+        (
+            s,
+            dir,
+            FirstStartWorld {
+                root,
+                game,
+                raid_ms,
+            },
+        )
+    }
+
+    /// One heartbeat with a fresh popup reading and a fresh process read;
+    /// returns the heartbeat line.
+    fn fs_beat(
+        s: &mut Session,
+        dir: &Path,
+        w: &FirstStartWorld,
+        read: ScreenRead,
+    ) -> serde_json::Value {
+        s.set_game_identity(Some(w.game));
+        s.on_screen(read, Instant::now(), Vec::new());
+        // The badge has been presented for 2 s (the renderer clock is real
+        // time; the test does not wait).
+        if s.popup_view {
+            s.popup_display.badge_since = Instant::now().checked_sub(Duration::from_secs(2));
+        }
+        s.last_heartbeat = None;
+        s.heartbeat();
+        let log = std::fs::read_to_string(dir.join("advice.jsonl")).unwrap();
+        log.lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .rfind(|v| v["kind"] == "heartbeat")
+            .expect("a heartbeat line")
+    }
+
+    fn cleanup(dir: &Path, w: &FirstStartWorld) {
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_dir_all(&w.root);
+    }
+
+    #[test]
+    fn the_process_save_anchor_opens_the_popup_gate_after_15_stable_heartbeats() {
+        let (mut s, dir, w) = first_start_session("fsa", true, false, true);
+        assert!(w.raid_ms > u128::from(w.game.1));
+        for k in 1..=15u32 {
+            let hb = fs_beat(&mut s, &dir, &w, popup_read());
+            assert_eq!(hb["screen"], "popup");
+            assert_eq!(hb["popup_first_start_enabled"], true);
+            if k < 15 {
+                assert_eq!(hb["popup_dismiss_ok"], false, "heartbeat {k}: {hb}");
+                assert!(hb["popup_anchor_kind"].is_null(), "heartbeat {k}");
+                assert_eq!(hb["popup_first_start_stable"], k, "heartbeat {k}");
+            } else {
+                assert_eq!(hb["popup_dismiss_ok"], true, "{hb}");
+                assert_eq!(hb["popup_anchor_kind"], "process_save");
+                assert_eq!(hb["popup_blockers"], serde_json::json!([]));
+                assert_eq!(hb["popup_first_start_blockers"], serde_json::json!([]));
+                assert_eq!(hb["popup_game_pid"], w.game.0);
+                assert_eq!(hb["popup_game_start_ms"], w.game.1);
+                assert_eq!(hb["popup_first_start_quiet_since_ms"], w.game.1);
+                assert_eq!(hb["raid_mtime_ms"], w.raid_ms as u64);
+                assert!(hb["popup_anchor_ms"].is_u64());
+                assert_eq!(hb["popup_button"]["name"], "popup_dismiss_close");
+            }
+        }
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn the_flag_off_keeps_todays_closed_gate() {
+        let (mut s, dir, w) = first_start_session("fsb", false, false, true);
+        for k in 1..=25u32 {
+            let hb = fs_beat(&mut s, &dir, &w, popup_read());
+            assert_eq!(hb["popup_dismiss_ok"], false, "heartbeat {k}");
+            assert!(hb["popup_anchor_kind"].is_null() && hb["popup_anchor_ms"].is_null());
+            assert_eq!(hb["popup_first_start_enabled"], false);
+            assert_eq!(
+                hb["popup_first_start_blockers"],
+                serde_json::json!(["flag_off"])
+            );
+            let blockers = hb["popup_blockers"].to_string();
+            assert!(blockers.contains("no_anchor_chain"), "{blockers}");
+        }
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn the_flag_alone_does_nothing_while_the_compiled_in_latch_is_off() {
+        // F4: the shipped latch is false, so --popup-first-start is inert
+        // even with every other condition true.
+        assert!(!std::hint::black_box(
+            dd_app::popup::POPUP_FIRST_START_LATCH
+        ));
+        let (mut s, dir, w) = first_start_session("fsg", true, false, false);
+        assert!(s.popup_first_start && !s.first_start_latch);
+        for k in 1..=25u32 {
+            let hb = fs_beat(&mut s, &dir, &w, popup_read());
+            assert_eq!(hb["popup_dismiss_ok"], false, "heartbeat {k}");
+            assert!(hb["popup_anchor_kind"].is_null());
+            assert_eq!(hb["popup_first_start_enabled"], false);
+            assert_eq!(
+                hb["popup_first_start_blockers"],
+                serde_json::json!(["flag_off"])
+            );
+            assert!(hb["popup_first_start_quiet_since_ms"].is_null());
+        }
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn another_slot_written_since_the_game_started_keeps_the_gate_closed() {
+        // The advisor started AFTER that write, so today's "quiet since the
+        // advisor started" check passes; only the game-start bound refuses.
+        let (mut s, dir, w) = first_start_session("fsc", true, true, true);
+        for _ in 0..20 {
+            let hb = fs_beat(&mut s, &dir, &w, popup_read());
+            assert_eq!(hb["popup_dismiss_ok"], false);
+            assert!(hb["popup_anchor_kind"].is_null());
+            assert!(
+                hb["popup_first_start_blockers"]
+                    .to_string()
+                    .contains("other_slots_not_quiet_since_game_start"),
+                "{hb}"
+            );
+            assert!(hb["popup_first_start_quiet_since_ms"].is_null());
+            assert!(
+                !hb["popup_blockers"]
+                    .to_string()
+                    .contains("other_slots_not_quiet"),
+                "the advisor-start check passes here: {hb}"
+            );
+        }
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn a_changing_popup_never_reaches_the_anchor() {
+        let (mut s, dir, w) = first_start_session("fsd", true, false, true);
+        for k in 0..40u32 {
+            let mut r = popup_read();
+            // The button flips every 10th heartbeat: never 15 in a row.
+            if (k / 10) % 2 == 1 {
+                r.popup_button = Some(screen::PopupButton::BottomCentre);
+            }
+            let hb = fs_beat(&mut s, &dir, &w, r);
+            assert_eq!(hb["popup_dismiss_ok"], false, "heartbeat {k}");
+            assert!(hb["popup_anchor_kind"].is_null());
+        }
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn the_anchor_serves_one_popup_episode_per_advisor_run() {
+        let (mut s, dir, w) = first_start_session("fse", true, false, true);
+        let mut hb = serde_json::Value::Null;
+        for _ in 0..15 {
+            hb = fs_beat(&mut s, &dir, &w, popup_read());
+        }
+        assert_eq!(hb["popup_anchor_kind"], "process_save");
+        // The popup is gone (closed by the click or by hand).
+        let mut gone = popup_read();
+        gone.context = screen::Context::Unknown;
+        gone.popup_button = None;
+        let hb = fs_beat(&mut s, &dir, &w, gone);
+        assert!(hb["popup_anchor_kind"].is_null(), "{hb}");
+        // A second popup, however long it stays, is not anchored again.
+        for k in 0..30u32 {
+            let hb = fs_beat(&mut s, &dir, &w, popup_read());
+            assert_eq!(hb["popup_dismiss_ok"], false, "heartbeat {k}");
+            assert!(hb["popup_anchor_kind"].is_null(), "heartbeat {k}");
+            assert!(
+                hb["popup_first_start_blockers"]
+                    .to_string()
+                    .contains("run_spent"),
+                "{hb}"
+            );
+        }
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn a_lost_process_identity_breaks_the_anchor() {
+        let (mut s, dir, w) = first_start_session("fsf", true, false, true);
+        for _ in 0..15 {
+            fs_beat(&mut s, &dir, &w, popup_read());
+        }
+        // The identity read is older than 3 s: not trusted, anchor spent.
+        s.game_identity = s
+            .game_identity
+            .map(|(i, _)| (i, Instant::now() - Duration::from_secs(10)));
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        s.last_heartbeat = None;
+        s.heartbeat();
+        let log = std::fs::read_to_string(dir.join("advice.jsonl")).unwrap();
+        let hb: serde_json::Value = log
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .rfind(|v| v["kind"] == "heartbeat")
+            .unwrap();
+        assert_eq!(hb["popup_dismiss_ok"], false, "{hb}");
+        assert!(hb["popup_anchor_kind"].is_null());
+        cleanup(&dir, &w);
     }
 }

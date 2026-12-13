@@ -27,6 +27,60 @@ pub const POPUP_EXPIRES_MS: u128 = 1_798_210_800_000;
 pub const POPUP_MIN_UPTIME_MS: u128 = 30_000;
 /// The popup badge must have been presented this long before a click.
 pub const POPUP_BADGE_MIN_MS: u128 = 1_000;
+/// D-076: heartbeats (2 s apart) in a row the popup must be stable before a
+/// `process_save` anchor exists (N = 15, 30 s).
+pub const POPUP_FIRST_START_STREAK: u32 = 15;
+/// D-076 (review item R2): the watched slot's raid file must have been
+/// written at most this long ago.
+pub const POPUP_FIRST_START_RAID_MAX_AGE_MS: u128 = 30 * 60 * 1000;
+
+/// D-076 security review F4: the compiled-in latch of the `process_save`
+/// path. It stays `false` in every build until experiment E7 (R1, profile
+/// switch inside one game process; `docs/phase0-recon.md`) is recorded and
+/// reviewed; while it is `false` the `--popup-first-start` flag does nothing
+/// (the heartbeat reports `popup_first_start_enabled: false`). Flipping it is
+/// a reviewed code change, never a launch option.
+pub const POPUP_FIRST_START_LATCH: bool = false;
+
+/// Whether the extra other-slot listing of the `process_save` path may run
+/// now: the path is effectively on (flag AND latch), a popup is on screen,
+/// no battle anchor owns it, and the trial rules have not expired (F6: the
+/// D-064 listing exception expires with the other trial rules).
+pub fn first_start_listing_allowed(
+    effective: bool,
+    screen_is_popup: bool,
+    battle_anchor: bool,
+    now_ms: u128,
+) -> bool {
+    effective && screen_is_popup && !battle_anchor && now_ms < POPUP_EXPIRES_MS
+}
+
+/// What proved that a popup belongs to the watched slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnchorKind {
+    /// A battle proven in the watched slot by this process (D-073).
+    Battle,
+    /// D-076: this process has been writing the watched slot and no other.
+    ProcessSave,
+}
+
+impl AnchorKind {
+    /// The name used in the heartbeat (`popup_anchor_kind`) and in
+    /// `POPUP_INTENT anchor=`.
+    pub fn name(self) -> &'static str {
+        match self {
+            AnchorKind::Battle => "battle",
+            AnchorKind::ProcessSave => "process_save",
+        }
+    }
+    /// Popup heartbeats in a row the gate needs for this anchor kind.
+    pub fn min_streak(self) -> u32 {
+        match self {
+            AnchorKind::Battle => POPUP_MIN_STREAK,
+            AnchorKind::ProcessSave => POPUP_FIRST_START_STREAK,
+        }
+    }
+}
 
 /// Consecutive popup readings and the popup episode they belong to. An
 /// episode ends only when a fresh reading positively shows another screen
@@ -186,6 +240,195 @@ impl PopupChain {
     }
 }
 
+/// One heartbeat's input to the `process_save` anchor.
+#[derive(Debug, Clone, Copy)]
+pub struct FirstStartInput<'a> {
+    /// `--popup-first-start` was given. Off: nothing is ever anchored.
+    pub enabled: bool,
+    pub now_ms: u128,
+    /// The heartbeat's screen name (`none` when no fresh reading).
+    pub screen: &'a str,
+    /// The popup's single known button (`None`: not exactly one known).
+    pub button: Option<crate::screen::PopupButton>,
+    /// The screen/save state signature of the fresh reading.
+    pub sig: Option<u64>,
+    /// Identity of the followed Darkest process, read within the last 3 s.
+    pub identity: Option<GameIdentity>,
+    /// The battle chain has an anchor: that path owns the popup.
+    pub battle_anchor: bool,
+    pub profile: Option<u8>,
+    /// Modification time of the watched slot's raid file (`None`: none).
+    pub raid_mtime_ms: Option<u128>,
+    pub slot_root_detected: bool,
+    /// Every other slot is quiet since the GAME PROCESS start (names and
+    /// times only; `slot_quiet::other_slots_quiet` with `since` = the
+    /// creation time of `identity`). Computed only when the rest holds.
+    pub others_quiet_since_game_start: bool,
+}
+
+/// D-076: the `process_save` anchor, for a popup already on screen when
+/// there is no battle anchor. All of these must hold on every heartbeat:
+///  * the flag, profile_1, exactly the one followed Darkest process (PID and
+///    creation time recorded here; act2.ps1 re-counts the processes and
+///    compares both at the click);
+///  * the profile_1 raid file exists, was written AFTER the game process
+///    started and at most 30 min ago;
+///  * all other slots are quiet since the game process start (no write, no
+///    raid file);
+///  * the popup reading is stable for [`POPUP_FIRST_START_STREAK`]
+///    heartbeats in a row: the same single known button, the same state
+///    signature, the same process, no `none` / `unknown` / other screen, no
+///    heartbeat gap above [`POPUP_MAX_GAP_MS`].
+///
+/// An anchor that was established and is then lost for any reason is SPENT:
+/// the path stays closed for the rest of the advisor run (at most one
+/// episode per run). The path is also spent as soon as a battle anchor has
+/// been seen in the run (F5: it serves only a popup that was already up
+/// before any play). Per GAME process, act2.ps1/popup.ps1 count
+/// `POPUP_INTENT anchor=process_save` lines since the game process started
+/// (F2) and refuse after any `POPUP_DONE` since then.
+#[derive(Debug, Clone, Default)]
+pub struct FirstStartAnchor {
+    identity: Option<GameIdentity>,
+    button: Option<crate::screen::PopupButton>,
+    sig: Option<u64>,
+    last_hb_ms: Option<u128>,
+    stable: u32,
+    anchor_ms: Option<u128>,
+    spent: bool,
+    blockers: Vec<&'static str>,
+}
+
+impl FirstStartAnchor {
+    fn reset_run(&mut self) {
+        self.identity = None;
+        self.button = None;
+        self.sig = None;
+        self.stable = 0;
+        if self.anchor_ms.take().is_some() {
+            self.spent = true;
+        }
+    }
+
+    pub fn update(&mut self, i: &FirstStartInput) {
+        if !i.enabled {
+            // The default: nothing is tracked, nothing can anchor.
+            self.reset_run();
+            self.last_hb_ms = Some(i.now_ms);
+            self.blockers = vec!["flag_off"];
+            return;
+        }
+        // F5: a battle anchor, once seen, closes this path for the run.
+        if i.battle_anchor {
+            self.spent = true;
+        }
+        let mut b: Vec<&'static str> = Vec::new();
+        // Hard conditions: any failure drops the run (and spends an
+        // established anchor).
+        if i.now_ms >= POPUP_EXPIRES_MS {
+            b.push("expired");
+        }
+        if self.spent {
+            b.push("run_spent");
+        }
+        if i.battle_anchor {
+            b.push("battle_anchor_owns_the_popup");
+        }
+        if i.profile != Some(1) {
+            b.push("not_profile_1");
+        }
+        if !i.slot_root_detected {
+            b.push("save_folder_not_detected");
+        }
+        match (i.raid_mtime_ms, i.identity) {
+            (None, _) => b.push("raid_file_missing"),
+            (Some(m), Some((_, created))) => {
+                if m <= u128::from(created) {
+                    b.push("raid_not_written_after_game_start");
+                }
+                if m > i.now_ms || i.now_ms - m > POPUP_FIRST_START_RAID_MAX_AGE_MS {
+                    b.push("raid_not_within_30_min");
+                }
+            }
+            (Some(_), None) => {}
+        }
+        if i.identity.is_none() {
+            b.push("no_game_identity");
+        }
+        if !i.others_quiet_since_game_start {
+            b.push("other_slots_not_quiet_since_game_start");
+        }
+        // The popup reading itself.
+        let popup_ok = i.screen == "popup" && i.button.is_some() && i.sig.is_some();
+        if i.screen != "popup" {
+            b.push("not_popup_screen");
+        } else if !popup_ok {
+            b.push("popup_button_or_state_unknown");
+        }
+        if !b.is_empty() {
+            self.reset_run();
+            self.last_hb_ms = Some(i.now_ms);
+            self.blockers = b;
+            return;
+        }
+        // Stability: continuity with the previous heartbeat.
+        let gap_ok = self
+            .last_hb_ms
+            .is_some_and(|t| i.now_ms >= t && i.now_ms - t <= POPUP_MAX_GAP_MS);
+        let same = self.stable > 0
+            && gap_ok
+            && self.identity == i.identity
+            && self.button == i.button
+            && self.sig == i.sig;
+        self.last_hb_ms = Some(i.now_ms);
+        if same {
+            self.stable = self.stable.saturating_add(1);
+        } else {
+            // A run that was anchored and broke is spent; a run that never
+            // got there simply starts again.
+            if self.anchor_ms.take().is_some() {
+                self.spent = true;
+                self.reset_run();
+                self.blockers = vec!["run_spent"];
+                return;
+            }
+            self.identity = i.identity;
+            self.button = i.button;
+            self.sig = i.sig;
+            self.stable = 1;
+        }
+        if self.stable >= POPUP_FIRST_START_STREAK {
+            self.anchor_ms.get_or_insert(i.now_ms);
+            self.blockers.clear();
+        } else {
+            self.blockers = vec!["popup_not_stable_long_enough"];
+        }
+    }
+
+    /// When the anchor was established; `Some` only while every condition
+    /// still holds.
+    pub fn anchor_ms(&self) -> Option<u128> {
+        self.anchor_ms
+    }
+    /// The process the anchor was taken for.
+    pub fn identity(&self) -> Option<GameIdentity> {
+        self.anchor_ms.and(self.identity)
+    }
+    /// Consecutive stable popup heartbeats.
+    pub fn stable(&self) -> u32 {
+        self.stable
+    }
+    /// Why there is no anchor now (reporting only; empty with an anchor).
+    pub fn blockers(&self) -> &[&'static str] {
+        &self.blockers
+    }
+    /// The anchor was established and lost: no further `process_save`
+    /// anchor in this advisor run.
+    pub fn spent(&self) -> bool {
+        self.spent
+    }
+}
+
 /// Inputs of the popup-dismiss gate.
 #[derive(Debug)]
 pub struct PopupGate {
@@ -198,7 +441,11 @@ pub struct PopupGate {
     /// The registry's verified flag for that button.
     pub button_verified: bool,
     pub streak: u32,
+    /// Which anchor carries the popup (`anchor_ms` belongs to it).
+    pub anchor_kind: Option<AnchorKind>,
     pub anchor_ms: Option<u128>,
+    /// Battle anchor: the episode began right after play. `process_save`:
+    /// true (the anchor itself covers the popup; see [`FirstStartAnchor`]).
     pub episode_ok: bool,
     /// The followed process still has the identity recorded at the anchor.
     pub identity_ok: bool,
@@ -225,7 +472,12 @@ pub fn popup_dismiss_blockers(g: &PopupGate) -> Vec<&'static str> {
     need(g.screen_is_popup, "not_popup_screen");
     need(g.button_known, "button_unknown");
     need(g.button_verified, "button_unverified");
-    need(g.streak >= POPUP_MIN_STREAK, "popup_streak");
+    need(
+        g.streak
+            >= g.anchor_kind
+                .map_or(POPUP_MIN_STREAK, AnchorKind::min_streak),
+        "popup_streak",
+    );
     need(g.anchor_ms.is_some(), "no_anchor_chain");
     need(
         g.anchor_ms
@@ -233,7 +485,9 @@ pub fn popup_dismiss_blockers(g: &PopupGate) -> Vec<&'static str> {
         "anchor_too_old",
     );
     need(g.episode_ok, "episode_not_after_play");
-    need(g.identity_ok, "game_process_changed");
+    // Named for what it checks: the live process identity is unread or is
+    // not the one recorded with the anchor (it also fails with no anchor).
+    need(g.identity_ok, "game_identity_unconfirmed");
     need(g.raid_present, "raid_file_missing");
     need(g.slot_root_detected, "save_folder_not_detected");
     need(g.other_slots_quiet, "other_slots_not_quiet");
@@ -257,6 +511,7 @@ mod tests {
             button_known: true,
             button_verified: true,
             streak: 5,
+            anchor_kind: Some(AnchorKind::Battle),
             anchor_ms: Some(1_000_000_000_000 - 60_000),
             episode_ok: true,
             identity_ok: true,
@@ -287,6 +542,13 @@ mod tests {
             ("button_unverified", Box::new(|g| g.button_verified = false)),
             ("popup_streak", Box::new(|g| g.streak = 4)),
             (
+                "popup_streak",
+                Box::new(|g| {
+                    g.anchor_kind = Some(AnchorKind::ProcessSave);
+                    g.streak = POPUP_FIRST_START_STREAK - 1;
+                }),
+            ),
+            (
                 "anchor_too_old",
                 Box::new(|g| g.anchor_ms = Some(g.now_ms - POPUP_ANCHOR_WINDOW_MS - 1)),
             ),
@@ -295,7 +557,10 @@ mod tests {
                 Box::new(|g| g.anchor_ms = Some(g.now_ms + 1)),
             ),
             ("episode_not_after_play", Box::new(|g| g.episode_ok = false)),
-            ("game_process_changed", Box::new(|g| g.identity_ok = false)),
+            (
+                "game_identity_unconfirmed",
+                Box::new(|g| g.identity_ok = false),
+            ),
             ("raid_file_missing", Box::new(|g| g.raid_present = false)),
             (
                 "save_folder_not_detected",
@@ -501,5 +766,374 @@ mod tests {
         assert!(!c.episode_ok());
         c.update(&hb(6_000, "popup", false, false, Some(ID)));
         assert!(c.episode_ok());
+    }
+
+    #[test]
+    fn a_process_save_popup_needs_the_longer_streak_and_a_battle_one_does_not() {
+        let mut g = open();
+        g.anchor_kind = Some(AnchorKind::ProcessSave);
+        g.streak = POPUP_FIRST_START_STREAK;
+        assert!(popup_dismiss_blockers(&g).is_empty());
+        g.streak = 5;
+        assert_eq!(popup_dismiss_blockers(&g), vec!["popup_streak"]);
+        let mut g = open();
+        g.streak = 5;
+        assert!(popup_dismiss_blockers(&g).is_empty());
+    }
+
+    // ---- D-076: the process_save anchor -------------------------------------
+
+    use crate::screen::PopupButton;
+
+    const GAME: GameIdentity = (4242, 1_000);
+    const T0: u128 = 5_000_000;
+
+    fn fsi(now: u128) -> FirstStartInput<'static> {
+        FirstStartInput {
+            enabled: true,
+            now_ms: now,
+            screen: "popup",
+            button: Some(PopupButton::Close),
+            sig: Some(77),
+            identity: Some(GAME),
+            battle_anchor: false,
+            profile: Some(1),
+            raid_mtime_ms: Some(T0 - 60_000),
+            slot_root_detected: true,
+            others_quiet_since_game_start: true,
+        }
+    }
+
+    /// `n` heartbeats 2 s apart starting at `T0`; returns the next time.
+    fn run(a: &mut FirstStartAnchor, n: u32) -> u128 {
+        let mut t = T0;
+        for _ in 0..n {
+            a.update(&fsi(t));
+            t += 2_000;
+        }
+        t
+    }
+
+    #[test]
+    fn the_anchor_appears_with_the_15th_stable_heartbeat_and_not_before() {
+        let mut a = FirstStartAnchor::default();
+        run(&mut a, POPUP_FIRST_START_STREAK - 1);
+        assert_eq!(a.anchor_ms(), None);
+        assert_eq!(a.stable(), POPUP_FIRST_START_STREAK - 1);
+        assert_eq!(a.blockers(), ["popup_not_stable_long_enough"]);
+        let t = T0 + 14 * 2_000;
+        a.update(&fsi(t));
+        assert_eq!(a.anchor_ms(), Some(t));
+        assert_eq!(a.identity(), Some(GAME));
+        assert!(a.blockers().is_empty());
+        // It stays (same time) while everything holds.
+        a.update(&fsi(t + 2_000));
+        assert_eq!(a.anchor_ms(), Some(t));
+        assert!(!a.spent());
+    }
+
+    #[test]
+    fn the_flag_off_never_anchors() {
+        let mut a = FirstStartAnchor::default();
+        let mut t = T0;
+        for _ in 0..40 {
+            let mut i = fsi(t);
+            i.enabled = false;
+            a.update(&i);
+            t += 2_000;
+        }
+        assert_eq!(a.anchor_ms(), None);
+        assert_eq!(a.stable(), 0);
+        assert_eq!(a.blockers(), ["flag_off"]);
+    }
+
+    #[test]
+    fn every_hard_condition_blocks_by_name() {
+        type M = (&'static str, Box<dyn Fn(&mut FirstStartInput)>);
+        let cases: Vec<M> = vec![
+            (
+                "battle_anchor_owns_the_popup",
+                Box::new(|i| i.battle_anchor = true),
+            ),
+            ("not_profile_1", Box::new(|i| i.profile = Some(0))),
+            (
+                "expired",
+                Box::new(|i| {
+                    i.now_ms = POPUP_EXPIRES_MS;
+                    i.raid_mtime_ms = Some(i.now_ms - 60_000);
+                }),
+            ),
+            ("not_profile_1", Box::new(|i| i.profile = None)),
+            (
+                "save_folder_not_detected",
+                Box::new(|i| i.slot_root_detected = false),
+            ),
+            ("raid_file_missing", Box::new(|i| i.raid_mtime_ms = None)),
+            // Written before the game process started (and equal).
+            (
+                "raid_not_written_after_game_start",
+                Box::new(|i| i.raid_mtime_ms = Some(999)),
+            ),
+            (
+                "raid_not_written_after_game_start",
+                Box::new(|i| i.raid_mtime_ms = Some(1_000)),
+            ),
+            (
+                "raid_not_within_30_min",
+                Box::new(|i| {
+                    i.raid_mtime_ms = Some(i.now_ms - POPUP_FIRST_START_RAID_MAX_AGE_MS - 1)
+                }),
+            ),
+            (
+                "raid_not_within_30_min",
+                Box::new(|i| i.raid_mtime_ms = Some(i.now_ms + 1)),
+            ),
+            ("no_game_identity", Box::new(|i| i.identity = None)),
+            (
+                "other_slots_not_quiet_since_game_start",
+                Box::new(|i| i.others_quiet_since_game_start = false),
+            ),
+            ("not_popup_screen", Box::new(|i| i.screen = "none")),
+            ("not_popup_screen", Box::new(|i| i.screen = "unknown")),
+            ("not_popup_screen", Box::new(|i| i.screen = "combat")),
+            (
+                "popup_button_or_state_unknown",
+                Box::new(|i| i.button = None),
+            ),
+            ("popup_button_or_state_unknown", Box::new(|i| i.sig = None)),
+        ];
+        for (want, f) in cases {
+            // From the start: never anchors.
+            let mut a = FirstStartAnchor::default();
+            let mut t = T0;
+            for _ in 0..30 {
+                let mut i = fsi(t);
+                f(&mut i);
+                a.update(&i);
+                t += 2_000;
+            }
+            assert_eq!(a.anchor_ms(), None, "{want}");
+            assert!(a.blockers().contains(&want), "{want}: {:?}", a.blockers());
+            // After an anchor exists: the failure drops it and SPENDS the run.
+            let mut a = FirstStartAnchor::default();
+            let t = run(&mut a, POPUP_FIRST_START_STREAK);
+            assert!(a.anchor_ms().is_some(), "{want}");
+            let mut i = fsi(t);
+            f(&mut i);
+            a.update(&i);
+            assert_eq!(a.anchor_ms(), None, "{want}");
+            assert!(a.spent(), "{want}");
+            // Even a perfect 15 more heartbeats cannot re-anchor.
+            let mut t = t + 2_000;
+            for _ in 0..30 {
+                a.update(&fsi(t));
+                t += 2_000;
+            }
+            assert_eq!(a.anchor_ms(), None, "{want}: spent run");
+            assert!(a.blockers().contains(&"run_spent"), "{want}");
+        }
+    }
+
+    #[test]
+    fn the_raid_age_bound_is_inclusive_at_30_minutes() {
+        let mut a = FirstStartAnchor::default();
+        let mut t = T0;
+        for _ in 0..POPUP_FIRST_START_STREAK {
+            let mut i = fsi(t);
+            i.raid_mtime_ms = Some(t - POPUP_FIRST_START_RAID_MAX_AGE_MS);
+            a.update(&i);
+            t += 2_000;
+        }
+        // Exactly 30 min old on every heartbeat is still inside the bound.
+        assert!(a.anchor_ms().is_some());
+    }
+
+    #[test]
+    fn an_aging_raid_file_closes_the_anchor_for_good() {
+        let mut a = FirstStartAnchor::default();
+        let mtime = T0 - 60_000;
+        let mut t = T0;
+        for _ in 0..POPUP_FIRST_START_STREAK {
+            let mut i = fsi(t);
+            i.raid_mtime_ms = Some(mtime);
+            a.update(&i);
+            t += 2_000;
+        }
+        assert!(a.anchor_ms().is_some());
+        let mut i = fsi(mtime + POPUP_FIRST_START_RAID_MAX_AGE_MS + 1);
+        i.raid_mtime_ms = Some(mtime);
+        a.update(&i);
+        assert_eq!(a.anchor_ms(), None);
+        assert!(a.spent());
+    }
+
+    #[test]
+    fn an_unstable_popup_restarts_the_count() {
+        type M = (&'static str, Box<dyn Fn(&mut FirstStartInput)>);
+        // Each change happens once at the 10th heartbeat and then stays.
+        let cases: Vec<M> = vec![
+            (
+                "button",
+                Box::new(|i| i.button = Some(PopupButton::BottomCentre)),
+            ),
+            ("state signature", Box::new(|i| i.sig = Some(78))),
+            ("process id", Box::new(|i| i.identity = Some((4243, 1_000)))),
+            (
+                "process start",
+                Box::new(|i| i.identity = Some((4242, 1_500))),
+            ),
+        ];
+        for (why, f) in cases {
+            let mut a = FirstStartAnchor::default();
+            let mut t = T0;
+            for k in 0..(10 + POPUP_FIRST_START_STREAK - 1) {
+                let mut i = fsi(t);
+                if k >= 10 {
+                    f(&mut i);
+                }
+                a.update(&i);
+                t += 2_000;
+            }
+            // 10 old + 14 new: still short of 15 in a row.
+            assert_eq!(a.anchor_ms(), None, "{why}");
+            assert_eq!(a.stable(), POPUP_FIRST_START_STREAK - 1, "{why}");
+            let mut i = fsi(t);
+            f(&mut i);
+            a.update(&i);
+            assert!(
+                a.anchor_ms().is_some(),
+                "{why}: 15 in a row after the change"
+            );
+        }
+    }
+
+    #[test]
+    fn a_none_a_gap_or_another_screen_inside_the_streak_restarts_it() {
+        for why in ["none", "unknown", "dungeon_explore", "gap"] {
+            let mut a = FirstStartAnchor::default();
+            let mut t = run(&mut a, 10);
+            if why == "gap" {
+                t += 1_001; // 3001 ms since the last heartbeat
+            } else {
+                let mut i = fsi(t);
+                i.screen = match why {
+                    "none" => "none",
+                    "unknown" => "unknown",
+                    _ => "dungeon_explore",
+                };
+                a.update(&i);
+                assert_eq!(a.stable(), 0, "{why}");
+                t += 2_000;
+            }
+            for _ in 0..(POPUP_FIRST_START_STREAK - 1) {
+                a.update(&fsi(t));
+                t += 2_000;
+            }
+            assert_eq!(a.anchor_ms(), None, "{why}");
+            a.update(&fsi(t));
+            assert!(a.anchor_ms().is_some(), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_established_anchor_is_spent_when_the_popup_ends_so_a_second_popup_never_anchors() {
+        let mut a = FirstStartAnchor::default();
+        let t = run(&mut a, POPUP_FIRST_START_STREAK);
+        assert!(a.anchor_ms().is_some());
+        // The popup goes away (clicked or closed by hand).
+        let mut i = fsi(t);
+        i.screen = "dungeon_explore";
+        a.update(&i);
+        assert_eq!(a.anchor_ms(), None);
+        assert!(a.spent());
+        // A later popup, however stable, is not anchored by this path.
+        let mut t = t + 2_000;
+        for _ in 0..40 {
+            a.update(&fsi(t));
+            t += 2_000;
+        }
+        assert_eq!(a.anchor_ms(), None);
+        assert_eq!(a.identity(), None);
+    }
+
+    #[test]
+    fn a_popup_that_never_reached_the_anchor_does_not_spend_the_run() {
+        let mut a = FirstStartAnchor::default();
+        let t = run(&mut a, 10);
+        let mut i = fsi(t);
+        i.screen = "dungeon_explore";
+        a.update(&i);
+        assert!(!a.spent());
+        let mut t = t + 2_000;
+        for _ in 0..POPUP_FIRST_START_STREAK {
+            a.update(&fsi(t));
+            t += 2_000;
+        }
+        assert!(a.anchor_ms().is_some());
+    }
+
+    #[test]
+    fn a_battle_anchor_closes_the_path_for_the_rest_of_the_run() {
+        // F5: the path serves only a popup that was up before any play.
+        let mut a = FirstStartAnchor::default();
+        let mut t = T0;
+        for _ in 0..30 {
+            let mut i = fsi(t);
+            i.battle_anchor = true;
+            a.update(&i);
+            t += 2_000;
+        }
+        assert_eq!(a.anchor_ms(), None);
+        assert!(a.spent());
+        // The battle chain breaks later; a clean, stable popup is still
+        // refused by this path.
+        for _ in 0..40 {
+            a.update(&fsi(t));
+            t += 2_000;
+        }
+        assert_eq!(a.anchor_ms(), None);
+        assert!(a.blockers().contains(&"run_spent"));
+    }
+
+    #[test]
+    fn a_single_battle_anchor_heartbeat_between_popups_spends_the_run() {
+        let mut a = FirstStartAnchor::default();
+        let mut t = run(&mut a, 10);
+        let mut i = fsi(t);
+        i.battle_anchor = true;
+        i.screen = "combat";
+        a.update(&i);
+        assert!(a.spent());
+        t += 2_000;
+        for _ in 0..POPUP_FIRST_START_STREAK + 5 {
+            a.update(&fsi(t));
+            t += 2_000;
+        }
+        assert_eq!(a.anchor_ms(), None);
+    }
+
+    #[test]
+    fn the_latch_is_off_in_the_shipped_code_and_gates_the_listing() {
+        // Flip this assertion together with the reviewed change that sets
+        // the latch (after E7 is recorded and reviewed).
+        assert!(!std::hint::black_box(POPUP_FIRST_START_LATCH));
+        // effective = flag AND latch; the listing needs a popup, no battle
+        // anchor and an unexpired trial.
+        assert!(first_start_listing_allowed(true, true, false, T0));
+        assert!(!first_start_listing_allowed(false, true, false, T0));
+        assert!(!first_start_listing_allowed(true, false, false, T0));
+        assert!(!first_start_listing_allowed(true, true, true, T0));
+        assert!(!first_start_listing_allowed(
+            true,
+            true,
+            false,
+            POPUP_EXPIRES_MS
+        ));
+        assert!(first_start_listing_allowed(
+            true,
+            true,
+            false,
+            POPUP_EXPIRES_MS - 1
+        ));
     }
 }

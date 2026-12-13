@@ -89,6 +89,7 @@ $actLog = Join-Path $watch "actions.log"
 $script:popup = ($a -eq "popup-dismiss")
 $script:popupPt = $null
 $script:popupSince = [int64]0
+$script:popupKind = ""
 $script:noopRetry = $false
 $script:hb = $null
 $script:procStartMs = [int64]0
@@ -156,17 +157,23 @@ function Heartbeat {
     $gp = @(Get-Process -Name Darkest -ErrorAction SilentlyContinue)
     if ($gp.Count -ne 1) { Fail "popup-dismiss: expected exactly one Darkest process" }
     $gpStart = [DateTimeOffset]::new($gp[0].StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
-    $why = Test-PopupDismissGate (ActLines) $j (NowMs) $own ([int]$gp[0].Id) ([int64]$gpStart)
+    # D-076: the advisor process's OS start time (not the heartbeat's claim)
+    # bounds the one-click-per-run rule of the process_save path.
+    $advP0 = Get-Process -Id ([int]$j.pid) -ErrorAction SilentlyContinue
+    if (-not $advP0 -or $advP0.Name -ne "dd-advisor") { Fail "popup-dismiss: heartbeat process is not a running dd-advisor" }
+    $advStart = [DateTimeOffset]::new($advP0.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+    $why = Test-PopupDismissGate (ActLines) $j (NowMs) $own ([int]$gp[0].Id) ([int64]$gpStart) ([int64]$advStart)
     if ($why) { Fail "popup-dismiss refused: $why" }
     $pt = Get-PopupPoint $j
     if ($script:intent) {
       # The re-check right before the click: the button and the popup
       # episode must be exactly what POPUP_INTENT logged (M1).
-      $why = Test-PopupRecheck $j $script:popupPt $script:popupSince ([int]$gp[0].Id) ([int64]$gpStart)
+      $why = Test-PopupRecheck $j $script:popupPt $script:popupSince ([int]$gp[0].Id) ([int64]$gpStart) $script:popupKind
       if ($why) { Fail "popup-dismiss: $why" }
     } else {
       $script:popupPt = $pt
       $script:popupSince = [int64]$j.popup_since_ms
+      $script:popupKind = Get-PopupAnchorKind $j
     }
     $script:hb = $j
   }
@@ -324,7 +331,7 @@ if ($a -ne "shot") {
   # whether this call is a D-066 retry (noop.ps1 reads them back).
   $sig = if ($script:hb -and $script:hb.state_sig) { $script:hb.state_sig } else { "none" }
   if ($script:popup) {
-    $intentLine = "POPUP_INTENT popup_since=$($script:popupSince) x=$($script:popupPt[0]) y=$($script:popupPt[1]) label=$name reason=$($r -replace '[\r\n]', ' ')"
+    $intentLine = "POPUP_INTENT popup_since=$($script:popupSince) anchor=$($script:popupKind) x=$($script:popupPt[0]) y=$($script:popupPt[1]) label=$name reason=$($r -replace '[\r\n]', ' ')"
   } else {
   $intentLine = "INTENT $a first_click=$([bool]$script:firstClickUsed) x=$x y=$y x2=$x2 y2=$y2 slot_live=$([bool]($script:hb.slot_live -eq $true)) agree=$([bool]($script:hb.agree -eq $true)) sig=$sig retry=$([int]$script:noopRetry) label=$name reason=$($r -replace '[\r\n]', ' ')"
   }
