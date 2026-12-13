@@ -148,6 +148,7 @@ fn empty_state() -> BattleState {
         items: [ItemStack::EMPTY; MAX_ITEM_SLOTS],
         surprise: 0,
         stall: StallState::default(),
+        affliction: crate::affliction::AfflictionState::default(),
         rng: Streams::from_seed(Seed::default()),
     }
 }

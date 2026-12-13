@@ -231,6 +231,9 @@ pub struct SimRules {
     /// Stall penalty numbers from `rules.json` (`stall_*` keys) and whether
     /// the model runs; off by default, see the `stall` module [unverified].
     pub stall: StallRules,
+    /// Affliction and virtue behaviour (act-outs, onset weights); off by
+    /// default, see the `affliction` module [unverified].
+    pub affliction: crate::affliction::AfflictionRules,
     /// Truncation after this many rounds [design].
     pub max_rounds: u16,
 }
@@ -296,6 +299,7 @@ impl SimRules {
                 accel_increment: 0,
                 accel_consecutive_increment: 0,
             },
+            affliction: crate::affliction::AfflictionRules::fallback(),
             max_rounds: 50,
         }
     }

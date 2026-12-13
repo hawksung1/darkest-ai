@@ -3,6 +3,7 @@
 //! Everything here works on `&Content` and `&mut BattleState` with fixed-size
 //! locals only: no heap allocation.
 
+use crate::affliction;
 use crate::content::{
     Cond, Content, MAX_MONSTER_SKILLS, MAX_SUMMON_TABLE, NONE16, Op, ResistKind, Side, StatKind,
 };
@@ -1483,6 +1484,11 @@ pub fn advance(c: &Content, s: &mut BattleState) {
         if s.has(slot, flag::STUNNED) {
             s.flags[slot] &= !flag::STUNNED;
             end_turn(c, s, slot);
+            continue;
+        }
+        // Affliction/virtue hook (A7a): onset sync and turn-start act-outs;
+        // a no-op unless `SimRules::affliction.enabled`.
+        if affliction::before_turn(c, s, slot) == affliction::TurnFlow::Done {
             continue;
         }
         if s.has(slot, flag::HERO) {
