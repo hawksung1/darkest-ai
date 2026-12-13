@@ -163,8 +163,19 @@ impl<'a> HeroView<'a> {
     }
 
     /// `actor.buff_group`: active buffs and debuffs.
+    ///
+    /// An empty list is ambiguous (no buff, or no readable group): use
+    /// [`HeroView::has_buff_group`] to tell them apart.
     pub fn buffs(&self) -> Vec<BuffView<'a>> {
         buffs_of(self.actor())
+    }
+
+    /// Whether the hero's `actor.buff_group` block exists in the save (an
+    /// empty block is present; a missing hero, actor or block is not). Only
+    /// then is an empty [`HeroView::buffs`] "no buffs" rather than
+    /// "unreadable" (CLAUDE.md rule 3).
+    pub fn has_buff_group(&self) -> bool {
+        self.actor().and_then(|a| a.object("buff_group")).is_some()
     }
 
     /// `quirks`: positive and negative quirks, keyed by quirk id.
@@ -294,4 +305,45 @@ pub fn party_heroes<'a>(raid: &RaidView<'a>, roster: &RosterView<'a>) -> Vec<Par
             hero: roster.hero(guid),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dson::{Node, Value};
+
+    fn obj(nodes: Vec<(&str, Value)>) -> Object {
+        Object {
+            nodes: nodes
+                .into_iter()
+                .map(|(name, value)| Node {
+                    name: name.to_owned(),
+                    value,
+                })
+                .collect(),
+        }
+    }
+
+    /// Synthetic hero objects: a present-but-empty `buff_group` is "no
+    /// buffs", a missing one (or a missing actor / hero) is unreadable.
+    #[test]
+    fn has_buff_group_tells_an_empty_group_from_a_missing_one() {
+        let with_empty = obj(vec![(
+            "actor",
+            Value::Object(obj(vec![("buff_group", Value::Object(Object::default()))])),
+        )]);
+        let without = obj(vec![(
+            "actor",
+            Value::Object(obj(vec![("current_hp", Value::Float(5.0))])),
+        )]);
+        let no_actor = obj(vec![("heroClass", Value::Str("syn".into()))]);
+        fn hero(root: Option<&Object>) -> HeroView<'_> {
+            HeroView { guid: 1, root }
+        }
+        assert!(hero(Some(&with_empty)).has_buff_group());
+        assert!(hero(Some(&with_empty)).buffs().is_empty());
+        assert!(!hero(Some(&without)).has_buff_group());
+        assert!(!hero(Some(&no_actor)).has_buff_group());
+        assert!(!hero(None).has_buff_group());
+    }
 }

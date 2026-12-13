@@ -84,6 +84,14 @@ pub enum StatKind {
     MaxHp,
 }
 
+impl StatKind {
+    /// This stat as one bit of a `u32` mask (see
+    /// [`crate::items::StateKnowledge::library_buff_stats`]).
+    pub const fn bit(self) -> u32 {
+        1u32 << (self as u32)
+    }
+}
+
 /// A stat change from a buff, before duration.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BuffDelta {
@@ -1668,6 +1676,14 @@ impl Builder<'_> {
                     "district_{name}_override exists in the data (Crimson Court); not modelled, the base effect is used [unverified]"
                 ));
             }
+            // Every buff operation came from a library `buff_ids` entry
+            // (none from an effect stat key): the buff is stored in a save
+            // under the library's own stat type, sub-type and amount.
+            let buff_ops = ed.ops[..ed.n_ops as usize]
+                .iter()
+                .filter(|o| matches!(o, Op::Buff { .. }))
+                .count();
+            let buffs_from_library = buff_ops > 0 && buff_ops == e.buff_ids.len();
             items.push(ItemDef {
                 id: name.clone(),
                 effect: idx,
@@ -1676,6 +1692,7 @@ impl Builder<'_> {
                 } else {
                     ItemTarget::Hero
                 },
+                buffs_from_library,
                 approximated: approximated
                     .into_iter()
                     .map(|a| format!("item {name}: {a}"))
@@ -2545,19 +2562,12 @@ impl Builder<'_> {
     }
 }
 
-/// Maps a buff entry to a stat change; `None` for stat types not modelled.
-/// The stat type names come from third-party notes [unverified].
-pub fn buff_delta(b: &dd_data::buffs::Buff) -> Option<BuffDelta> {
-    let amount = b.amount? as f32;
-    // `always`, or `stress_above` with a threshold in `rule_data.float`.
-    let stress_above = match b.rule_type.as_deref() {
-        None | Some("always") => None,
-        Some("stress_above") if b.is_false_rule != Some(true) => {
-            Some(b.rule_data.as_ref()?.float? as i16)
-        }
-        Some(_) => return None,
-    };
-    let stat = match (b.stat_type.as_deref()?, b.stat_sub_type.as_deref()?) {
+/// Maps a buff library `stat_type` / `stat_sub_type` pair to the stat the
+/// simulator models; `None` for pairs it does not model. Also used for the
+/// hero buffs read from the save, whose numeric `stat_type` the caller
+/// first turns into the library name (`dd_save` `SnapshotBuff::library_stat_type`).
+pub fn stat_kind_of(stat_type: &str, sub_type: &str) -> Option<StatKind> {
+    Some(match (stat_type, sub_type) {
         ("combat_stat_add", "attack_rating") => StatKind::Acc,
         ("combat_stat_add", "defense_rating") => StatKind::Dodge,
         ("combat_stat_add", "protection_rating") => StatKind::Prot,
@@ -2577,7 +2587,22 @@ pub fn buff_delta(b: &dd_data::buffs::Buff) -> Option<BuffDelta> {
         ("resolve_check_percent", _) => StatKind::VirtueChance,
         ("combat_stat_multiply", "max_hp") => StatKind::MaxHp,
         _ => return None,
+    })
+}
+
+/// Maps a buff entry to a stat change; `None` for stat types not modelled.
+/// The stat type names come from third-party notes [unverified].
+pub fn buff_delta(b: &dd_data::buffs::Buff) -> Option<BuffDelta> {
+    let amount = b.amount? as f32;
+    // `always`, or `stress_above` with a threshold in `rule_data.float`.
+    let stress_above = match b.rule_type.as_deref() {
+        None | Some("always") => None,
+        Some("stress_above") if b.is_false_rule != Some(true) => {
+            Some(b.rule_data.as_ref()?.float? as i16)
+        }
+        Some(_) => return None,
     };
+    let stat = stat_kind_of(b.stat_type.as_deref()?, b.stat_sub_type.as_deref()?)?;
     Some(BuffDelta {
         stat,
         amount,

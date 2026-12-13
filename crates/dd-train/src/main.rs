@@ -1,6 +1,7 @@
 //! `dd-train`: training binary (not shipped). See `docs/design/dd-brain.md`.
 //!
 //! ```text
+//! dd-train validate --before FILE --after FILE [--seeds N] [--json]   (offline sim check)
 //! dd-train <train|bc|ppo|eval> [options]
 //!   --out DIR            run directory (default runs/default)
 //!   --resume             continue from DIR/latest.ddck
@@ -61,6 +62,10 @@ fn usage() -> ! {
 }
 
 fn parse() -> Args {
+    if std::env::args().nth(1).as_deref() == Some("validate") {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(dd_train::validate::run_cli(&rest));
+    }
     let mut it = std::env::args().skip(1);
     let cmd = it.next().unwrap_or_else(|| usage());
     if !matches!(cmd.as_str(), "train" | "bc" | "ppo" | "eval") {

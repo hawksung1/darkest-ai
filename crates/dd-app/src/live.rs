@@ -12,10 +12,13 @@
 //! points, class, equipment ranks or skill levels, an unknown monster, or an
 //! initiative order that does not resolve to one acting hero gives no advice
 //! ([`AdviceStatus`] says why). What the simulator state leaves out on
-//! purpose is listed in [`LiveState::omitted`] and shown as a HUD note: buffs
-//! and debuffs, monster skill cooldowns, bleed/blight, marks, guards, quirks
-//! and trinkets are **not** copied from the save in this version, so the
-//! numbers are for a simplified fight.
+//! purpose is listed in [`LiveState::omitted`] and shown as a HUD note:
+//! monster buffs and debuffs, monster skill cooldowns, monster bleed/blight,
+//! marks and guards are **not** copied from the save in this version, so the
+//! numbers are for a simplified fight. The heroes' own buffs are copied when
+//! the save entry maps to a modelled stat with a readable duration
+//! ([`read_hero_effects`]); their bleed/blight stay unread until the entry
+//! numbers are confirmed (`dd_save::views::DOT_STAT_TYPES_CONFIRMED`).
 //!
 //! Turn order (`docs/research/save-timing-experiment.md` 2 and 4): the game
 //! writes the raid once after every actor's action; `currentturn` is the
@@ -35,8 +38,10 @@ use dd_save::views::{
 };
 use dd_save::{Document, ProfileSelector, SaveFolder, SaveKind};
 use dd_sim::content::{HeroRuleFacts, TraitDef};
+use dd_sim::content::{StatKind, stat_kind_of};
+use dd_sim::items::StateKnowledge;
 use dd_sim::sim::push_buff;
-use dd_sim::state::{BuffInst, PERMANENT};
+use dd_sim::state::{BuffInst, Dot, MAX_DOTS, PERMANENT};
 use dd_sim::state::{MAX_QUEUE, NO_SLOT, SIDE, TORCH_MAX, flag};
 use dd_sim::{BattleState, Content, HeroSpec, Outcome, Scenario, compile};
 use dd_ui::{HudModel, Message};
@@ -165,6 +170,14 @@ pub struct LiveState {
     /// Inventory entries excluded from the action space, one line each (full
     /// detail for the log; the HUD only gets the labels in `omitted`).
     pub omitted_items: Vec<String>,
+    /// What the save showed of the heroes' effects when the items were
+    /// installed: the legality of a cure, a debuff clear or a buff item
+    /// was decided with exactly this (see [`read_hero_effects`]).
+    pub item_state: StateKnowledge,
+    /// Save entries of the heroes that were not copied into the state, one
+    /// line per kind with its count (stat type and library id, never
+    /// player text); logged as `omitted_effects`.
+    pub effects_not_read: Vec<String>,
 }
 
 /// A hero's maximum HP from the class/armour `base`: the max HP
@@ -286,6 +299,221 @@ pub fn inventory_entries(snap: &BattleSnapshot) -> Option<InventoryRead> {
     Some(read)
 }
 
+/// Stats a hero's buff entry in the save can show with a settled stat type
+/// (`2` add, `3` multiply, `11` resistance; see
+/// `dd_save::views::SnapshotBuff::library_stat_type`): the stats an item's
+/// library buff can be checked against. Max HP is applied through the max
+/// HP path, the stats with unsettled numbers (stress received, heal
+/// received, crit received, virtue chance) are not here, and neither are the
+/// resistances whose sub-type text no fixture shows (`debuff`, `move`,
+/// `death_blow`, `disease`; only `stun`, `bleed`, `poison` are seen): they
+/// can still enter the state by library name but never count as known.
+const SAVE_OBSERVABLE_STATS: [StatKind; 10] = [
+    StatKind::Acc,
+    StatKind::Dodge,
+    StatKind::Prot,
+    StatKind::Spd,
+    StatKind::Crit,
+    StatKind::DmgLow,
+    StatKind::DmgHigh,
+    StatKind::ResStun,
+    StatKind::ResBlight,
+    StatKind::ResBleed,
+];
+
+/// What the save shows of the party's own effects (bleed/blight and buffs),
+/// per hero in `party.heroes` order, and what of it may be called known.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HeroEffects {
+    /// Bleed stacks per hero (at most [`MAX_DOTS`]).
+    pub bleed: Vec<Vec<Dot>>,
+    /// Blight stacks per hero.
+    pub blight: Vec<Vec<Dot>>,
+    /// Buffs per hero that map to a modelled stat with a readable
+    /// duration.
+    pub buffs: Vec<Vec<BuffInst>>,
+    /// Every hero's bleed and blight are read: all buff groups present, the
+    /// entry numbers confirmed, no entry of the damage-over-time numbers
+    /// left unread, no more stacks than the state holds.
+    pub dots_known: bool,
+    /// Bit set ([`StatKind::bit`]) of the stats whose buffs are known on
+    /// every hero: all buff groups present and every entry of that stat
+    /// readable. Empty when any group is missing or an entry is unreadable
+    /// beyond one stat.
+    pub library_stats: u32,
+    /// Entries not copied into the state, one short line each (stat type
+    /// and id, never player text) for the advice log.
+    pub not_read: Vec<String>,
+    /// How many entries were copied (buffs and damage-over-time stacks).
+    pub read: usize,
+}
+
+/// Reads the heroes' bleed/blight and buffs from the snapshot (roster
+/// actors' `buff_group`). Only mappings settled by the repo's fixtures are
+/// used: numeric stat types 2, 3 and 11 become the library's names and then
+/// the simulator's stats, a duration is read by
+/// `dd_save::views::SnapshotBuff::span`, a conditional entry is not
+/// evaluated. Damage-over-time entries (numbers 4 and 5) are read only when
+/// `dot_mapping_confirmed` (`dd_save::views::DOT_STAT_TYPES_CONFIRMED`).
+/// Nothing unreadable is defaulted: it is listed in
+/// [`HeroEffects::not_read`] and withdraws the knowledge it would have
+/// given.
+pub fn read_hero_effects(snap: &BattleSnapshot, dot_mapping_confirmed: bool) -> HeroEffects {
+    let n = snap.heroes.len();
+    let mut out = HeroEffects {
+        bleed: vec![Vec::new(); n],
+        blight: vec![Vec::new(); n],
+        buffs: vec![Vec::new(); n],
+        ..HeroEffects::default()
+    };
+    let mut skipped: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let all_groups = snap.heroes.iter().all(|h| h.buffs_read);
+    let mut dots_ok = all_groups && dot_mapping_confirmed;
+    let mut stats_known: u32 = if all_groups {
+        SAVE_OBSERVABLE_STATS.iter().fold(0, |m, k| m | k.bit())
+    } else {
+        0
+    };
+    for (i, h) in snap.heroes.iter().enumerate() {
+        if !h.buffs_read {
+            *skipped
+                .entry("buff group missing from the save".to_owned())
+                .or_default() += 1;
+        }
+        for b in &h.buffs {
+            let label = format!(
+                "buff type {} id {}",
+                b.stat_type
+                    .map_or_else(|| "?".to_owned(), |t| t.to_string()),
+                b.id.as_deref().filter(|x| !x.is_empty()).unwrap_or("-")
+            );
+            // Damage over time.
+            if let Some(kind) = b.dot_kind() {
+                if !dot_mapping_confirmed {
+                    *skipped
+                        .entry(format!("{label}: damage over time, kind not confirmed"))
+                        .or_default() += 1;
+                    continue;
+                }
+                let stacks = match kind {
+                    dd_save::views::DotKind::Bleed => &mut out.bleed[i],
+                    dd_save::views::DotKind::Blight => &mut out.blight[i],
+                };
+                let amount = b
+                    .amount
+                    .filter(|a| a.is_finite() && *a >= 1.0 && *a <= f32::from(i16::MAX))
+                    .map(|a| a.round() as i16);
+                let rounds = match b.span() {
+                    Some(dd_save::views::BuffSpan::Rounds(r)) => Some(r),
+                    _ => None,
+                };
+                match (amount, rounds) {
+                    (Some(amount), Some(rounds)) if stacks.len() < MAX_DOTS => {
+                        stacks.push(Dot { amount, rounds });
+                        out.read += 1;
+                    }
+                    _ => {
+                        dots_ok = false;
+                        *skipped
+                            .entry(format!("{label}: damage over time unreadable or too many"))
+                            .or_default() += 1;
+                    }
+                }
+                continue;
+            }
+            // Entries with a damage-over-time number that are not in the
+            // confirmed shape (a mod's buff, a library id) cannot be
+            // classified: the heroes' dots are then unknown.
+            if matches!(
+                b.stat_type,
+                Some(dd_save::views::STAT_TYPE_DOT_BLEED | dd_save::views::STAT_TYPE_DOT_BLIGHT)
+            ) {
+                dots_ok = false;
+                *skipped
+                    .entry(format!(
+                        "{label}: damage-over-time number outside the known shape"
+                    ))
+                    .or_default() += 1;
+                continue;
+            }
+            // Stat changes.
+            let Some(lib_type) = b.library_stat_type() else {
+                if b.stat_type.is_none() {
+                    // An entry that cannot even be classified: no buff
+                    // knowledge at all.
+                    stats_known = 0;
+                }
+                *skipped
+                    .entry(format!("{label}: stat type not settled"))
+                    .or_default() += 1;
+                continue;
+            };
+            let Some(sub) = b.stat_sub_type.as_deref() else {
+                stats_known = 0;
+                *skipped
+                    .entry(format!("{label}: sub-type unreadable"))
+                    .or_default() += 1;
+                continue;
+            };
+            let Some(stat) = stat_kind_of(lib_type, sub) else {
+                *skipped
+                    .entry(format!("{label}: stat {sub} not modelled"))
+                    .or_default() += 1;
+                continue;
+            };
+            if stat == StatKind::MaxHp {
+                // Applied through the max HP path.
+                continue;
+            }
+            if !b.is_unconditional() {
+                // A conditional entry (or one whose rule is unreadable) is
+                // not evaluated, so whether this stat's buff is active now
+                // cannot be told: the stat is no longer known (rule 3).
+                stats_known &= !stat.bit();
+                let why = if b.rule.is_none() {
+                    "rule unreadable"
+                } else {
+                    "conditional (rule not evaluated)"
+                };
+                *skipped
+                    .entry(format!("{label}: {why}, stat {sub} unknown"))
+                    .or_default() += 1;
+                continue;
+            }
+            let amount = b.amount.filter(|a| a.is_finite());
+            let rounds = match b.span() {
+                Some(dd_save::views::BuffSpan::Rounds(r)) => Some(r),
+                Some(dd_save::views::BuffSpan::WholeBattle) => Some(PERMANENT),
+                None => None,
+            };
+            match (amount, rounds) {
+                (Some(amount), Some(rounds)) => {
+                    out.buffs[i].push(BuffInst {
+                        stat,
+                        amount,
+                        rounds,
+                        stress_above: i16::MIN,
+                    });
+                    out.read += 1;
+                }
+                _ => {
+                    stats_known &= !stat.bit();
+                    *skipped
+                        .entry(format!("{label}: amount or duration unreadable"))
+                        .or_default() += 1;
+                }
+            }
+        }
+    }
+    out.dots_known = dots_ok;
+    out.library_stats = stats_known;
+    out.not_read = skipped
+        .into_iter()
+        .map(|(line, n)| if n > 1 { format!("{line} x{n}") } else { line })
+        .collect();
+    out
+}
+
 /// Builds the decision state for the hero at `party_index` (who must be the
 /// next actor). Every required value must be readable; nothing is defaulted.
 pub fn battle_state(
@@ -304,6 +532,30 @@ pub fn battle_state_with(
     snap: &BattleSnapshot,
     party_index: usize,
     allow_screen_actor: bool,
+) -> Result<LiveState, String> {
+    battle_state_with_dot_mapping(
+        c,
+        snap,
+        party_index,
+        allow_screen_actor,
+        dd_save::views::DOT_STAT_TYPES_CONFIRMED,
+    )
+}
+
+/// [`battle_state_with`] with the switch for the damage-over-time entry
+/// numbers spelled out: only when `dot_mapping_confirmed` is true are the
+/// heroes' bleed and blight read from the save (and cures made legal by
+/// them). The live paths always pass
+/// `dd_save::views::DOT_STAT_TYPES_CONFIRMED`; this exists so the confirmed
+/// path is tested and the one-line flip (after the measurement E-DOT in
+/// `docs/phase0-recon.md`) changes nothing else.
+#[doc(hidden)]
+pub fn battle_state_with_dot_mapping(
+    c: &Content,
+    snap: &BattleSnapshot,
+    party_index: usize,
+    allow_screen_actor: bool,
+    dot_mapping_confirmed: bool,
 ) -> Result<LiveState, String> {
     if snap.heroes.is_empty() || snap.heroes.len() > SIDE {
         return Err(format!("{} heroes in the party", snap.heroes.len()));
@@ -390,22 +642,6 @@ pub fn battle_state_with(
     };
     let compiled = compile(c, &sc, false).map_err(|e| format!("simulator: {e}"))?;
     let mut s = compiled.template;
-    // Combat items (D-071): the party inventory from the save; only items
-    // whose effect is verified enter the action space, the rest is
-    // excluded and reported in `omitted` (never approximated). A missing
-    // inventory block is "unreadable", not "empty".
-    let inventory = inventory_entries(snap);
-    let item_report = match &inventory {
-        Some(r) => dd_sim::items::install_with(
-            c,
-            &mut s,
-            &r.entries,
-            // The save reading provides neither dots nor buffs: a supply
-            // that is only legal given them is excluded with a reason.
-            dd_sim::items::StateKnowledge::NONE,
-        ),
-        None => dd_sim::items::ItemReport::default(),
-    };
     for (h, spec_slot) in snap.heroes.iter().zip(0usize..) {
         if h.stunned.is_some_and(|v| v > 0) {
             s.flags[spec_slot] |= flag::STUNNED;
@@ -465,6 +701,55 @@ pub fn battle_state_with(
             }
         }
     }
+    // The heroes' own bleed/blight and buffs from the save (roster actors):
+    // what maps to a modelled stat with a readable duration enters the
+    // state; what could not be mapped stays out and limits what the item
+    // legality may assume known.
+    let effects = read_hero_effects(snap, dot_mapping_confirmed);
+    let mut buffs_overflow = false;
+    for spec_slot in 0..snap.heroes.len() {
+        let i = spec_slot;
+        for (n, d) in effects.bleed[i].iter().enumerate() {
+            s.bleed[spec_slot][n] = *d;
+        }
+        for (n, d) in effects.blight[i].iter().enumerate() {
+            s.blight[spec_slot][n] = *d;
+        }
+        let free = s.buffs[spec_slot].iter().filter(|b| b.is_none()).count();
+        if effects.buffs[i].len() > free {
+            // The state's buff list is full (the hero's traits take slots):
+            // an entry replaces another or is dropped.
+            buffs_overflow = true;
+        }
+        for b in &effects.buffs[i] {
+            push_buff(&mut s, spec_slot, *b);
+        }
+    }
+    // A hero whose buff list overflowed lost entries: nothing about buffs
+    // may then be called known.
+    let item_state = StateKnowledge {
+        dots: effects.dots_known,
+        buffs: false,
+        library_buff_stats: if buffs_overflow || s.buffs_dropped > 0 {
+            0
+        } else {
+            effects.library_stats
+        },
+    };
+    // Combat items (D-071): the party inventory from the save; only items
+    // whose effect is verified enter the action space, the rest is
+    // excluded and reported in `omitted` (never approximated). A missing
+    // inventory block is "unreadable", not "empty".
+    let inventory = inventory_entries(snap);
+    let item_report = match &inventory {
+        Some(r) => dd_sim::items::install_with(
+            c, &mut s, &r.entries,
+            // Only what the save showed: a supply that is legal only given
+            // state that stayed unknown is excluded with a reason.
+            item_state,
+        ),
+        None => dd_sim::items::ItemReport::default(),
+    };
     let mode_hp = c.monster_max_hp_modifier(snap.game_mode.as_deref());
     for (i, (e, class, hp)) in enemies.iter().enumerate() {
         let slot = SIDE + i;
@@ -527,7 +812,22 @@ pub fn battle_state_with(
     s.queue_pos = 0;
     s.actor = party_index as u8;
     s.outcome = Outcome::Ongoing;
-    let mut omitted = vec!["buffs", "monster cooldowns", "bleed/blight", "marks/guards"];
+    // Monsters' buffs and damage over time are never read; the heroes'
+    // damage over time only when their entry numbers are confirmed (hero
+    // entries not copied are "hero effects (some not read)").
+    let mut omitted = vec![
+        "monster buffs",
+        "monster cooldowns",
+        if effects.dots_known {
+            "monster bleed/blight"
+        } else {
+            "bleed/blight"
+        },
+        "marks/guards",
+    ];
+    if !effects.not_read.is_empty() {
+        omitted.push("hero effects (some not read)");
+    }
     if snap.heroes.iter().any(|h| !h.buffs.is_empty())
         || snap.enemies.iter().any(|e| !e.buffs.is_empty())
     {
@@ -585,11 +885,17 @@ pub fn battle_state_with(
         // Affliction act-outs (refusing orders, stress to others, ...).
         omitted.push("affliction act-outs");
     }
-    if s.buffs_dropped > 0 {
-        // A full buff list dropped some whole-battle buffs.
+    if s.buffs_dropped > 0 || buffs_overflow {
+        // A full buff list dropped or replaced some buffs.
         omitted.push("buffs dropped (full buff slots)");
     }
     let mut approximated = compiled.report.approximated;
+    if effects.read > 0 {
+        approximated.push(format!(
+            "{} hero buff/dot entries read from the save: a saved duration counts owner turns left, tick timing and the acting hero's pending tick are [unverified]",
+            effects.read
+        ));
+    }
     approximated.extend(item_report.approximated);
     let mut omitted_items = item_report.omitted;
     match &inventory {
@@ -624,6 +930,8 @@ pub fn battle_state_with(
         unsupported: compiled.report.unsupported,
         approximated,
         omitted_items,
+        item_state,
+        effects_not_read: effects.not_read,
     })
 }
 
@@ -756,6 +1064,18 @@ pub fn state_hash(snap: &BattleSnapshot) -> u64 {
         eat(&opt_f(hero.stress));
         eat(&opt_i(hero.stunned));
         eat(&opt_i(hero.performing_turn));
+        // Bleed, blight and buffs change which items are legal (a cure
+        // appears with the bleed that is not in hp yet).
+        eat(&[u8::from(hero.buffs_read)]);
+        for b in &hero.buffs {
+            eat(&opt_i(b.stat_type));
+            eat(b.stat_sub_type.as_deref().unwrap_or("").as_bytes());
+            eat(&opt_f(b.amount));
+            eat(&opt_i(b.duration));
+            eat(&opt_i(b.rule));
+            eat(b.duration_type.as_deref().unwrap_or("").as_bytes());
+            eat(b.id.as_deref().unwrap_or("").as_bytes());
+        }
     }
     for e in &snap.enemies {
         eat(&opt_i(e.battle_guid));
@@ -877,6 +1197,9 @@ pub struct AdviceRecord {
     /// Inventory entries excluded from the action space, full detail
     /// (`LiveState::omitted_items`).
     pub omitted_items: Vec<String>,
+    /// Hero save entries not copied into the state, one line per kind
+    /// (`LiveState::effects_not_read`).
+    pub omitted_effects: Vec<String>,
     pub unsupported: usize,
     pub approximated: usize,
     pub observation: Option<Observation>,
@@ -994,6 +1317,8 @@ impl AdviceRecord {
         };
         let omitted: Vec<String> = self.omitted.iter().map(|o| json_str(o)).collect();
         let omitted_items: Vec<String> = self.omitted_items.iter().map(|o| json_str(o)).collect();
+        let omitted_effects: Vec<String> =
+            self.omitted_effects.iter().map(|o| json_str(o)).collect();
         let units = |v: &[Unit]| -> String {
             let items: Vec<String> = v
                 .iter()
@@ -1086,7 +1411,7 @@ impl AdviceRecord {
             lat.join(",")
         );
         let base = format!(
-            "{{\"decision_id\":{},\"unix_ms\":{},\"raid_mtime_ms\":{},\"state_hash\":\"{:016x}\",\"status\":{},\"reason\":{},\"round\":{},\"current_turn\":{},\"before_turn_save\":{},\"actor\":{},\"ranked\":[{}],\"win_p\":{},\"win_ci95\":{},\"rollouts\":{},\"rollouts_valid\":{},\"brain_ms\":{},\"advise_ms\":{},\"omitted\":[{}],\"omitted_items\":[{}],\"sim_unsupported\":{},\"sim_approximated\":{},\"observation\":{}}}",
+            "{{\"decision_id\":{},\"unix_ms\":{},\"raid_mtime_ms\":{},\"state_hash\":\"{:016x}\",\"status\":{},\"reason\":{},\"round\":{},\"current_turn\":{},\"before_turn_save\":{},\"actor\":{},\"ranked\":[{}],\"win_p\":{},\"win_ci95\":{},\"rollouts\":{},\"rollouts_valid\":{},\"brain_ms\":{},\"advise_ms\":{},\"omitted\":[{}],\"omitted_items\":[{}],\"omitted_effects\":[{}],\"sim_unsupported\":{},\"sim_approximated\":{},\"observation\":{}}}",
             self.decision_id,
             self.unix_ms,
             json_opt(self.raid_mtime_ms),
@@ -1106,6 +1431,7 @@ impl AdviceRecord {
             json_f32(Some(self.advise_ms)),
             omitted.join(","),
             omitted_items.join(","),
+            omitted_effects.join(","),
             self.unsupported,
             self.approximated,
             obs,
@@ -1171,6 +1497,7 @@ pub fn advise_live<B: Brain + ?Sized>(
         advise_ms: 0.0,
         omitted: Vec::new(),
         omitted_items: Vec::new(),
+        omitted_effects: Vec::new(),
         unsupported: 0,
         approximated: 0,
         observation: None,
@@ -1263,6 +1590,7 @@ pub fn advise_live<B: Brain + ?Sized>(
     rec.observation = Some(observation(c, &live.state));
     rec.omitted = live.omitted.clone();
     rec.omitted_items = live.omitted_items.clone();
+    rec.omitted_effects = live.effects_not_read.clone();
     rec.unsupported = live.unsupported.len();
     rec.approximated = live.approximated.len();
     let (mut model, details) = combat_model_ordered(brain, c, &live.state, opts);

@@ -526,6 +526,7 @@ fn unread_hero_state_excludes_supplies_that_need_it() {
         StateKnowledge {
             dots: true,
             buffs: false,
+            library_buff_stats: 0,
         },
     );
     assert!(s.items[0].is_some() && !s.items[1].is_some() && !s.items[2].is_some());
@@ -533,6 +534,90 @@ fn unread_hero_state_excludes_supplies_that_need_it() {
     let mut s = fight_with(&c, &[]);
     items::install_with(&c, &mut s, &inv, StateKnowledge::ALL);
     assert!(s.items[..5].iter().all(|i| i.is_some()));
+}
+
+/// Partial knowledge of buffs: an item whose buffs are buff-library entries
+/// needs only the stats it buffs; stat-key buffs and debuff clears need
+/// every buff.
+#[test]
+fn library_buff_items_need_only_their_own_stats_known() {
+    let c = synthetic::supply_content();
+    // Provenance: holy water's buff is a library entry, dog treats' are stat
+    // keys, the torch and the cures have no buff.
+    let lib = |id: &str| c.items[kind_of(&c, id) as usize].buffs_from_library;
+    assert!(lib("holy_water"));
+    assert!(!lib("dog_treats") && !lib("bandage") && !lib("torch"));
+    let inv = [
+        entry(0, "holy_water", 1),
+        entry(1, "dog_treats", 1),
+        entry(2, "medicinal_herbs", 1),
+        entry(3, "bandage", 1),
+    ];
+    let known = |stats: u32| StateKnowledge {
+        dots: false,
+        buffs: false,
+        library_buff_stats: stats,
+    };
+    // The stat holy water buffs (dodge) known: holy water is in, the rest
+    // (stat keys, debuff clear, a cure that needs dots) stays out.
+    let mut s = fight_with(&c, &[]);
+    let rep = items::install_with(&c, &mut s, &inv, known(StatKind::Dodge.bit()));
+    assert!(s.items[0].is_some(), "holy water");
+    assert!(!s.items[1].is_some() && !s.items[2].is_some() && !s.items[3].is_some());
+    assert_eq!(rep.omitted.len(), 3, "{:?}", rep.omitted);
+    assert!(rep.omitted[0].contains("dog_treats") && rep.omitted[0].contains("buffs"));
+    assert!(rep.omitted[1].contains("medicinal_herbs") && rep.omitted[1].contains("buffs"));
+    assert!(rep.omitted[2].contains("bandage") && rep.omitted[2].contains("bleed/blight"));
+    assert!(rep.state_unread_excluded);
+    // Another stat known (or none): holy water is out again.
+    for stats in [0, StatKind::Acc.bit(), StatKind::ResBleed.bit()] {
+        let mut s = fight_with(&c, &[]);
+        items::install_with(&c, &mut s, &inv, known(stats));
+        assert!(!s.items[0].is_some(), "mask {stats:#x}");
+    }
+    // `buffs` set lifts everything about buffs whatever the mask says.
+    let mut s = fight_with(&c, &[]);
+    items::install_with(
+        &c,
+        &mut s,
+        &inv,
+        StateKnowledge {
+            dots: false,
+            buffs: true,
+            library_buff_stats: 0,
+        },
+    );
+    assert!(s.items[0].is_some() && s.items[1].is_some() && s.items[2].is_some());
+    assert!(!s.items[3].is_some(), "the cure still needs dots");
+}
+
+#[test]
+fn every_stat_has_its_own_mask_bit() {
+    use std::collections::BTreeSet;
+    let all = [
+        StatKind::Acc,
+        StatKind::Dodge,
+        StatKind::Prot,
+        StatKind::Spd,
+        StatKind::Crit,
+        StatKind::DmgLow,
+        StatKind::DmgHigh,
+        StatKind::StressMult,
+        StatKind::CritReceived,
+        StatKind::HealReceived,
+        StatKind::ResStun,
+        StatKind::ResBlight,
+        StatKind::ResBleed,
+        StatKind::ResDebuff,
+        StatKind::ResMove,
+        StatKind::ResDeathblow,
+        StatKind::ResDisease,
+        StatKind::VirtueChance,
+        StatKind::MaxHp,
+    ];
+    let bits: BTreeSet<u32> = all.iter().map(|k| k.bit()).collect();
+    assert_eq!(bits.len(), all.len());
+    assert!(all.iter().all(|k| k.bit().count_ones() == 1));
 }
 
 /// The hero target is part of what `enforce_legal` checks.

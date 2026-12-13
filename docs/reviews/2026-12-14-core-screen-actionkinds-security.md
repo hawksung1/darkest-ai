@@ -6,7 +6,20 @@ Independent security review of PR #60 (`feature/core-screen-actionkinds` -> `dev
 **GO with fixes.** The safety floor holds: `enforce_legal` is unchanged, and no new kind is auto-eligible in any phase. The classification of `meal` as irreversible (planner.md 3.3 had it reversible) is confirmed as the safe direction.
 
 ## Mutation checks
-Ten mutation checks were run against the change; the relayed result names M1 to M9 and states that all were caught by the tests (a mutant made at least one test fail). Examples of what the pinned tests cover: the irreversibility class of every kind, never-auto-eligible in every phase, `enforce_legal` dropping wrong spellings, unknown kinds and other params. The individual mutants are not listed in the relayed summary.
+Ten mutants were made one at a time against the change (M1 and M1b counted separately); each made at least one test fail ("caught") and each was reverted afterwards.
+
+| ID | Mutant | Result |
+|---|---|---|
+| M1 | `treat` made auto-eligible in combat | caught |
+| M1b | `navigate` made auto-eligible | caught |
+| M2 | `meal` classed reversible | caught |
+| M3 | `enforce_legal` matches on kind only (ignores params) | caught |
+| M4 | bad counts become a default estimate instead of `Unavailable` | caught |
+| M5 | `Observation::empty` sets `screen` to `Some(Other)` | caught |
+| M6 | `is_calibrated()` returns true | caught |
+| M7 | non-finite utility check removed | caught |
+| M8 | `Estimate::from_counts` accepts successes greater than rollouts | caught |
+| M9 | `Screen::parse` folds case or trims | caught |
 
 ## Findings and how they were handled
 | ID | Finding | Handling |
