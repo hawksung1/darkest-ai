@@ -209,7 +209,16 @@ impl ScreenRead {
             self.hero_hp.map(q),
             self.enemy_hp.map(q),
             self.acting_hero_rank.unwrap_or(0),
-            if self.selection_unknown {
+            if self.context == Context::Popup {
+                // A popup's button is part of the state: Close -> None or
+                // Close -> BottomCentre on otherwise equal reads is a new
+                // reading (the heartbeat and the badge must follow).
+                match self.popup_button {
+                    None => 100,
+                    Some(PopupButton::Close) => 101,
+                    Some(PopupButton::BottomCentre) => 102,
+                }
+            } else if self.selection_unknown {
                 255
             } else {
                 self.selected_slot.unwrap_or(0)
@@ -482,6 +491,10 @@ pub struct PopupMeasures {
     pub edge_rows: u32,
     /// Share of 35 columns (x 300-980) with a bottom border line near y 448.
     pub bottom_border: f32,
+    /// Mean luma of the panel interior (x 560-990, y 300-440; measured:
+    /// pure black, mean 0, max 34). Bright interiors (estate, provisioning,
+    /// inventory-like screens) are not this popup.
+    pub interior_luma: f32,
     /// Dark-red glyph pixels (r >= 100, g and b <= 70) around the close site.
     pub close_red: u32,
     /// Share of 32 ring samples (radius 15) that are neutral gray 25-70.
@@ -494,6 +507,7 @@ pub struct PopupMeasures {
 const POPUP_DIM_MEAN: f32 = 60.0;
 const POPUP_BRIGHT: i32 = 110;
 const POPUP_BRIGHT_MAX: f32 = 0.03;
+const POPUP_INTERIOR_MAX: f32 = 15.0;
 /// Border line: luma at least this much above the mean of the pixels 5 px
 /// to each side (measured peaks 25-45 over a ~5 surround).
 const POPUP_LINE_PEAK: i32 = 18;
@@ -520,6 +534,7 @@ impl PopupMeasures {
             && self.surround_bright <= POPUP_BRIGHT_MAX
             && self.edge_rows >= POPUP_EDGE_ROWS
             && self.bottom_border >= POPUP_BOTTOM_FRAC
+            && self.interior_luma <= POPUP_INTERIOR_MAX
             && (self.close_ok() || self.bottom_ok())
     }
     /// The button when exactly one site passed.
@@ -676,7 +691,18 @@ pub fn popup_measures(f: &Frame) -> Option<PopupMeasures> {
             ring_hit += u32::from((25..=70).contains(&mx) && mx - mn <= 12);
         }
     }
+    let (mut isum, mut icnt) = (0i64, 0u32);
+    for yi in 0..15 {
+        for xi in 0..44 {
+            let px = f.rgb(s.x(560.0 + xi as f32 * 10.0), s.y(300.0 + yi as f32 * 10.0));
+            if let Some(px) = px {
+                isum += luma(px) as i64;
+                icnt += 1;
+            }
+        }
+    }
     Some(PopupMeasures {
+        interior_luma: isum as f32 / icnt.max(1) as f32,
         surround_luma: sum as f32 / n as f32,
         surround_bright: bright as f32 / n as f32,
         edge_rows,
@@ -1267,6 +1293,9 @@ pub(crate) mod tests {
         left: u32,
         bottom_border: bool,
         dim: bool,
+        interior: (u8, u8, u8),
+        /// Row of the bottom border (448 measured).
+        bottom_y: u32,
     }
 
     const MEASURED: PopupOpts = PopupOpts {
@@ -1276,6 +1305,8 @@ pub(crate) mod tests {
         left: 269,
         bottom_border: true,
         dim: true,
+        interior: (0, 0, 0),
+        bottom_y: 448,
     };
 
     /// Tutorial popup as measured: dim reddish margins (mean ~5 luma),
@@ -1289,12 +1320,13 @@ pub(crate) mod tests {
         fill(&mut p, 0, 1280, 480, 720, (70, 60, 50));
         fill(&mut p, 620, 660, 8, 40, (216, 200, 160));
         let right = 1278 - o.left; // 1009 for left 269
-        fill(&mut p, o.left + 2, right - 1, 111, 448, (0, 0, 0));
-        fill(&mut p, o.left, o.left + 2, 110, 450, (35, 35, 35));
-        fill(&mut p, right - 1, right + 1, 110, 450, (30, 30, 30));
+        let by = o.bottom_y;
+        fill(&mut p, o.left + 2, right - 1, 111, by, o.interior);
+        fill(&mut p, o.left, o.left + 2, 110, by + 2, (35, 35, 35));
+        fill(&mut p, right - 1, right + 1, 110, by + 2, (30, 30, 30));
         fill(&mut p, o.left, right + 1, 110, 111, (30, 30, 30));
         if o.bottom_border {
-            fill(&mut p, o.left, right + 1, 448, 450, (47, 47, 47));
+            fill(&mut p, o.left, right + 1, by, by + 2, (47, 47, 47));
         }
         fill(&mut p, 300, 980, 114, 130, (209, 203, 155));
         if o.ring {
@@ -1448,6 +1480,41 @@ pub(crate) mod tests {
             },
             "no bottom border",
         );
+        // Frames that look like other screens (adversarial, synthetic).
+        // Estate / town: bright warm scene with the same crest and ring.
+        not_popup(
+            PopupOpts {
+                dim: false,
+                interior: (150, 120, 90),
+                ..MEASURED
+            },
+            "estate-like",
+        );
+        // Provisioning / embark: dim margins, a taller bright panel.
+        not_popup(
+            PopupOpts {
+                interior: (60, 50, 40),
+                bottom_y: 600,
+                ..MEASURED
+            },
+            "provisioning-like",
+        );
+        // Same panel height but a bright interior (inventory grid).
+        not_popup(
+            PopupOpts {
+                interior: (60, 50, 40),
+                ..MEASURED
+            },
+            "bright interior",
+        );
+        // Pause menu / confirmation: a narrow centred panel.
+        not_popup(
+            PopupOpts {
+                left: 430,
+                ..MEASURED
+            },
+            "narrow panel",
+        );
         // Dim dungeon with one hero bar and no panel.
         let mut d = Painter::new(1280, 720);
         fill(&mut d, 0, 1280, 0, 720, (15, 0, 0));
@@ -1486,6 +1553,38 @@ pub(crate) mod tests {
             pixels: &[0u8; 16],
         };
         assert!(popup_measures(&f).is_none());
+    }
+
+    #[test]
+    fn the_popup_button_is_part_of_the_screen_key() {
+        let base = popup_frame(&MEASURED);
+        let close = read(&base.frame());
+        let none = {
+            let mut r = close;
+            r.popup_button = None;
+            r
+        };
+        let bottom = {
+            let mut r = close;
+            r.popup_button = Some(PopupButton::BottomCentre);
+            r
+        };
+        assert_eq!(close.context, Context::Popup);
+        assert_ne!(close.key(), none.key());
+        assert_ne!(close.key(), bottom.key());
+        assert_ne!(none.key(), bottom.key());
+        assert_eq!(close.key(), read(&base.frame()).key());
+    }
+
+    /// The probe site is the registry's close button centre (one source of
+    /// truth for where the X is).
+    #[test]
+    fn the_close_probe_site_is_the_registry_close_centre() {
+        let k = dd_ui::clickables::popup_dismiss_targets()
+            .into_iter()
+            .find(|k| k.id == dd_ui::AnchorId::PopupDismissClose)
+            .unwrap();
+        assert_eq!((k.cx, k.cy), POPUP_CLOSE_AT);
     }
 
     #[test]

@@ -217,6 +217,43 @@ impl GameWindow {
         process_image(pid)
     }
 
+    /// The window's process identity: its id and creation time (unix ms),
+    /// so a restarted game or a reused id is never taken for the same
+    /// process. `None` when it cannot be read.
+    pub fn process_identity(self) -> Option<(u32, u64)> {
+        use windows_sys::Win32::Foundation::FILETIME;
+        use windows_sys::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let mut pid = 0u32;
+        // SAFETY: read-only queries; the handle is closed below.
+        unsafe {
+            GetWindowThreadProcessId(self.hwnd(), &mut pid);
+            if pid == 0 {
+                return None;
+            }
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let z = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let (mut c, mut e, mut k, mut u) = (z, z, z, z);
+            let ok = GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u);
+            windows_sys::Win32::Foundation::CloseHandle(h);
+            if ok == 0 {
+                return None;
+            }
+            let ft = (u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime);
+            // 100 ns ticks since 1601 -> unix ms.
+            (ft / 10_000)
+                .checked_sub(11_644_473_600_000)
+                .map(|ms| (pid, ms))
+        }
+    }
+
     /// Current geometry, or `None` if the window is gone.
     pub fn geometry(self) -> Option<WindowGeometry> {
         let h = self.hwnd();

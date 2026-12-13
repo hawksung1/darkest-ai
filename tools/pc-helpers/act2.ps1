@@ -143,21 +143,26 @@ function Heartbeat {
   $j = $hb | ConvertFrom-Json
   $age = (NowMs) - [int64]$j.unix_ms
   if ($age -gt 5000) { Fail "advisor heartbeat is $age ms old" }
+  # popup-dismiss reads the screen itself: a tighter bound (advisory 8).
+  if ($script:popup -and $age -gt 2500) { Fail "advisor heartbeat is $age ms old (popup-dismiss needs <= 2500)" }
   if ($null -eq $j.profile -or [int]$j.profile -eq 0) { Fail "advisor is not watching a spare slot" }
   # Battles only: the dungeon screen has no signal tied to the watched save
   # strong enough to rule out another profile (review P15), so it is refused.
   if ($script:popup) {
-    # D-073 (proposed): popup-dismiss replaces "battle screen only" by "popup
+    # D-073 (accepted): popup-dismiss replaces "battle screen only" by "popup
     # screen" and the slot-identity rules by the advisor's popup gate
     # (a battle proven in the watched slot within 10 min, other slots quiet).
     $own = if ($script:intent) { [int64]$script:callStartMs } else { [int64]0 }
-    $why = Test-PopupDismissGate (ActLines) $j (NowMs) $own
+    $gp = @(Get-Process -Name Darkest -ErrorAction SilentlyContinue)
+    if ($gp.Count -ne 1) { Fail "popup-dismiss: expected exactly one Darkest process" }
+    $gpStart = [DateTimeOffset]::new($gp[0].StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+    $why = Test-PopupDismissGate (ActLines) $j (NowMs) $own ([int]$gp[0].Id) ([int64]$gpStart)
     if ($why) { Fail "popup-dismiss refused: $why" }
     $pt = Get-PopupPoint $j
     if ($script:intent) {
       # The re-check right before the click: the button and the popup
       # episode must be exactly what POPUP_INTENT logged (M1).
-      $why = Test-PopupRecheck $j $script:popupPt $script:popupSince
+      $why = Test-PopupRecheck $j $script:popupPt $script:popupSince ([int]$gp[0].Id) ([int64]$gpStart)
       if ($why) { Fail "popup-dismiss: $why" }
     } else {
       $script:popupPt = $pt
@@ -291,7 +296,14 @@ function Click([IntPtr]$h, [int]$cx, [int]$cy) {
   if (Test-Path (Join-Path $watch "STOP")) { Fail "STOP file present" }
   if ([DdInput]::GetForegroundWindow() -ne $h) { Fail "the game lost the foreground" }
   CheckPoint $h $cx $cy | Out-Null
-  [DdInput]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 90; [DdInput]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)
+  # The button is always released on every exit path (finally).
+  $down = $false
+  try {
+    [DdInput]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero); $down = $true
+    Start-Sleep -Milliseconds 90
+  } finally {
+    if ($down) { [DdInput]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero) }
+  }
 }
 
 # --- main ----------------------------------------------------------------------------
@@ -323,8 +335,13 @@ if ($a -ne "shot") {
     "popup-dismiss" {
       # Fresh heartbeat and gate right before the one click (the popup may
       # have gone), then exactly one click on the known point.
-      Checks $h $false
-      Click $h ([int]$script:popupPt[0]) ([int]$script:popupPt[1])
+      # Any exception after POPUP_INTENT closes the log with POPUP_ABORTED.
+      try {
+        Checks $h $false
+        Click $h ([int]$script:popupPt[0]) ([int]$script:popupPt[1])
+      } catch {
+        Fail "popup-dismiss: exception after POPUP_INTENT: $($_.Exception.Message)"
+      }
     }
     "click" {
       Click $h $x $y

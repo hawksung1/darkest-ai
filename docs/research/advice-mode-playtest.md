@@ -114,3 +114,6 @@ Agreement 3 of 5 (60 %); one more record was voided (a target click with no skil
 2. Acting-hero detector: sample the bracket over several frames (max over 300 ms) or use the portrait/name in the skill bar; then measure click → advice end to end.
 3. (Closed: resistance >= chance is already immunity; see section 3.)
 4. HP fill mismatches: log bar pixel runs next to save hp to calibrate.
+
+## 8. First live popup click (D-073) - result pending
+Placeholder for the head: after the first `act2.ps1 -a popup-dismiss` click, record here (a) `dd-advisor read-png` measures of the popup before and after, (b) the `POPUP_INTENT` / `POPUP_DONE` / `POPUP_ABORTED` lines of `actions.log`, (c) the heartbeats around the click (`popup_button`, `popup_badge_ms`, `popup_blockers`, `popup_anchor_ms`), (d) whether the popup closed. Until then the click result is [unverified] and no other agent calls `popup-dismiss`. Evidence only as numbers and log lines: no game images in the repo.

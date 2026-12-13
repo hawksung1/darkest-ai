@@ -1365,10 +1365,10 @@ fn unknown_selection_starts_with_the_skill_step() {
 
 /// D-073 (proposed): while a popup covers the game the HUD draws no panel
 /// and one badge "1 · 100%" on the popup's single dismiss button. The
-/// registry flags both dismiss buttons `verified: false`, so with the real
-/// anchor set nothing is drawn until a live measurement flips them; the
-/// golden uses a test set that pretends the positions are verified.
-/// `DD_APP_BLESS=1` rewrites the golden.
+/// registry flags the measured close X verified and the continue button not
+/// (it sits on Embark), so with the real set only the close badge is drawn;
+/// the golden uses a test anchor set that treats the continue position as
+/// verified too. `DD_APP_BLESS=1` rewrites the golden.
 #[test]
 fn golden_popup_badge_and_unverified_buttons_draw_nothing() {
     use dd_app::screen::PopupButton;
@@ -1387,13 +1387,14 @@ fn golden_popup_badge_and_unverified_buttons_draw_nothing() {
             &opts,
         )
     };
-    // Real registry: unverified, so no badge and no panel.
+    // Real registry: the close X is verified (badge, no panel); continue is not.
     let real = dd_ui::AnchorSet::dd1_for_client(1280, 720);
-    for b in [PopupButton::Close, PopupButton::BottomCentre] {
-        let sc = draw(Some(b), &real);
-        assert!(sc.items.is_empty(), "{b:?}");
-        assert_eq!(sc.panel.w, 0.0);
-    }
+    let sc = draw(Some(PopupButton::Close), &real);
+    assert_eq!(sc.badge_anchors, vec![dd_ui::AnchorId::PopupDismissClose]);
+    assert_eq!(sc.panel.w, 0.0);
+    let sc = draw(Some(PopupButton::BottomCentre), &real);
+    assert!(sc.items.is_empty() && sc.badge_anchors.is_empty());
+    assert_eq!(sc.panel.w, 0.0);
     // No button recognised: nothing.
     assert!(draw(None, &real).items.is_empty());
     // Test set with the dismiss anchors treated as verified.

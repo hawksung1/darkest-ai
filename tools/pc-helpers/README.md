@@ -27,7 +27,7 @@ No loops and no auto-follow: a helper never plays the advisor's choice by itself
 | script | what |
 |---|---|
 | `act2.ps1` | one click (optionally a second click: skill, then target) on the game, then a screenshot |
-| `act2.ps1 -a popup-dismiss` | D-073 (proposed): one click on the one known dismiss button of a modal popup (no coordinates; `popup.ps1` holds the table and the gate: popup on screen for 5 heartbeats, advisor popup gate, one per popup, 4 per hour); both buttons are `verified: false` until measured live, so it refuses until then |
+| `act2.ps1 -a popup-dismiss` | D-073 (accepted): one click on the one known dismiss button of a modal popup (no coordinates; `popup.ps1` holds the table and the gate: popup on screen for 5 heartbeats, advisor popup gate, one per popup, 4 per hour); the close X is `verified: true` (position measured from one frame, click result pending), the continue button stays `verified: false` and is refused |
 | `focus.ps1` | D-062: brings the game window to the front (restore if minimized; no input, no move/resize) when the user has been idle >= 120 s, at most once per 10 min, with a reason; then `act2.ps1` can act |
 | `act_msg.ps1` | D-063 experiment: one click sent as posted mouse messages to the verified game window (game in the background or on another virtual desktop); every `act2.ps1` gate except game in front / user idle / window under the point; needs dd-advisor `--capture-in-background` |
 | `turn.ps1` | one battle action (skill slot + target) through `act2.ps1`; logs the advice shown before the click, the action taken and the reason |
@@ -133,3 +133,25 @@ Clarification (the D-067 row stays as written): the row names "a fresh advice re
 - every other gate: STOP file, reason, 5 s spacing, caps, battle screen only, `agree` now, verified advisor build.
 
 `INTENT` fields are read only from the fixed prefix before ` label=`. The free-text reason comes after it. `-name` (the label) must match `^[A-Za-z0-9_-]{1,32}$` in `act2.ps1` and `act_msg.ps1`. The retry's `INTENT` line logs `retry=1`. The grant holds for the whole call, so its own second click re-checks without asking again. `act_msg.ps1` (D-063 experiment) has no retry.
+
+## First live popup click (D-073, accepted; head runs it, nobody else)
+`act2.ps1 -a popup-dismiss` may click only `popup_dismiss_close` (1007,115); `verified` means: position measured from one frame, authorised for the first live click test, click result pending (tutorial/item-explanation popup only). Nothing else is verified: the continue button (640,672, on Embark) never clicks.
+
+Preconditions (all must hold; the advisor and `popup.ps1` refuse otherwise):
+- dd-advisor is a verified build (SHA-256 in `verified-builds.txt`), running `--save-dir` on `profile_1` only, started at least 30 s ago; no STOP file; exactly one Darkest process (its PID and start time are in the heartbeat); the game is in front at 1280x720 and the user is away (act2 rules).
+- A battle in `profile_1` was played with the advisor running (so an anchor exists: heartbeat `slot_live` and `agree`), then a tutorial popup appears right after play and stays up for >= 5 heartbeats (10 s) with the HUD badge `1 · 100%` on its X for >= 1 s.
+- Read the newest heartbeat first (`advice.jsonl`): `"screen":"popup"`, `"popup_dismiss_ok":true`, `"popup_blockers":[]`, `popup_episode_ok:true`, `popup_anchor_ms` <= 10 min old, `popup_game_pid`/`popup_game_start_ms` equal to the running Darkest, `popup_button` `{"name":"popup_dismiss_close","x":1007,"y":115,"verified":true}`, `popup_badge_ms` >= 1000. Look at a `PrintWindow` screenshot: the popup is the tutorial kind (a "Blood"-like explanation with a red X at its top-right), nothing else is open.
+- Command (one call, no coordinates): `act2.ps1 -a popup-dismiss -log <advice dir> -name p01 -reason "<your own words, 3+ words>"`.
+
+Expected `actions.log` lines: `POPUP_INTENT popup_since=<ms> x=1007 y=115 label=p01 reason=...` then `POPUP_DONE popup-dismiss label=p01`. Expected advice log: a heartbeat with `screen` other than `popup` within ~5 s, and a `popup` log line with `button:null` or none. Expected game: the popup closes, the dungeon screen is back, no raid-file change is required.
+
+Extra checks for this first click (head, by hand):
+- Read the last 3 heartbeats: abort if `popup_button` differs between any of them, if `profile` is not 1, or if `popup_blockers` is non-empty at the second read right before the call.
+- A `PrintWindow` screenshot does not contain the overlay, so it cannot show the badge: the badge is proven only by `popup_badge_ms` >= 1000 in the heartbeat.
+- Create the STOP file right after `POPUP_DONE` and keep it until the result is recorded. Record the evidence (`dd-advisor read-png` measures before and after, the `POPUP_*` lines, the heartbeats around the click) in `docs/research/advice-mode-playtest.md`.
+- No other agent calls `popup-dismiss` until that result is recorded (also in `docs/HANDOFF.md`). Present failures of the overlay are not counted in the heartbeat [known gap, advisory 7]; the badge clock only counts frames the renderer reports as presented.
+- A further popup click needs a battle proven after the last `POPUP_DONE` (a new `popup_anchor_ms`): a flicker or a hover reading never repeats the click.
+
+Repairing the log: if `act2.ps1` exits 3 ("action sent but DONE not logged") the click really was sent, so an operator who closes the open `POPUP_INTENT` by hand must append `POPUP_DONE popup-dismiss label=<name>`, never `POPUP_ABORTED`; only then the fresh-anchor rule (a battle proven after the last `POPUP_DONE`) still applies.
+
+Abort / stop conditions (any of these: do not call again, STOP file, report): `POPUP_ABORTED` (the reason after it says which gate refused); the popup is still open 10 s after `POPUP_DONE` (the position or the kind is wrong: leave `verified` as is, set it to `false` in `clickables.rs` and `popup.ps1`, and record the measurement); anything else changed on screen (another window, the dungeon moved, a dialog opened); the user touched the PC; `slot` or `profile_0` anything. At most one click per popup episode and 4 per hour are enforced; there is no retry path for popups.
