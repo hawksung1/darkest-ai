@@ -14,15 +14,20 @@
 
 pub mod action;
 pub mod batch;
+pub mod camp;
 pub mod content;
 pub mod env;
+pub mod mode;
 pub mod obs;
+pub mod obstacle;
 pub mod reward;
 pub mod rng;
 pub mod rules;
 pub mod scenario;
 pub mod sim;
+pub mod stall;
 pub mod state;
+pub mod surprise;
 pub mod synthetic;
 
 #[cfg(test)]
