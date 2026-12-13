@@ -636,15 +636,11 @@ struct Session {
     popup_chain: dd_app::popup::PopupChain,
     /// Followed Darkest process (id, creation unix ms) and when it was read.
     game_identity: Option<(dd_app::popup::GameIdentity, Instant)>,
-    /// The dismiss anchor of the current popup button, and the badge
-    /// anchors of the last presented frame (M3).
-    popup_anchor: Option<dd_ui::AnchorId>,
+    /// The overlay's popup state (button, anchor, badge clock) and the
+    /// badge anchors of the last presented frame (M3).
+    popup_display: dd_app::popup::PopupDisplay,
     presented_badges: Vec<dd_ui::AnchorId>,
     popup_view: bool,
-    /// The popup button of the last `popup` log line (log only changes).
-    logged_popup_button: Option<Option<screen::PopupButton>>,
-    /// Since when the popup badge has been drawn (D-073: badge before click).
-    popup_badge_since: Option<Instant>,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -751,11 +747,9 @@ impl Session {
             popup: dd_app::popup::PopupTracker::default(),
             popup_chain: dd_app::popup::PopupChain::default(),
             game_identity: None,
-            popup_anchor: None,
+            popup_display: dd_app::popup::PopupDisplay::default(),
             presented_badges: Vec::new(),
             popup_view: false,
-            logged_popup_button: None,
-            popup_badge_since: None,
         })
     }
 
@@ -998,12 +992,14 @@ impl Session {
                 dd_app::slot_quiet::other_slots_quiet(root, "profile_1", self.started_ms)
             }),
             badge_shown_ms: self
-                .popup_badge_since
+                .popup_display
+                .badge_since
                 .filter(|_| self.visible && self.popup_view && screen == "popup")
                 .map(|t| t.elapsed().as_millis()),
         });
         let popup_badge_ms = self
-            .popup_badge_since
+            .popup_display
+            .badge_since
             .filter(|_| self.visible && self.popup_view && screen == "popup")
             .map(|t| t.elapsed().as_millis());
         let popup_fields = format!(
@@ -1271,14 +1267,7 @@ impl Session {
             self.popup_view = true;
             self.visible = true;
             // One log line per change of the button (L6), not per frame.
-            if self.logged_popup_button != Some(r.popup_button) {
-                self.logged_popup_button = Some(r.popup_button);
-                // A changed button restarts the badge clock (M3).
-                self.popup_badge_since = None;
-                self.popup_anchor = r.popup_button.map(|b| match b {
-                    screen::PopupButton::Close => dd_ui::AnchorId::PopupDismissClose,
-                    screen::PopupButton::BottomCentre => dd_ui::AnchorId::PopupDismissContinue,
-                });
+            if self.popup_display.on_read(r.popup_button) {
                 let line = format!(
                     "{{\"kind\":\"popup\",\"unix_ms\":{},\"button\":{},\"advice\":{}}}",
                     unix_ms(),
@@ -1298,9 +1287,7 @@ impl Session {
             return true;
         }
         self.popup_view = false;
-        self.logged_popup_button = None;
-        self.popup_badge_since = None;
-        self.popup_anchor = None;
+        self.popup_display.clear();
         // Only HP bars moved (animations, hit flashes): re-advise at most
         // once a second; a new actor, selected skill or context is
         // advised at once (log volume and CPU, play-test).
@@ -1507,14 +1494,10 @@ impl Session {
         ) {
             Some((pm, badges)) => {
                 self.presented_badges = badges;
-                let shown = self.popup_view
-                    && self
-                        .popup_anchor
-                        .is_some_and(|a| self.presented_badges.contains(&a));
-                if shown {
-                    self.popup_badge_since.get_or_insert_with(Instant::now);
+                if self.popup_view {
+                    self.popup_display.on_presented(&self.presented_badges);
                 } else {
-                    self.popup_badge_since = None;
+                    self.popup_display.on_hidden();
                 }
                 dd_ui::to_bgra_premultiplied(&pm)
             }
@@ -1531,7 +1514,7 @@ impl Session {
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn note_overlay_hidden(&mut self) {
         self.presented_badges.clear();
-        self.popup_badge_since = None;
+        self.popup_display.on_hidden();
     }
 
     /// The followed Darkest process, read every 2 s by the overlay loop.

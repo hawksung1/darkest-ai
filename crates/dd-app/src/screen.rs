@@ -209,7 +209,16 @@ impl ScreenRead {
             self.hero_hp.map(q),
             self.enemy_hp.map(q),
             self.acting_hero_rank.unwrap_or(0),
-            if self.selection_unknown {
+            if self.context == Context::Popup {
+                // A popup's button is part of the state: Close -> None or
+                // Close -> BottomCentre on otherwise equal reads is a new
+                // reading (the heartbeat and the badge must follow).
+                match self.popup_button {
+                    None => 100,
+                    Some(PopupButton::Close) => 101,
+                    Some(PopupButton::BottomCentre) => 102,
+                }
+            } else if self.selection_unknown {
                 255
             } else {
                 self.selected_slot.unwrap_or(0)
@@ -1544,6 +1553,38 @@ pub(crate) mod tests {
             pixels: &[0u8; 16],
         };
         assert!(popup_measures(&f).is_none());
+    }
+
+    #[test]
+    fn the_popup_button_is_part_of_the_screen_key() {
+        let base = popup_frame(&MEASURED);
+        let close = read(&base.frame());
+        let none = {
+            let mut r = close;
+            r.popup_button = None;
+            r
+        };
+        let bottom = {
+            let mut r = close;
+            r.popup_button = Some(PopupButton::BottomCentre);
+            r
+        };
+        assert_eq!(close.context, Context::Popup);
+        assert_ne!(close.key(), none.key());
+        assert_ne!(close.key(), bottom.key());
+        assert_ne!(none.key(), bottom.key());
+        assert_eq!(close.key(), read(&base.frame()).key());
+    }
+
+    /// The probe site is the registry's close button centre (one source of
+    /// truth for where the X is).
+    #[test]
+    fn the_close_probe_site_is_the_registry_close_centre() {
+        let k = dd_ui::clickables::popup_dismiss_targets()
+            .into_iter()
+            .find(|k| k.id == dd_ui::AnchorId::PopupDismissClose)
+            .unwrap();
+        assert_eq!((k.cx, k.cy), POPUP_CLOSE_AT);
     }
 
     #[test]

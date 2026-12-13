@@ -57,6 +57,48 @@ impl PopupTracker {
     }
 }
 
+/// What the overlay shows for the current popup: the last logged button, its
+/// anchor, and since when that anchor's badge has been in a presented frame.
+#[derive(Debug, Clone, Default)]
+pub struct PopupDisplay {
+    pub logged_button: Option<Option<crate::screen::PopupButton>>,
+    pub anchor: Option<dd_ui::AnchorId>,
+    pub badge_since: Option<std::time::Instant>,
+}
+
+impl PopupDisplay {
+    /// A popup reading arrived. Returns true when the button changed (the
+    /// caller logs a line); the badge clock restarts on every change.
+    pub fn on_read(&mut self, button: Option<crate::screen::PopupButton>) -> bool {
+        if self.logged_button == Some(button) {
+            return false;
+        }
+        self.logged_button = Some(button);
+        self.badge_since = None;
+        self.anchor = button.map(|b| match b {
+            crate::screen::PopupButton::Close => dd_ui::AnchorId::PopupDismissClose,
+            crate::screen::PopupButton::BottomCentre => dd_ui::AnchorId::PopupDismissContinue,
+        });
+        true
+    }
+    /// Not a popup any more.
+    pub fn clear(&mut self) {
+        *self = PopupDisplay::default();
+    }
+    /// A frame was presented with these badge anchors.
+    pub fn on_presented(&mut self, badges: &[dd_ui::AnchorId]) {
+        if self.anchor.is_some_and(|a| badges.contains(&a)) {
+            self.badge_since.get_or_insert_with(std::time::Instant::now);
+        } else {
+            self.badge_since = None;
+        }
+    }
+    /// Nothing is presented (hidden overlay, render failure).
+    pub fn on_hidden(&mut self) {
+        self.badge_since = None;
+    }
+}
+
 /// Darkest process identity: id and creation time (unix ms).
 pub type GameIdentity = (u32, u64);
 
@@ -296,6 +338,37 @@ mod tests {
         assert_eq!(t.since_ms(), Some(500));
         t.update("unknown", 600);
         assert_eq!(t.streak(), 0);
+    }
+
+    #[test]
+    fn a_changed_popup_button_restarts_the_badge_clock() {
+        use crate::screen::PopupButton::{BottomCentre, Close};
+        use dd_ui::AnchorId::PopupDismissClose;
+        let mut d = PopupDisplay::default();
+        assert!(d.on_read(Some(Close)));
+        assert!(!d.on_read(Some(Close)));
+        d.on_presented(&[PopupDismissClose]);
+        assert!(d.badge_since.is_some());
+        // Close -> None: logged again, clock reset, nothing to badge.
+        assert!(d.on_read(None));
+        assert!(d.badge_since.is_none() && d.anchor.is_none());
+        d.on_presented(&[PopupDismissClose]);
+        assert!(d.badge_since.is_none());
+        // Close -> BottomCentre: new anchor, clock reset; the old badge
+        // does not count for the new button.
+        assert!(d.on_read(Some(Close)));
+        d.on_presented(&[PopupDismissClose]);
+        assert!(d.on_read(Some(BottomCentre)));
+        assert!(d.badge_since.is_none());
+        d.on_presented(&[PopupDismissClose]);
+        assert!(d.badge_since.is_none());
+        // Hidden overlay resets it too.
+        assert!(d.on_read(Some(Close)));
+        d.on_presented(&[PopupDismissClose]);
+        d.on_hidden();
+        assert!(d.badge_since.is_none());
+        d.clear();
+        assert!(d.logged_button.is_none());
     }
 
     const ID: GameIdentity = (4242, 1_000);
