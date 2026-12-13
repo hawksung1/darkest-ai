@@ -57,7 +57,7 @@ Columns: **Rule** | **Source** | **Modeled in dd-sim?** | **Used by advisor?** |
 | Horror stress over time | [data] | partly | yes | P2 |
 | Entering a dungeon above hero level: 20 stress per level gap | W-Exped | no | no | P1 |
 | Idle heroes recover 5 stress a week (15 with Puppet Theatre district) | W-Stress | no | no | P2 |
-| Hero level (resolve level) raises resistances; levels gate dungeon brackets (Apprentice 1, Veteran 3, Champion 5, Darkest 6; heroes 2+ levels over refuse) | W-Heroes, W-Exped | no: `HeroSpec` has no level (review M-7) | no | P0 |
+| Hero level (resolve level) raises resistances; levels gate dungeon brackets (Apprentice 1, Veteran 3, Champion 5, Darkest 6; heroes 2+ levels over refuse) | W-Heroes, W-Exped | partly (2026-12-13): `HeroSpec::level`, +10% per level to five resistances [wiki]; bracket gating and stress gap no | yes (level from save XP and mode) | P0 |
 
 ### 2.3 Heroes, skills, equipment
 

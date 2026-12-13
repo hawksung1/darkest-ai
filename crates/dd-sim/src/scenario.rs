@@ -23,6 +23,12 @@ pub struct HeroSpec {
     pub hp: Option<i16>,
     /// Starting stress.
     pub stress: i16,
+    /// Equipped trinket ids (max 2 in the game); resolved against the
+    /// content, unresolved ones are reported.
+    pub trinkets: Vec<String>,
+    /// Resolve level 0-6 (`None` = unknown: resistances stay at the data's
+    /// base values and the scenario reports it).
+    pub level: Option<u8>,
 }
 
 impl HeroSpec {
@@ -35,6 +41,8 @@ impl HeroSpec {
             skills: skills.iter().map(|s| ((*s).to_owned(), 0)).collect(),
             hp: None,
             stress: 0,
+            trinkets: Vec::new(),
+            level: Some(0),
         }
     }
 }
@@ -222,7 +230,7 @@ pub fn compile(
             .copied()
             .flatten()
             .ok_or_else(|| missing("armour level"))?;
-        let resist = def.resist.ok_or_else(|| missing("resistances"))?;
+        let mut resist = def.resist.ok_or_else(|| missing("resistances"))?;
         let deathblow = def
             .deathblow
             .ok_or_else(|| missing("death_blow resistance"))?;
@@ -275,9 +283,59 @@ pub fn compile(
                     .map(|u| format!("{} riposte: {u}", def.id)),
             );
         }
+        // Resolve level: the data's resistances are the level-0 values
+        // [unverified]; each level adds `resolve_resist_per_level` to five of
+        // them (rules doc). An unknown level is reported, not guessed.
+        match h.level {
+            Some(l) if l <= 6 => {
+                let g = f32::from(l) * c.rules.resolve_resist_per_level;
+                resist.stun += g;
+                resist.blight += g;
+                resist.bleed += g;
+                resist.mov += g;
+                resist.debuff += g;
+            }
+            Some(l) => {
+                return Err(ScenarioError::BadShape(format!("hero level {l} above 6")));
+            }
+            None => rep.approximated.push(format!(
+                "{}: resolve level unknown, level-0 resistances used",
+                def.id
+            )),
+        }
+        // Trinkets: stat buffs for the whole battle and the max HP
+        // multiplier; anything not resolved is reported.
+        if h.trinkets.len() > 2 {
+            return Err(ScenarioError::BadShape("more than 2 trinkets".into()));
+        }
+        let tr = c.trinket_effects(&h.class, h.trinkets.iter().map(String::as_str));
+        rep.unsupported.extend(
+            tr.unresolved
+                .iter()
+                .map(|u| format!("{}: trinket {u}", def.id)),
+        );
+        let max_hp = if tr.max_hp == 0.0 {
+            a.hp
+        } else {
+            (f32::from(a.hp) * (1.0 + tr.max_hp))
+                .round()
+                .clamp(1.0, f32::from(i16::MAX)) as i16
+        };
         s.class[i] = ci;
-        s.max_hp[i] = a.hp;
-        s.hp[i] = h.hp.unwrap_or(a.hp).clamp(0, a.hp);
+        s.max_hp[i] = max_hp;
+        s.hp[i] = h.hp.unwrap_or(max_hp).clamp(0, max_hp);
+        for d in &tr.deltas {
+            sim::push_buff(
+                &mut s,
+                i,
+                BuffInst {
+                    stat: d.stat,
+                    amount: d.amount,
+                    rounds: crate::state::PERMANENT,
+                    stress_above: d.stress_above.unwrap_or(i16::MIN),
+                },
+            );
+        }
         s.stress[i] = h.stress.clamp(0, c.rules.max_stress);
         s.flags[i] = flag::OCCUPIED | flag::HERO;
         if s.hp[i] == 0 {
