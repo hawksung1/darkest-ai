@@ -184,7 +184,7 @@ Sizing: **S** under ~150 lines, **M** ~150-500, **L** ~500-1500, **XL** over 150
 | 20 | **Rule validation harness against the real game** (damage histogram, hit/effect-rate oracles, rounding, tie order, duration tick, prot cap) | Many core rules are [unverified] switches (ledger L-confidence rows); every other item above depends on them being right | `dd-train`/`dd-app` logs, user PC experiments in `docs/phase0-recon.md` | L |
 
 ### Suggested order of attack
-1 (trinkets), 3 (hero level), 8, 7, 13, 16 are small or medium and improve the live advice immediately. 2, 4, 20 are the highest-leverage accuracy items for fights. 5, 6, 10, 11, 14, 15 form the out-of-combat planner and need a decision on whether it lives in `dd-sim` or a new `dd-plan` crate (needs a design note first). 17 to 19 widen the real-content compile coverage.
+1 (trinkets), 3 (hero level), 8, 7, 13, 16 are small or medium and improve the live advice immediately. 2, 4, 20 are the highest-leverage accuracy items for fights. 5, 6, 10, 11, 14, 15 form the out-of-combat planner and need a decision on whether it lives in `dd-sim` or a new `dd-plan` crate (needs a design note first; proposed in `docs/design/planner.md`, D-072: new `dd-plan` crate). 17 to 19 widen the real-content compile coverage.
 
 ## 5. Open questions and unverified items
 
