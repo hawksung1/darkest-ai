@@ -39,6 +39,7 @@ action-skill-ally = { $skill } → ally { $rank }
 action-move = Move to rank { $rank }
 action-pass = Pass turn
 action-retreat = Retreat
+action-use-item = Use { $item } (inventory slot { $slot })
 action-other = { $kind }
 
 brain-rule = rule Brain
@@ -70,6 +71,7 @@ live-near-tie = Choices are nearly equal
 live-estimate-invalid = Some actions could not be simulated; they show n/a
 live-switch-sums = Other skills show their total chance
 live-badge-unconfirmed = Best click ({ $clickable }) not shown: position not confirmed
+live-items-excluded = Some inventory items are not simulated (rules unverified)
 live-simplified-short = Simplified sim: buffs, cooldowns, DoTs not read
 note-emergency-stop = Emergency stop: all automation halted
 walk-to = Walk to { $area }

@@ -39,7 +39,7 @@ Columns: **Rule** | **Source** | **Modeled in dd-sim?** | **Used by advisor?** |
 | Surprise and stall penalty in a fight | W-Exped (surprise rolled at battle start; light can trigger ambushes); stall: [data] key `does_count_towards_stall_penalty` | no (ledger X; keys treated benign) | no | P1 |
 | Passing a turn costs stress (base 5 per W-Exped) | W-Exped; [data] `passed_turn_stress_dmg` | yes: `passed_turn_stress_dmg` key | yes | P2 |
 | Retreat from a fight, failed retreat loses the turn | W-Exped | partly: `combat_retreat_chance` or 0.75 fallback | partly | P2 |
-| Combat items (herbs, holy water, etc.) | repo `ActionKind::UseItem` | no (D-032 amendment) | no | P1 |
+| Combat items (herbs, holy water, etc.) | repo `ActionKind::UseItem` | partly: torch only (D-075, `dd-sim::items`); other items excluded, effects unverified | yes (torch, slot badge) | P1 |
 | Skill limits (`per_battle_limit`, `per_turn_limit`) | [data] hero skills | partly: battle limit read, turn limit only checked in content | partly | P2 |
 
 ### 2.2 Stress, resolve, afflictions, virtues

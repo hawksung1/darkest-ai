@@ -19,11 +19,11 @@ Dependencies: `burn =0.22.1` (`default-features = false`). dd-brain `model` = `s
 ## 2. Observation layout (`OBS_DIM` = 464, all f32)
 - Global (8): round / max_rounds; acting hero one-hot (4); active heroes / 4; active monsters / 4; mean party stress / 200.
 - Per slot, 8 slots (0-3 heroes, 4-7 monsters), 24 each: present, hero, corpse, rank one-hot (4), size 2, HP fraction, max HP / 100, stress / 200, Death's Door, stunned, marked, guarded, riposte, bleed total / 20, blight total / 20, acc, dodge, prot (with buffs), speed / 10, still acts this round, afflicted.
-- Per action, 22 actions, 12 each (zero when illegal): legal, hit chance, crit chance, expected damage / target max HP (cap 2), kill chance, stun chance, mark chance, expected DoT / max HP, expected heal / max HP (capped by missing HP), stress heal / 100, target HP fraction, targets / 4.
+- Per action, `NUM_ACTIONS` (30) actions, 14 each (12 plus `is item` and the light-band gain of an item use) (zero when illegal): legal, hit chance, crit chance, expected damage / target max HP (cap 2), kill chance, stun chance, mark chance, expected DoT / max HP, expected heal / max HP (capped by missing HP), stress heal / 100, target HP fraction, targets / 4.
 - Not encoded yet: class/monster identity (embedding planned), buffs other than the summed stats, skill ids, cooldowns, monster intent. [design]
 
 ## 3. Action space
-The 22 fixed actions of `dd_sim::action` (D-032): `0..16` = skill entry x target index, `16..20` move to rank 1-4, `20` pass, `21` retreat. Masking happens twice: illegal logits are replaced by -1e9 before the softmax (`model::masked_logits`; `exp` underflows to exactly 0, no NaN in entropy terms), and host-side sampling/greedy only ever considers mask bits (`dd_train::policy`). The env also rejects illegal actions.
+The fixed actions of `dd_sim::action` (D-032; 22 combat actions, plus 8 item slots `22..30` since D-071/D-075, so the model heads and the observation width follow `NUM_ACTIONS` and old checkpoints do not load): `0..16` = skill entry x target index, `16..20` move to rank 1-4, `20` pass, `21` retreat. Masking happens twice: illegal logits are replaced by -1e9 before the softmax (`model::masked_logits`; `exp` underflows to exactly 0, no NaN in entropy terms), and host-side sampling/greedy only ever considers mask bits (`dd_train::policy`). The env also rejects illegal actions.
 
 ## 4. Training (`dd-train`)
 - Stage 1, behaviour cloning + DAgger (`bc.rs`): round 0 rolls out the teacher (pure BC); later rounds follow the teacher with probability beta (0.5, halved per round) else the student; every visited state gets the teacher's masked distribution as label; dataset aggregated (cap 200k, oldest dropped); masked cross-entropy, Adam.

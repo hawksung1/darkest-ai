@@ -128,6 +128,7 @@ fn snapshot() -> BattleSnapshot {
         retreat_attempts: Some(0),
         round_stall_count: Some(0),
         torchlight: Some(80.0),
+        inventory: Vec::new(),
         heroes,
         enemies,
         initiative,
@@ -1420,4 +1421,101 @@ fn golden_popup_badge_and_unverified_buttons_draw_nothing() {
             .replace("\r\n", "\n");
         assert_eq!(snapshot, want, "{name}");
     }
+}
+
+// ---------------------------------------------------------------- items ----
+// D-071: combat items are ranked actions with their own percent.
+
+fn stack(slot: u64, id: &str, kind: &str, amount: i32) -> dd_save::views::SnapshotItem {
+    dd_save::views::SnapshotItem {
+        slot,
+        id: Some(id.into()),
+        kind: Some(kind.into()),
+        amount: Some(amount),
+    }
+}
+
+/// The synthetic fight with a torch of 30 (so the item changes the light
+/// band), a stack of torches in slot 2 (HUD slot 3), an item with no
+/// verified rule, and a gold stack.
+fn item_snapshot() -> BattleSnapshot {
+    let mut snap = snapshot();
+    snap.torchlight = Some(30.0);
+    snap.inventory = vec![
+        stack(0, "holy_water", "supply", 2),
+        stack(2, "torch", "supply", 4),
+        stack(5, "", "gold", 900),
+    ];
+    snap
+}
+
+#[test]
+fn a_torch_in_the_inventory_is_a_ranked_item_action_with_a_percent() {
+    let c = synthetic::content();
+    let snap = item_snapshot();
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    // The unverified item is excluded and reported, never ranked.
+    assert!(live.omitted.contains(&"combat items (rules not verified)"));
+    assert!(
+        live.approximated
+            .iter()
+            .any(|a| a.contains("holy_water") && a.contains("not verified"))
+    );
+    let (model, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
+    assert_eq!(rec.status, AdviceStatus::Advised);
+    let items: Vec<_> = rec.ranked.iter().filter(|a| a.kind == "use_item").collect();
+    assert_eq!(items.len(), 1, "{:?}", rec.ranked);
+    let torch = items[0];
+    assert_eq!(torch.skill.as_deref(), Some("torch"));
+    assert_eq!(torch.short(), "item:torch@slot3");
+    assert!(torch.pct.is_some());
+    // Percents of all legal actions, items included, sum to 100.
+    let total: u32 = rec.ranked.iter().filter_map(|a| a.pct).map(u32::from).sum();
+    assert_eq!(total, 100);
+    // The excluded item never appears.
+    assert!(
+        rec.ranked
+            .iter()
+            .all(|a| a.skill.as_deref() != Some("holy_water"))
+    );
+    assert!(model.notes.iter().any(|n| n.key == "live-items-excluded"));
+    let v: serde_json::Value = serde_json::from_str(&rec.to_json()).unwrap();
+    assert!(
+        v["ranked"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "use_item")
+    );
+}
+
+#[test]
+fn item_slots_beyond_the_verified_anchors_get_a_row_but_never_a_drawn_badge() {
+    use dd_ui::AnchorSet;
+    let c = synthetic::content();
+    let mut snap = item_snapshot();
+    // The torch stack sits in HUD slot 6: its anchor is `verified: false`.
+    snap.inventory = vec![stack(5, "torch", "supply", 3)];
+    let (_, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
+    assert!(rec.ranked.iter().any(|a| a.short() == "item:torch@slot6"));
+    let set = AnchorSet::dd1_16x9();
+    assert!(!set.is_verified(dd_ui::AnchorId::InventorySlot(6)));
+    assert!(set.is_verified(dd_ui::AnchorId::InventorySlot(1)));
+    // The registry still lists the slot, with `verified: false`.
+    assert!(
+        dd_ui::clickables::registry(dd_ui::clickables::ScreenContext::Combat)
+            .iter()
+            .any(|k| k.name == "inventory_6" && !k.verified)
+    );
+}
+
+#[test]
+fn no_inventory_means_no_item_rows_and_the_same_hash() {
+    let c = synthetic::content();
+    let plain = snapshot();
+    let (_, rec) = advise(&RuleBrain::default(), &c, &plain, opts());
+    assert!(rec.ranked.iter().all(|a| a.kind != "use_item"));
+    let mut with = plain.clone();
+    with.inventory = vec![stack(0, "torch", "supply", 1)];
+    assert_ne!(state_hash(&plain), state_hash(&with));
 }

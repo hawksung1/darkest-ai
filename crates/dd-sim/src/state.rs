@@ -1,6 +1,7 @@
 //! The per-env battle state (design doc section 2): fixed-size, `Copy`.
 
 use crate::content::{Resist, StatKind};
+use crate::items::{ItemStack, MAX_ITEM_SLOTS};
 use crate::rng::Streams;
 use crate::stall::StallState;
 
@@ -192,6 +193,9 @@ pub struct BattleState {
     /// level applies the light-band modifiers of `rules.json`
     /// `darkness.range_table` (design 5.1).
     pub torch: u8,
+    /// Combat inventory (modelled items only, `items` module). Slot `i`
+    /// is action `ITEM_BASE + i`.
+    pub items: [ItemStack; MAX_ITEM_SLOTS],
     /// Surprise of the fight (`surprise::Surprise::code`): 0 none, 1 party,
     /// 2 monsters. Set before the first round by `surprise::apply`.
     pub surprise: u8,

@@ -4,7 +4,7 @@
 //! - [`content`]: tables compiled once from `dd_data::GameData`.
 //! - [`state::BattleState`]: fixed-size, `Copy` per-battle state.
 //! - [`sim`]: turn loop and skill resolution (no heap allocation).
-//! - [`action`]: fixed 22-action space, legality mask, `dd_core` mapping.
+//! - [`action`]: fixed action space (22 combat actions + 8 item slots), legality mask, `dd_core` mapping.
 //! - [`obs`], [`reward`]: hooks for the Brain/trainer.
 //! - [`scenario`], [`synthetic`]: scenario builders; invented test content.
 //! - [`env`], [`batch`]: single-env API, simple policies, Rayon batches.
@@ -17,6 +17,7 @@ pub mod batch;
 pub mod camp;
 pub mod content;
 pub mod env;
+pub mod items;
 pub mod mode;
 pub mod obs;
 pub mod obstacle;
@@ -34,7 +35,7 @@ pub mod synthetic;
 mod tests;
 
 pub use action::{
-    NUM_ACTIONS, SimAction, action_targets, legal_core_actions, mask, to_core_action,
+    ITEM_BASE, NUM_ACTIONS, SimAction, action_targets, legal_core_actions, mask, to_core_action,
 };
 pub use batch::BatchEnv;
 pub use content::Content;

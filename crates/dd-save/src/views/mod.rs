@@ -46,7 +46,7 @@ pub use raid::{
 pub use roster::{HeroView, PartyMember, QuirkView, RosterView, party_heroes};
 pub use snapshot::{
     BattleSnapshot, InitiativeSlot, SnapshotBuff, SnapshotEnemy, SnapshotHero, SnapshotIssue,
-    SnapshotStatus, UnitKey,
+    SnapshotItem, SnapshotStatus, UnitKey,
 };
 pub use upgrades::{LoadingScreenView, UpgradeEntry, UpgradesView};
 pub use walk::{AreaKind, WalkArea, WalkIssue, WalkLink, WalkPosition, WalkSnapshot, WalkTile};

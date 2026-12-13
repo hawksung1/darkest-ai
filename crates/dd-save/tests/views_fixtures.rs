@@ -302,3 +302,33 @@ fn wrong_file_kind_gives_none_not_garbage() {
     let roster = RosterView::new(&doc).unwrap();
     assert!(roster.heroes().is_empty());
 }
+
+#[test]
+fn raid_inventory_stacks_keep_their_slot_key_and_reach_the_snapshot() {
+    use dd_save::views::BattleSnapshot;
+    let mut seen = 0;
+    for dir in ["skillCooldownValues", "backgroundNames"] {
+        let doc = common::fixture(dir, "persist.raid.json");
+        let raid = RaidView::new(&doc).unwrap();
+        let stacks = raid.inventory();
+        let snap = BattleSnapshot::new(&raid, None);
+        assert_eq!(snap.inventory.len(), stacks.len(), "{dir}");
+        for (a, b) in stacks.iter().zip(&snap.inventory) {
+            assert_eq!(a.slot, b.slot);
+            assert_eq!(a.id.map(str::to_owned), b.id);
+            assert_eq!(a.kind.map(str::to_owned), b.kind);
+            assert_eq!(a.amount, b.amount);
+        }
+        // Keys are the file's own, ascending.
+        assert!(stacks.windows(2).all(|w| w[0].slot < w[1].slot), "{dir}");
+        eprintln!(
+            "{dir}: {:?}",
+            stacks
+                .iter()
+                .map(|s| (s.slot, s.kind, s.id, s.amount))
+                .collect::<Vec<_>>()
+        );
+        seen += stacks.len();
+    }
+    assert!(seen > 0, "no fixture has an inventory");
+}

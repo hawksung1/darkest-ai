@@ -50,6 +50,11 @@ pub struct ActionInfo {
     pub area: bool,
     /// Skill on the enemy side (attack or debuff).
     pub offensive: bool,
+    /// The action uses an item.
+    pub item: bool,
+    /// Items only: how much the light bands improve if used now
+    /// (`dd_sim::items::light_gain`).
+    pub light_gain: f32,
 }
 
 /// Effective effect chance against a target (opponents roll resistance).
@@ -144,8 +149,15 @@ pub fn action_info(c: &Content, s: &BattleState, a: u8) -> ActionInfo {
         return info;
     }
     let actor = s.actor as usize;
-    let Some(SimAction::Skill { entry, target }) = SimAction::decode(a) else {
-        return info;
+    let (entry, target) = match SimAction::decode(a) {
+        Some(SimAction::Skill { entry, target }) => (entry, target),
+        Some(SimAction::UseItem { item }) => {
+            info.item = true;
+            info.hit = 1.0;
+            info.light_gain = dd_sim::items::light_gain(c, s, item);
+            return info;
+        }
+        _ => return info,
     };
     let skill = s.skills[actor][entry as usize];
     if skill == NONE16 {
@@ -218,7 +230,7 @@ pub const GLOBAL_FEATURES: usize = 8;
 /// Features per unit slot.
 pub const SLOT_FEATURES: usize = 24;
 /// Features per action.
-pub const ACTION_FEATURES: usize = 12;
+pub const ACTION_FEATURES: usize = 14;
 /// Offset of the per-action block.
 pub const ACTION_OFFSET: usize = GLOBAL_FEATURES + SLOTS * SLOT_FEATURES;
 /// Total observation width of [`FeatureEncoder`].
@@ -315,6 +327,8 @@ impl ObsEncoder for FeatureEncoder {
                 0.0
             };
             o[11] = f32::from(i.targets) / SIDE as f32;
+            o[12] = b(i.item);
+            o[13] = i.light_gain.clamp(-1.0, 1.0);
         }
     }
 }
@@ -326,7 +340,10 @@ mod tests {
 
     #[test]
     fn dim_matches_layout() {
-        assert_eq!(FeatureEncoder.dim(), 8 + 8 * 24 + 22 * 12);
+        assert_eq!(
+            FeatureEncoder.dim(),
+            8 + 8 * 24 + NUM_ACTIONS * ACTION_FEATURES
+        );
     }
 
     #[test]

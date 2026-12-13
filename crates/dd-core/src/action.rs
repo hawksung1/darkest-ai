@@ -37,6 +37,11 @@ pub struct Action {
     pub label: String,
 }
 
+/// Parameter name of the item id in a `use_item` action.
+pub const ITEM_ID_PARAM: &str = "id";
+/// Parameter name of the 0-based inventory slot in a `use_item` action.
+pub const ITEM_SLOT_PARAM: &str = "slot";
+
 /// The identity of an action, used for legality checks.
 pub type ActionKey<'a> = (&'a str, &'a BTreeMap<String, ParamValue>);
 
@@ -54,6 +59,44 @@ impl Action {
     pub fn with(mut self, key: impl Into<String>, value: impl Into<ParamValue>) -> Self {
         self.params.insert(key.into(), value.into());
         self
+    }
+
+    /// A combat item use (D-071, `docs/design/hud-scoring.md` 5a).
+    ///
+    /// Encoding: `kind = "use_item"`, `params = { id: Str, slot: Int }`.
+    /// `id` is the item's internal game id (never displayed text), `slot`
+    /// the 0-based inventory slot the stack sits in (HUD slot = `slot + 1`).
+    /// An item that needs a target would add `target` with the same meaning
+    /// as for skills (rank > 0); no such item is modelled today. Identity is
+    /// `kind` + `params`, so two stacks of the same item in different slots
+    /// are different actions.
+    pub fn use_item(id: &str, slot: u8) -> Self {
+        Action::new(ActionKind::UseItem.name())
+            .with(ITEM_ID_PARAM, id)
+            .with(ITEM_SLOT_PARAM, i64::from(slot))
+    }
+
+    /// The item id of a `use_item` action (`None` for other kinds or a
+    /// malformed encoding).
+    pub fn item_id(&self) -> Option<&str> {
+        if self.typed_kind() != Some(ActionKind::UseItem) {
+            return None;
+        }
+        match self.params.get(ITEM_ID_PARAM) {
+            Some(ParamValue::Str(id)) => Some(id.as_str()),
+            _ => None,
+        }
+    }
+
+    /// The 0-based inventory slot of a `use_item` action.
+    pub fn item_slot(&self) -> Option<u8> {
+        if self.typed_kind() != Some(ActionKind::UseItem) {
+            return None;
+        }
+        match self.params.get(ITEM_SLOT_PARAM) {
+            Some(ParamValue::Int(n)) => u8::try_from(*n).ok(),
+            _ => None,
+        }
     }
 
     /// The typed kind, if `kind` is a canonical [`ActionKind`] name.
@@ -273,6 +316,27 @@ mod tests {
         assert_eq!(ActionKind::parse("Retreat"), None);
         assert_eq!(Action::new("skill").typed_kind(), Some(ActionKind::Skill));
         assert_eq!(Action::new("teleport").typed_kind(), None);
+    }
+
+    #[test]
+    fn use_item_encoding_round_trips_and_is_never_auto() {
+        let a = Action::use_item("torch", 2);
+        assert_eq!(a.kind, "use_item");
+        assert_eq!(a.typed_kind(), Some(ActionKind::UseItem));
+        assert_eq!(a.item_id(), Some("torch"));
+        assert_eq!(a.item_slot(), Some(2));
+        // Slot is part of the identity; the label is not.
+        assert_ne!(a, Action::use_item("torch", 3));
+        let mut labelled = Action::use_item("torch", 2);
+        labelled.label = "x".into();
+        assert_eq!(a, labelled);
+        // Not an item action: no accessors.
+        assert_eq!(Action::new("skill").with("id", "x").item_id(), None);
+        assert_eq!(Action::new("use_item").item_slot(), None);
+        // The gate stays "always confirm" for items, in every phase.
+        for phase in [Phase::Town, Phase::Dungeon, Phase::Combat] {
+            assert!(!ActionKind::UseItem.auto_eligible(phase));
+        }
     }
 
     #[test]

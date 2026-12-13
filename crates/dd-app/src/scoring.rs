@@ -31,6 +31,8 @@ pub struct RolloutResult {
     pub stress_gained: u64,
     /// Heroes at the start (denominator of the stress term).
     pub heroes: u32,
+    /// Combat items consumed (the resource term `X`, hud-scoring 5a).
+    pub items_used: u32,
 }
 
 /// Maximum stress of one hero (heart attack at 200, ledger row in
@@ -44,7 +46,8 @@ const STRESS_MAX: f64 = 200.0;
 /// The head and the user set real values after the hand-labelled cases of
 /// design 10 test 5 exist; phase 2 replaces them with a learned value.
 /// Not modelled yet (design 5, needs sim support): resolve tests,
-/// afflictions at the end, heart attacks, item costs.
+/// afflictions at the end, heart attacks. Item costs are one constant per
+/// item (`item`), the light left after the fight is not valued (phase 2).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Weights {
     /// `L_def`: the party was wiped.
@@ -58,6 +61,10 @@ pub struct Weights {
     pub hp: f64,
     /// `lambda_S`: per whole party stress bar gained (share 0..=1).
     pub stress: f64,
+    /// `X`: per combat item consumed (a placeholder constant for every item
+    /// class; phase 2 learns it from the expedition value). Small on
+    /// purpose: an item must buy about this much utility to be worth using.
+    pub item: f64,
     /// `eps`: the indifference margin in utility units. Actions whose mean
     /// utility is within it of the best share the "best" probability.
     pub eps: f64,
@@ -74,6 +81,9 @@ impl Default for Weights {
             death: 3.0,
             hp: 1.0,
             stress: 1.0,
+            // About 2 % of the party's HP, above `eps`: a useless item
+            // never ties with a free action.
+            item: 0.02,
             eps: 0.01,
         }
     }
@@ -99,7 +109,8 @@ impl Weights {
         } else {
             0.0
         };
-        -(o + d + h + s)
+        let x = self.item * f64::from(r.items_used);
+        -(o + d + h + s + x)
     }
 }
 
@@ -246,7 +257,22 @@ mod tests {
             hp_max: 100,
             stress_gained: stress,
             heroes: 4,
+            items_used: 0,
         }
+    }
+
+    #[test]
+    fn an_item_costs_a_little_and_a_useless_one_never_ties_with_a_free_action() {
+        let w = Weights::default();
+        let free = r(EndKind::Victory, 0, 0, 0);
+        let used = RolloutResult {
+            items_used: 1,
+            ..free
+        };
+        assert_eq!(w.utility(&free), 0.0);
+        assert!(w.utility(&used) < w.utility(&free) - w.eps);
+        // Cheaper than any hero death and than losing a fifth of the hp.
+        assert!(w.item < w.death && w.item < w.hp / 5.0);
     }
 
     /// Design 5 ordering constraints, not numbers.
@@ -289,6 +315,7 @@ mod tests {
             hp_max: 0,
             stress_gained: 5,
             heroes: 0,
+            items_used: 0,
         };
         assert_eq!(w.utility(&z), 0.0);
     }

@@ -231,6 +231,25 @@ fn is_corpse_class(id: &str) -> bool {
     id.starts_with("corpse")
 }
 
+/// The party inventory stacks that could be combat items: everything but
+/// gold, heirlooms and trinkets (which are never items to use). A stack
+/// without an id or a readable amount is skipped (nothing to use).
+pub fn inventory_entries(snap: &BattleSnapshot) -> Vec<dd_sim::items::InventoryEntry> {
+    snap.inventory
+        .iter()
+        .filter(|i| !matches!(i.kind.as_deref(), Some("gold" | "heirloom" | "trinket")))
+        .filter_map(|i| {
+            let id = i.id.clone().filter(|id| !id.is_empty())?;
+            let count = u32::try_from(i.amount?).ok()?;
+            Some(dd_sim::items::InventoryEntry {
+                slot: u32::try_from(i.slot).ok()?,
+                id,
+                count,
+            })
+        })
+        .collect()
+}
+
 /// Builds the decision state for the hero at `party_index` (who must be the
 /// next actor). Every required value must be readable; nothing is defaulted.
 pub fn battle_state(
@@ -335,6 +354,10 @@ pub fn battle_state_with(
     };
     let compiled = compile(c, &sc, false).map_err(|e| format!("simulator: {e}"))?;
     let mut s = compiled.template;
+    // Combat items (D-071): the party inventory from the save; only items
+    // whose effect is verified enter the action space, the rest is
+    // excluded and reported (never approximated).
+    let item_report = dd_sim::items::install(&mut s, &inventory_entries(snap));
     for (h, spec_slot) in snap.heroes.iter().zip(0usize..) {
         if h.stunned.is_some_and(|v| v > 0) {
             s.flags[spec_slot] |= flag::STUNNED;
@@ -519,6 +542,11 @@ pub fn battle_state_with(
         omitted.push("buffs dropped (full buff slots)");
     }
     let mut approximated = compiled.report.approximated;
+    approximated.extend(item_report.approximated);
+    if !item_report.omitted.is_empty() {
+        omitted.push("combat items (rules not verified)");
+        approximated.extend(item_report.omitted);
+    }
     if heroes_have_level {
         approximated.push(
             "hero level from the wiki XP table (Bloodmoon read as Stygian) [unverified]".into(),
@@ -678,6 +706,13 @@ pub fn state_hash(snap: &BattleSnapshot) -> u64 {
         eat(&g.to_le_bytes());
         eat(&opt_f(i.value));
     }
+    // Items change the legal actions (D-071); an empty inventory adds
+    // nothing, so earlier hashes are unchanged.
+    for it in &snap.inventory {
+        eat(&it.slot.to_le_bytes());
+        eat(it.id.as_deref().unwrap_or("").as_bytes());
+        eat(&opt_i(it.amount));
+    }
     h
 }
 
@@ -726,6 +761,8 @@ impl LoggedAction {
                 format!("skill:{id}@{}{t}", self.side.as_deref().unwrap_or(""))
             }
             ("skill", Some(id), _) => format!("skill:{id}"),
+            // `target` is the HUD inventory slot (1-based) of an item use.
+            ("use_item", Some(id), Some(t)) => format!("item:{id}@slot{t}"),
             (k, _, Some(t)) => format!("{k}:{t}"),
             (k, _, None) => k.to_owned(),
         }
@@ -1175,7 +1212,9 @@ pub fn advise_live<B: Brain + ?Sized>(
                 rank: i + 1,
                 kind: r.action.kind.clone(),
                 skill: s("id"),
-                target: n("target").or_else(|| n("rank")),
+                target: n("target")
+                    .or_else(|| n("rank"))
+                    .or_else(|| n("slot").map(|v| v + 1)),
                 side,
                 score: r.score,
                 best_p: details.best_p.get(i).copied().flatten(),
@@ -1289,6 +1328,10 @@ pub fn advise_live<B: Brain + ?Sized>(
     }
     if live.omitted.contains(&"active buffs present") {
         model.notes.push(Message::new("live-simplified-short"));
+    }
+    if live.omitted.contains(&"combat items (rules not verified)") {
+        // Items whose effect is not confirmed are not ranked (D-071).
+        model.notes.push(Message::new("live-items-excluded"));
     }
     if let Some(b) = rec.badges.first()
         && clickables::all()

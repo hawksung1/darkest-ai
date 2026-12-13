@@ -247,6 +247,15 @@ fn anchors_for(c: &Content, s: &BattleState, a: u8) -> Vec<AnchorId> {
         Some(SimAction::Move { rank }) => vec![AnchorId::MoveButton, AnchorId::HeroRank(rank)],
         Some(SimAction::Pass) => vec![AnchorId::PassButton],
         Some(SimAction::Retreat) => vec![AnchorId::RetreatButton],
+        // One click on the inventory slot; its registry position is
+        // verified only for slots 1-4, so no badge is drawn (and no click
+        // is possible) for slots 5-16.
+        Some(SimAction::UseItem { item }) => {
+            let slot = dd_sim::items::first_slot(s, item).unwrap_or(0);
+            vec![AnchorId::InventorySlot(
+                u8::try_from(slot + 1).unwrap_or(u8::MAX),
+            )]
+        }
         None => Vec::new(),
     }
 }
@@ -326,6 +335,8 @@ pub struct RolloutRecord {
     pub stress_gained: u64,
     /// Heroes at the start (denominator of the stress term).
     pub heroes: u32,
+    /// Items consumed during the rollout (D-071 resource cost).
+    pub items_used: u32,
     pub hp_lost_by_hero: [u64; dd_sim::state::SIDE],
     pub deaths_by_hero: [u32; dd_sim::state::SIDE],
 }
@@ -339,6 +350,7 @@ impl RolloutRecord {
             hp_max: 0,
             stress_gained: 0,
             heroes: 0,
+            items_used: 0,
             hp_lost_by_hero: [0; dd_sim::state::SIDE],
             deaths_by_hero: [0; dd_sim::state::SIDE],
         }
@@ -359,6 +371,7 @@ impl RolloutRecord {
             hp_max: self.hp_max,
             stress_gained: self.stress_gained,
             heroes: self.heroes,
+            items_used: self.items_used,
         })
     }
 }
@@ -418,6 +431,7 @@ pub fn rollout_records<B: Brain + ?Sized>(
             }
         };
         let mut rec = RolloutRecord::invalid(end);
+        rec.items_used = dd_sim::items::consumed(s, &st);
         for h in 0..dd_sim::state::SIDE {
             if s.occupied(h) && s.has(h, dd_sim::state::flag::HERO) {
                 let start = s.hp[h].max(0) as u64;

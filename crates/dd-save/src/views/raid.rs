@@ -260,7 +260,8 @@ impl<'a> RaidView<'a> {
             return Vec::new();
         };
         indexed_objects(items)
-            .map(|(_, o)| InventoryItem {
+            .map(|(slot, o)| InventoryItem {
+                slot,
                 id: o.str("id"),
                 kind: o.str("type"),
                 amount: o.i32("amount"),
@@ -322,6 +323,10 @@ impl<'a> CampView<'a> {
 /// One stack in the party inventory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InventoryItem<'a> {
+    /// The key of the stack in `party.inventory.items` (`"0"`, `"1"`, ...).
+    /// That it equals the stack's grid position in the game's inventory
+    /// panel is **unverified**.
+    pub slot: u64,
     /// Item id (empty for gold and provisions).
     pub id: Option<&'a str>,
     /// Item type (`supply`, `gold`, `heirloom`, `trinket`, `provision`).
