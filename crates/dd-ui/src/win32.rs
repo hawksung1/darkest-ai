@@ -358,6 +358,15 @@ pub fn lower_current_thread_priority() -> bool {
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) != 0 }
 }
 
+/// The Windows UI language id (LANGID) of the current user, for choosing
+/// the catalog locale. `None` if Windows reports none.
+pub fn system_ui_language_id() -> Option<u16> {
+    use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+    // SAFETY: no arguments, no memory is passed.
+    let id = unsafe { GetUserDefaultUILanguage() };
+    (id != 0).then_some(id)
+}
+
 /// Reads a system font with Hangul (Malgun Gothic) for the Korean
 /// catalog, if present. Read-only; never shipped.
 pub fn system_hangul_font() -> Option<Vec<u8>> {

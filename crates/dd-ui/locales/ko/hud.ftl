@@ -1,12 +1,93 @@
-# Korean catalog: STUB. Only a few keys are translated so the fallback chain
-# (ko -> en -> key) is exercised; a translator fills in the rest later.
+# Korean catalog. Same keys and placeholders as locales/en/hud.ftl (enforced by
+# the tests in src/i18n.rs); wording is game-UI Korean. The fallback chain
+# (ko -> en -> key) still applies if a key is ever missing.
 # Rendering Hangul needs a fallback font (the embedded Inter has no Hangul);
 # see docs/design/dd-hud.md section 7.
 
 hud-title = DD-Advisor
 hud-section-win = 승리 확률
 hud-section-actions = 추천 행동
-scope-fight = 전투
-scope-expedition = 원정
-scope-campaign = 캠페인
+hud-actions-hint = 정책 확률 %
+hud-actions-hint-rule = 규칙 점수
+hud-actions-hint-rank = 순위만 표시
+hud-actions-hint-win = 선택 시 승률 %
+hud-actions-hint-hp = 선택 시 파티 HP 손실
+hud-hp-lost = -{ $value }% HP
+hud-pct-neg = -{ $value }%
+hud-actions-empty = 가능한 행동 없음
+hud-pct = { $value }%
+hud-pct-above = >{ $value }%
+hud-pct-below = <{ $value }%
+hud-score = { $value }
+
+scope-fight = 전투 승률
+scope-expedition = 원정 승률
+scope-campaign = 캠페인 승률
+
+win-na = 알 수 없음
 badge-uncalibrated = 미보정
+source-value-head = 가치 헤드
+source-sim-rollout = 시뮬레이션 { $n }회, { $policy } 정책
+source-sim-rollout-invalid = 시뮬레이션 { $n }회 중 { $invalid }회 무효(정지 또는 실패), { $policy } 정책
+source-ci = 95% 신뢰구간 { $low }–{ $high }%
+source-sample = 샘플 데이터
+
+action-skill = { $skill }
+action-skill-target = { $skill } → { $rank }번 위치
+action-skill-enemy = { $skill } → 적 { $rank }번
+action-skill-ally = { $skill } → 아군 { $rank }번
+action-move = { $rank }번 위치로 이동
+action-pass = 턴 넘기기
+action-retreat = 후퇴
+action-other = { $kind }
+
+brain-rule = 규칙형 AI
+brain-model = 모델형 AI
+
+status-value = 가치 { $value }
+status-heuristic = 휴리스틱 { $value }
+status-latency = { $ms } ms
+status-na = 알 수 없음
+
+mode-advice = 조언
+mode-single-step = 한 단계씩
+mode-auto = 자동 플레이
+mode-stopped = 정지됨
+
+note-save-only = 세이브 기반 조언만 제공 (화면 인식 없음)
+note-demo = 데모: 가상 전투, 규칙형 AI
+note-demo-anchors = 데모 강조 위치 (보정되지 않음)
+live-actor = 현재 턴: { $class } ({ $rank }번 위치)
+live-not-in-battle = 전투 중 아님: 전투를 기다리는 중
+live-waiting = 몬스터 턴: 다음 세이브를 기다리는 중
+live-hero-stunned = 행동 영웅이 기절함: 이번 턴은 선택 불가
+live-unreadable = 세이브 상태를 읽을 수 없어 조언 불가 (로그 확인)
+live-plan-two = 계획: { $first } → { $second }
+live-plan-one = 계획: { $first }
+live-saturated = 승률이 모두 비슷함: 대신 파티 HP 손실을 표시
+live-badge-unconfirmed = 최선의 클릭({ $clickable })을 표시하지 않음: 위치 미확인
+live-simplified-short = 단순화된 시뮬레이션: 버프, 쿨다운, 지속 피해 미반영
+note-emergency-stop = 긴급 정지: 모든 자동화 중단
+
+gate-needs-confirm = 실행 전 확인 필요: { $action } ({ $details }), 상태 #{ $version }
+gate-needs-confirm-auto = 자동 플레이를 시작하려면 확인하세요
+gate-denied-preconditions = 안전 점검이 준비되지 않음: { $reason }
+gate-denied-mode = 이 모드에서는 입력이 꺼져 있음
+gate-denied-unknown = 알 수 없는 행동 종류: { $kind }
+gate-denied-stopped = 긴급 정지가 활성화됨
+gate-denied-stale-state = 게임 상태가 바뀜: 새 조언을 기다리는 중
+gate-denied-foreign-state = 이 세션에서 관찰한 상태에서 나온 행동이 아님
+gate-denied-already-acted = 이 게임 상태에서는 이미 행동이 실행됨
+gate-denied-already-permitted = 이 게임 상태에서는 이미 행동이 허용됨
+safety-stop-actuator-failed = 정지됨: 입력 전송 실패
+safety-stop-actuator-panic = 정지됨: 입력 스레드가 중단됨
+safety-stop-deadline = 정지됨: 행동이 너무 오래 걸림
+safety-stop-forbidden-input = 정지됨: 금지된 키를 누르려는 시도
+safety-stop-slot = 정지됨: 테스트 슬롯이 아닌 세이브 슬롯이 변경됨 ({ $detail })
+
+hotkey-toggle-hud = HUD 표시/숨기기 (F8)
+hotkey-settings = 설정 (F11)
+hotkey-assist-mode = 자동 플레이 켜기/끄기 (F10, 켜려면 F9 필요)
+hotkey-move-overlay = HUD 패널 이동 (F7)
+hotkey-confirm = 한 단계씩: 추천 행동을 한 번 확인하고 실행 (F9)
+hotkey-emergency-stop = 긴급 정지
