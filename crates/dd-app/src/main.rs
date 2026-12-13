@@ -696,6 +696,12 @@ impl Session {
             content.heroes.len(),
             content.monsters.len()
         );
+        Session::with_content(args, content)
+    }
+
+    /// The session around already compiled game data (tests build it from
+    /// an empty [`GameData`](dd_data::GameData)).
+    fn with_content(args: &Args, content: Content) -> Result<Session, String> {
         std::fs::create_dir_all(args.out_dir.join("frames"))
             .map_err(|e| format!("creating {}: {e}", args.out_dir.display()))?;
         let log = OpenOptions::new()
@@ -1448,8 +1454,17 @@ impl Session {
             .as_ref()
             .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
             .is_none_or(|(r, _)| r.context == screen::Context::Combat);
-        self.visible = rec.status.shows_panel() && screen_says_combat;
-        self.model = model;
+        // A popup on screen owns the overlay (its one badge, no panel): a
+        // save arriving meanwhile still gets its advice record, but must
+        // not hide the overlay or replace the popup model, and the
+        // unchanged popup reading never re-asserts them (live run
+        // 2026-12-13: badge never presented with the advisor started under
+        // a popup).
+        let popup_on_screen = screen.is_some_and(|r| r.context == screen::Context::Popup);
+        if !popup_on_screen {
+            self.visible = rec.status.shows_panel() && screen_says_combat;
+            self.model = model;
+        }
         if self.defer_log {
             // A record that never got a frame is written, not replaced.
             if let Some((old, _)) = self.pending.take() {
@@ -2320,5 +2335,129 @@ mod tests {
         std::fs::create_dir_all(&slot).unwrap();
         assert!(check_out_dir(&slot.join("logs"), Some(&slot), &game).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+    /// A session around empty game data and a scratch out-dir, for tests of
+    /// the overlay state machine (no game, no save folder).
+    fn scratch_session(tag: &str) -> (Session, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dd-app-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let args = parse(
+            [
+                "--save-dir",
+                "X:/s/profile_1",
+                "--locale",
+                "en",
+                "--out-dir",
+                dir.to_str().unwrap(),
+            ]
+            .iter()
+            .map(|s| s.to_string()),
+        )
+        .unwrap();
+        let content = Content::from_game_data(&dd_data::GameData::default(), SimRules::fallback());
+        (Session::with_content(&args, content).unwrap(), dir)
+    }
+
+    fn popup_read() -> ScreenRead {
+        ScreenRead {
+            context: screen::Context::Popup,
+            hero_hp: [None; 4],
+            enemy_hp: [None; 4],
+            acting_hero_rank: None,
+            selected_slot: None,
+            selection_unknown: false,
+            portrait: None,
+            popup_button: Some(screen::PopupButton::Close),
+        }
+    }
+
+    /// A save written outside a battle (what the profile holds while a
+    /// tutorial popup covers the dungeon).
+    fn idle_save() -> live::WatchedSnapshot {
+        live::WatchedSnapshot {
+            snapshot: dd_save::views::BattleSnapshot {
+                status: dd_save::views::SnapshotStatus::NotInBattle,
+                round: None,
+                current_turn: None,
+                before_turn_save: None,
+                party_surprised: None,
+                monsters_surprised: None,
+                retreat_attempts: None,
+                round_stall_count: None,
+                torchlight: None,
+                heroes: Vec::new(),
+                enemies: Vec::new(),
+                initiative: Vec::new(),
+                raid_build: None,
+                roster_build: None,
+                issues: Vec::new(),
+                game_mode: None,
+            },
+            raid_mtime_ms: Some(unix_ms().saturating_sub(60_000)),
+        }
+    }
+
+    /// Live run 2026-12-13 (advisor started while a tutorial popup was up):
+    /// `popup_badge_ms` stayed null and `panel_visible` false because the
+    /// first save snapshot (advise) hid the overlay and replaced the popup
+    /// model after the screen reader had set them; the unchanged popup
+    /// reading never re-asserted them. A popup read with no battle must
+    /// reach a presented badge whichever of the two arrives first.
+    #[test]
+    fn a_popup_badge_is_presented_and_its_clock_runs_with_no_battle() {
+        for save_first in [false, true] {
+            let (mut s, dir) = scratch_session(if save_first { "pa" } else { "pb" });
+            let mut order = vec!["screen", "save", "screen"];
+            if save_first {
+                order = vec!["save", "screen", "screen"];
+            }
+            for what in order {
+                if what == "screen" {
+                    s.on_screen(popup_read(), Instant::now(), Vec::new());
+                } else {
+                    s.on_snapshot(idle_save());
+                }
+            }
+            assert!(s.visible && s.popup_view, "save_first={save_first}");
+            let frame = s.frame(1280, 720, 96);
+            assert!(!frame.is_empty(), "overlay frame, save_first={save_first}");
+            assert_eq!(
+                s.presented_badges,
+                vec![dd_ui::AnchorId::PopupDismissClose],
+                "save_first={save_first}"
+            );
+            assert!(
+                s.popup_display.badge_since.is_some(),
+                "badge clock, save_first={save_first}"
+            );
+            // The heartbeat reports the clock and a visible panel layer.
+            s.heartbeat();
+            let log = std::fs::read_to_string(dir.join("advice.jsonl")).unwrap();
+            let hb: serde_json::Value = log
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .rfind(|v| v["kind"] == "heartbeat")
+                .expect("a heartbeat line");
+            assert_eq!(hb["screen"], "popup");
+            assert_eq!(hb["panel_visible"], true, "save_first={save_first}");
+            assert!(hb["popup_badge_ms"].is_u64(), "{hb}");
+            drop(s);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The popup only keeps the overlay while it is on screen: when the
+    /// battle (or anything else) is back, a save snapshot decides again.
+    #[test]
+    fn a_save_snapshot_still_decides_visibility_off_the_popup() {
+        let (mut s, dir) = scratch_session("pc");
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        assert!(s.visible);
+        let mut r = popup_read();
+        r.context = screen::Context::Unknown;
+        r.popup_button = None;
+        s.on_screen(r, Instant::now(), Vec::new());
+        assert!(!s.visible && !s.popup_view);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
