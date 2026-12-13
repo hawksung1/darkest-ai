@@ -284,13 +284,23 @@ impl ActionKind {
     /// curios, permanent dialog choices, embarking). Exhaustive on purpose:
     /// a new kind does not compile until it is classified here.
     ///
-    /// Out-of-combat kinds (`docs/design/planner.md` 3.3): `treat` and
-    /// `provision` spend gold, and `meal` consumes food, so all three are
-    /// irreversible (conservative: the plan lists `meal` as reversible; the
-    /// class here is the stricter one). `navigate`, `choose_quest`,
-    /// `set_party`, `equip` and `end_camp` change nothing that cannot be
-    /// changed back or that costs resources, so they are reversible; they
-    /// are still never auto-eligible ([`ActionKind::auto_eligible`]).
+    /// **Rule for a new kind:** an action that spends gold, consumes a
+    /// resource or loses something (an opportunity included) is
+    /// irreversible. Out-of-combat kinds (`docs/design/planner.md` 3.3):
+    /// `treat` and `provision` spend gold, `meal` consumes food and
+    /// `end_camp` forfeits the unused camp points, so all four are
+    /// irreversible (stricter than planner.md 3.3 for `meal`, D-079).
+    /// `navigate`, `choose_quest`, `set_party` and `equip` change nothing
+    /// that cannot be changed back and cost nothing, so they are
+    /// reversible. Every kind here is still never auto-eligible
+    /// ([`ActionKind::auto_eligible`]).
+    ///
+    /// Known inconsistency, left as it was (not part of this change): the
+    /// older kinds `use_item` (a consumed item), `camp` and `camp_skill`
+    /// (camping uses food or firewood) are classed reversible although they
+    /// consume resources. They are never auto-eligible in any phase, so the
+    /// ConfirmGate floor holds; reclassifying them is a separate safety
+    /// decision.
     pub fn is_irreversible(self) -> bool {
         match self {
             ActionKind::Retreat
@@ -307,6 +317,7 @@ impl ActionKind {
             | ActionKind::DialogChoice
             | ActionKind::Provision
             | ActionKind::Meal
+            | ActionKind::EndCamp
             | ActionKind::Treat => true,
             ActionKind::Skill
             | ActionKind::Move
@@ -318,8 +329,7 @@ impl ActionKind {
             | ActionKind::Navigate
             | ActionKind::ChooseQuest
             | ActionKind::SetParty
-            | ActionKind::Equip
-            | ActionKind::EndCamp => false,
+            | ActionKind::Equip => false,
         }
     }
 
@@ -483,6 +493,7 @@ mod tests {
             DialogChoice,
             Provision,
             Meal,
+            EndCamp,
             Treat,
         ];
         let reversible = [
@@ -497,7 +508,6 @@ mod tests {
             ChooseQuest,
             SetParty,
             Equip,
-            EndCamp,
         ];
         assert_eq!(irreversible.len() + reversible.len(), ActionKind::ALL.len());
         for k in irreversible {

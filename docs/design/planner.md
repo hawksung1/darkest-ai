@@ -58,8 +58,8 @@ Same shape as D-053 `Module::rank`, extended for click flow:
 | `set_party` | put a hero in a party slot or rank | no |
 | `equip` | equip or unequip a trinket | no |
 | `provision` | buy or sell supplies on the provisioning screen | yes once the money is spent (floor: confirm above a per-session cap, `design.md` 7 resource limits) |
-| `meal` | choose the camp meal tier | no |
-| `end_camp` | finish camping | no |
+| `meal` | choose the camp meal tier | yes (conservative: consumes food; D-079) |
+| `end_camp` | finish camping | yes (unused camp points are lost; D-079) |
 | `treat` | start a building treatment (Abbey, Tavern, Sanitarium) | yes (spends gold, uses the slot) |
 
   Existing kinds reused: `walk`, `interact`, `use_item`, `camp`, `camp_skill`, `abandon`, `retreat`, `discard_item`, `enter_boss`, `embark`, `recruit`, `dismiss_hero`, `spend`, `upgrade`, `sell_item`, `dialog_choice` (popups).
@@ -264,7 +264,9 @@ Rule: **one agent owns each file; shared files get one "wiring" commit first, th
 | Campaign clock | `campaign.rs` | `Mode::{Stygian, Bloodmoon}`, `Limits` (from the install's mode rules via `dd_sim::mode::ModeClocks`, or `wiki_unverified`: Stygian 86 weeks / 12 deaths, Bloodmoon 100 / 16), `Clock::status` |
 | Predicates | `campaign.rs` | `expedition_outcome` / `is_clear_expedition` (goal met and party back; deaths do not disqualify, open question Q1), `campaign_outcome` / `is_clear_campaign` (final quest done with its own clock reading inside the limits) |
 
-**T0-a done (D-078, `feature/core-screen-actionkinds`):** `dd-core` has `Screen`, `Observation.screen`, the eight new `ActionKind`s (irreversibility pinned by a test; none auto-eligible) and `score.rs` (`rank_by_paired_utilities`, `largest_remainder`, headline types); `dd-plan` uses the shared `largest_remainder`. The stubs still use plain `Action` kinds until their modules are written.
+**T0-a done (D-079, `feature/core-screen-actionkinds`):** `dd-core` has `Screen`, `Observation.screen`, the eight new `ActionKind`s (irreversibility pinned by a test: `provision`, `meal`, `end_camp`, `treat` irreversible; none auto-eligible) and `score.rs` (`rank_by_paired_utilities`, `largest_remainder`, headline types); `dd-plan` uses the shared `largest_remainder`. The stubs still use plain `Action` kinds until their modules are written.
+
+**Follow-ups from the independent security review of this change (not implemented; `docs/reviews/2026-12-14-core-screen-actionkinds-security.md`):** (1) `Screen` is `non_exhaustive`: the router must treat a wildcard arm and `Screen::Other` as "no action"; (2) `navigate` must never tag a click that is irreversible; (3) a per-kind `Action.params` schema test comes with the router; (4) `dd-app` `scoring.rs` should delegate to `dd_core::score`; (5) the `dd-plan` `legalize` zero-weight even-split fallback should become an `Unresolved` result.
 
 **Not done in S0 (deliberately):** `FightPolicy`, `PlanWeights`, the router (T0-c), `plan_live` (T0-f), map decode (T0-d), data loaders (T0-e), the CI dependency check (the unit test covers the manifest only).
 
