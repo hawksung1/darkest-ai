@@ -2251,6 +2251,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "dd-plan"
+version = "0.0.1"
+dependencies = [
+ "dd-core",
+ "dd-data",
+ "dd-sim",
+]
+
+[[package]]
 name = "dd-save"
 version = "0.0.1"
 dependencies = [

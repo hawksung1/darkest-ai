@@ -1,0 +1,18 @@
+[package]
+name = "dd-plan"
+description = "Out-of-combat planner skeleton: town, prep, dungeon, camp, campaign (D-072, stage S0)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Only these three workspace crates (design/planner.md section 2): no dd-save,
+# dd-brain or dd-ui, and no third-party crates.
+[dependencies]
+dd-core.workspace = true
+dd-data.workspace = true
+dd-sim.workspace = true
+
+[lints]
+workspace = true
