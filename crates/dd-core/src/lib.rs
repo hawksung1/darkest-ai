@@ -8,6 +8,7 @@
 pub mod action;
 pub mod io;
 pub mod legal;
+pub mod score;
 pub mod state;
 
 pub use action::{Action, ActionKind, ParamValue, RankedAction};
@@ -15,4 +16,4 @@ pub use io::{Brain, Output, StateSource};
 pub use legal::{
     LegalAction, LegalRanked, StateClock, StateVersion, StateWatch, enforce_legal, enforce_legal_at,
 };
-pub use state::{Observation, Phase, Unit};
+pub use state::{Observation, Phase, Screen, Unit};

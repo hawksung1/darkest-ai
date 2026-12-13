@@ -243,6 +243,66 @@ mod tests {
         assert!(out.is_empty());
     }
 
+    /// The out-of-combat kinds go through the same identity rule: only an
+    /// action present in the legal set (same kind, same params) survives;
+    /// a new kind in a different spelling, an unknown kind, or the right
+    /// kind with other params is dropped (CLAUDE.md rule 2).
+    #[test]
+    fn enforce_legal_covers_the_planner_kinds() {
+        let treat = |hero: i64, slot: i64| {
+            Action::new("treat")
+                .with("building", "abbey")
+                .with("hero", hero)
+                .with("slot", slot)
+        };
+        let legal = vec![
+            treat(1, 0),
+            Action::new("navigate").with("screen", "abbey"),
+            Action::new("provision")
+                .with("item", "torch")
+                .with("count", 4),
+            Action::new("embark"),
+            Action::new("meal").with("tier", 2),
+            Action::new("end_camp"),
+        ];
+        let ranked = vec![
+            RankedAction::new(treat(1, 0), 0.9),
+            RankedAction::new(treat(2, 0), 0.8), // other hero
+            RankedAction::new(treat(1, 1), 0.7), // other slot
+            RankedAction::new(Action::new("Treat"), 0.6), // wrong spelling
+            RankedAction::new(Action::new("treat "), 0.6),
+            RankedAction::new(Action::new("teleport").with("to", "town"), 0.5),
+            RankedAction::new(
+                Action::new("provision")
+                    .with("item", "torch")
+                    .with("count", 5),
+                0.4,
+            ), // above what is legal
+            RankedAction::new(
+                Action::new("provision")
+                    .with("item", "torch")
+                    .with("count", 4),
+                0.4,
+            ),
+            RankedAction::new(Action::new("set_party").with("hero", 1), 0.3), // not legal now
+            RankedAction::new(Action::new("choose_quest").with("quest", "q1"), 0.3),
+            RankedAction::new(Action::new("embark"), 0.2),
+            RankedAction::new(Action::new("meal").with("tier", 3), 0.2),
+            RankedAction::new(Action::new("end_camp"), 0.1),
+        ];
+        let out = enforce_legal(ranked, &legal);
+        let kinds: Vec<_> = out.iter().map(|r| r.action.kind.as_str()).collect();
+        assert_eq!(kinds, ["treat", "provision", "embark", "end_camp"]);
+        assert_eq!(out[0].action, treat(1, 0));
+        assert_eq!(out[1].action.params["count"], 4.into());
+        // Nothing legal: nothing survives, whatever the kind.
+        let all_new: Vec<_> = crate::ActionKind::ALL
+            .iter()
+            .map(|k| RankedAction::new(Action::new(k.name()), 1.0))
+            .collect();
+        assert!(enforce_legal(all_new, &[]).is_empty());
+    }
+
     #[test]
     fn enforce_legal_ignores_labels() {
         let mut labelled = smite(2);

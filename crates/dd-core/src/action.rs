@@ -188,6 +188,24 @@ pub enum ActionKind {
     SellItem,
     /// Any screen: a dialog choice that cannot be undone.
     DialogChoice,
+    /// Any screen: open or leave a screen, select a tab or a building
+    /// (pure UI, nothing is spent or changed in the game).
+    Navigate,
+    /// Prep: pick the quest on the embark map (final only at `embark`).
+    ChooseQuest,
+    /// Prep: put a hero in a party slot or rank (final only at `embark`).
+    SetParty,
+    /// Prep or town: equip or unequip a trinket (free, swappable again).
+    Equip,
+    /// Prep: buy or sell supplies on the provisioning screen (spends gold).
+    Provision,
+    /// Camp: choose the meal tier (consumes food).
+    Meal,
+    /// Camp: finish camping (spends nothing; unused camp points are lost).
+    EndCamp,
+    /// Town: start a building treatment (Abbey, Tavern, Sanitarium; spends
+    /// gold and occupies the slot).
+    Treat,
 }
 
 impl ActionKind {
@@ -212,6 +230,14 @@ impl ActionKind {
         ActionKind::Upgrade,
         ActionKind::SellItem,
         ActionKind::DialogChoice,
+        ActionKind::Navigate,
+        ActionKind::ChooseQuest,
+        ActionKind::SetParty,
+        ActionKind::Equip,
+        ActionKind::Provision,
+        ActionKind::Meal,
+        ActionKind::EndCamp,
+        ActionKind::Treat,
     ];
 
     /// The canonical `Action::kind` spelling.
@@ -236,6 +262,14 @@ impl ActionKind {
             ActionKind::Upgrade => "upgrade",
             ActionKind::SellItem => "sell_item",
             ActionKind::DialogChoice => "dialog_choice",
+            ActionKind::Navigate => "navigate",
+            ActionKind::ChooseQuest => "choose_quest",
+            ActionKind::SetParty => "set_party",
+            ActionKind::Equip => "equip",
+            ActionKind::Provision => "provision",
+            ActionKind::Meal => "meal",
+            ActionKind::EndCamp => "end_camp",
+            ActionKind::Treat => "treat",
         }
     }
 
@@ -249,6 +283,14 @@ impl ActionKind {
     /// entering a boss or final dungeon, retreating/abandoning, risky
     /// curios, permanent dialog choices, embarking). Exhaustive on purpose:
     /// a new kind does not compile until it is classified here.
+    ///
+    /// Out-of-combat kinds (`docs/design/planner.md` 3.3): `treat` and
+    /// `provision` spend gold, and `meal` consumes food, so all three are
+    /// irreversible (conservative: the plan lists `meal` as reversible; the
+    /// class here is the stricter one). `navigate`, `choose_quest`,
+    /// `set_party`, `equip` and `end_camp` change nothing that cannot be
+    /// changed back or that costs resources, so they are reversible; they
+    /// are still never auto-eligible ([`ActionKind::auto_eligible`]).
     pub fn is_irreversible(self) -> bool {
         match self {
             ActionKind::Retreat
@@ -262,14 +304,22 @@ impl ActionKind {
             | ActionKind::Upgrade
             | ActionKind::SellItem
             | ActionKind::Interact
-            | ActionKind::DialogChoice => true,
+            | ActionKind::DialogChoice
+            | ActionKind::Provision
+            | ActionKind::Meal
+            | ActionKind::Treat => true,
             ActionKind::Skill
             | ActionKind::Move
             | ActionKind::Pass
             | ActionKind::UseItem
             | ActionKind::Walk
             | ActionKind::Camp
-            | ActionKind::CampSkill => false,
+            | ActionKind::CampSkill
+            | ActionKind::Navigate
+            | ActionKind::ChooseQuest
+            | ActionKind::SetParty
+            | ActionKind::Equip
+            | ActionKind::EndCamp => false,
         }
     }
 
@@ -295,7 +345,15 @@ impl ActionKind {
             | ActionKind::Spend
             | ActionKind::Upgrade
             | ActionKind::SellItem
-            | ActionKind::DialogChoice => false,
+            | ActionKind::DialogChoice
+            | ActionKind::Navigate
+            | ActionKind::ChooseQuest
+            | ActionKind::SetParty
+            | ActionKind::Equip
+            | ActionKind::Provision
+            | ActionKind::Meal
+            | ActionKind::EndCamp
+            | ActionKind::Treat => false,
         }
     }
 }
@@ -367,6 +425,121 @@ mod tests {
         // The gate stays "always confirm" for items, in every phase.
         for phase in [Phase::Town, Phase::Dungeon, Phase::Combat] {
             assert!(!ActionKind::UseItem.auto_eligible(phase));
+        }
+    }
+
+    /// The out-of-combat kinds of the planner (planner.md 3.3): canonical
+    /// spelling, parse round trip through `Action`, unique names.
+    #[test]
+    fn planner_kinds_round_trip_through_action() {
+        let new = [
+            (ActionKind::Navigate, "navigate"),
+            (ActionKind::ChooseQuest, "choose_quest"),
+            (ActionKind::SetParty, "set_party"),
+            (ActionKind::Equip, "equip"),
+            (ActionKind::Provision, "provision"),
+            (ActionKind::Meal, "meal"),
+            (ActionKind::EndCamp, "end_camp"),
+            (ActionKind::Treat, "treat"),
+        ];
+        for (k, name) in new {
+            assert!(ActionKind::ALL.contains(&k), "{k:?} missing from ALL");
+            assert_eq!(k.name(), name);
+            assert_eq!(ActionKind::parse(name), Some(k));
+            let a = Action::new(name).with("hero", 2).with("slot", 1);
+            assert_eq!(a.typed_kind(), Some(k));
+            // Params are identity, the label is not.
+            assert_ne!(a, Action::new(name).with("hero", 3).with("slot", 1));
+            let mut labelled = a.clone();
+            labelled.label = "x".into();
+            assert_eq!(a, labelled);
+            assert_eq!(ActionKind::parse(&name.to_uppercase()), None);
+        }
+        let mut names: Vec<_> = ActionKind::ALL.iter().map(|k| k.name()).collect();
+        let n = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), n, "duplicate kind name");
+        assert_eq!(n, 27);
+    }
+
+    /// Safety classification (ConfirmGate floor): every kind has an explicit
+    /// class here; a change to this table is a safety change.
+    #[test]
+    fn irreversibility_class_of_every_kind_is_pinned() {
+        use ActionKind::*;
+        let irreversible = [
+            Retreat,
+            Abandon,
+            DiscardItem,
+            EnterBoss,
+            Embark,
+            Recruit,
+            DismissHero,
+            Spend,
+            Upgrade,
+            SellItem,
+            Interact,
+            DialogChoice,
+            Provision,
+            Meal,
+            Treat,
+        ];
+        let reversible = [
+            Skill,
+            Move,
+            Pass,
+            UseItem,
+            Walk,
+            Camp,
+            CampSkill,
+            Navigate,
+            ChooseQuest,
+            SetParty,
+            Equip,
+            EndCamp,
+        ];
+        assert_eq!(irreversible.len() + reversible.len(), ActionKind::ALL.len());
+        for k in irreversible {
+            assert!(k.is_irreversible(), "{k:?} must be irreversible");
+        }
+        for k in reversible {
+            assert!(!k.is_irreversible(), "{k:?} must be reversible");
+        }
+    }
+
+    /// No out-of-combat kind, reversible or not, is ever auto-eligible in
+    /// any phase, and no irreversible kind is auto-eligible anywhere.
+    #[test]
+    fn planner_kinds_are_never_auto_eligible() {
+        use ActionKind::*;
+        let planner = [
+            Navigate,
+            ChooseQuest,
+            SetParty,
+            Equip,
+            Provision,
+            Meal,
+            EndCamp,
+            Treat,
+            Embark,
+            Recruit,
+            DismissHero,
+            Upgrade,
+            Spend,
+            SellItem,
+            EnterBoss,
+            Abandon,
+        ];
+        for k in planner {
+            for phase in [Phase::Town, Phase::Dungeon, Phase::Combat] {
+                assert!(!k.auto_eligible(phase), "{k:?} {phase:?}");
+            }
+        }
+        for k in ActionKind::ALL.iter().filter(|k| k.is_irreversible()) {
+            for phase in [Phase::Town, Phase::Dungeon, Phase::Combat] {
+                assert!(!k.auto_eligible(phase), "{k:?} {phase:?}");
+            }
         }
     }
 

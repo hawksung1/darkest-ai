@@ -264,6 +264,8 @@ Rule: **one agent owns each file; shared files get one "wiring" commit first, th
 | Campaign clock | `campaign.rs` | `Mode::{Stygian, Bloodmoon}`, `Limits` (from the install's mode rules via `dd_sim::mode::ModeClocks`, or `wiki_unverified`: Stygian 86 weeks / 12 deaths, Bloodmoon 100 / 16), `Clock::status` |
 | Predicates | `campaign.rs` | `expedition_outcome` / `is_clear_expedition` (goal met and party back; deaths do not disqualify, open question Q1), `campaign_outcome` / `is_clear_campaign` (final quest done with its own clock reading inside the limits) |
 
-**Not done in S0 (deliberately):** new `dd-core` `ActionKind`s and `Screen` (T0-a: the stubs use plain `Action` kinds and the existing identity filter), `FightPolicy`, `rank_by_paired_utilities` in `dd-core` (the local `largest_remainder` copy is to be replaced by it), `PlanWeights`, the router (T0-c), `plan_live` (T0-f), map decode (T0-d), data loaders (T0-e), the CI dependency check (the unit test covers the manifest only).
+**T0-a done (D-078, `feature/core-screen-actionkinds`):** `dd-core` has `Screen`, `Observation.screen`, the eight new `ActionKind`s (irreversibility pinned by a test; none auto-eligible) and `score.rs` (`rank_by_paired_utilities`, `largest_remainder`, headline types); `dd-plan` uses the shared `largest_remainder`. The stubs still use plain `Action` kinds until their modules are written.
+
+**Not done in S0 (deliberately):** `FightPolicy`, `PlanWeights`, the router (T0-c), `plan_live` (T0-f), map decode (T0-d), data loaders (T0-e), the CI dependency check (the unit test covers the manifest only).
 
 **Unverified items:** the limit numbers (wiki, open question 10); whether reaching or exceeding the limit fails (`Limits::fail_on_reaching`, named switch, default reaching, [unverified]); the per-module required inputs and data domains are placeholders chosen for the skeleton, not game rules; "clear expedition" ignoring hero deaths is the proposed definition (Q1).
