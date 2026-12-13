@@ -40,6 +40,13 @@ pub enum AnchorId {
     PopupDismissContinue,
     /// The dungeon map panel (rooms are clicked on it).
     MapPanel,
+    /// The map icon of the area the dungeon walker would click, by rank of
+    /// the walk candidate (1 = best, 1..=3 are badged). The registry gives
+    /// only the map panel's rect for it: the real point depends on a
+    /// map-to-screen transform that has not been measured
+    /// (`docs/design/dungeon-walk.md` 6), so these entries are
+    /// `verified: false` and are never drawn or clicked.
+    WalkMapTarget(u8),
 }
 
 /// A set of anchors for one display setup (aspect class + game UI scale).

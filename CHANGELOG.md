@@ -5,6 +5,7 @@ All notable changes are recorded here. Format: [Keep a Changelog](https://keepac
 ## [Unreleased]
 
 ### Added
+- Dungeon walking v0 (D-074, proposed; PR #48): `WalkSnapshot` save view, pure walk planner, walk percent badges on unverified anchors (never drawn), heartbeat `walk_*` fields and a closed helper gate skeleton. No click path; needs the live measurements in `docs/design/dungeon-walk.md` 6.
 - README rewritten as a Windows player guide (install, start, flags checked against the code, save slot, STOP file, troubleshooting, honest status). `scripts/package-windows.ps1` builds the release zip (adds README, LICENSE files, third-party notices, font and decoder licenses; allowlist keeps game assets out; prints SHA-256 into the CI log); `release.yml` uses it and `ci.yml` runs it as a dry run (artifact `windows-release-zip`).
 - Advice mode: second acting-hero signal (skill-bar portrait learned during the run), explicit "unsure" state that falls back to the save, screen actor timeline in the log, per-hero HP lost and death rate, precompute on a worker thread.
 

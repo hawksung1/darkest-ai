@@ -108,12 +108,26 @@ jobs:
           if git grep -nE "profile_" -- crates/dd-app ':!crates/dd-app/src/slot_quiet.rs' | grep -E "File::open|fs::read|fs::metadata|symlink_metadata|canonicalize|OpenOptions"; then
             echo "::error::file access with a profile_ path in dd-app outside src/slot_quiet.rs"; bad=1
           fi
+          # Dungeon-walk gate skeleton: names live only in walk.ps1 and its
+          # test until the action is wired into act2.ps1 by a reviewed change
+          # (docs/design/dungeon-walk.md 7). No click exists for it.
+          if git grep -nE "walk-step|Test-WalkStepGate|Get-WalkPoint|WALK_(INTENT|DONE|ABORTED)" -- tools ":!*.md" | grep -vE "^tools/pc-helpers/(walk\.ps1|tests/walk\.tests\.ps1):"; then
+            echo "::error::walk-step referenced outside tools/pc-helpers/walk.ps1"; bad=1
+          fi
+          if git grep -nE "\bClick[[:space:]]+[$]|\bmouse_event\b|\bSetCursorPos\b|\bPostMessage" -- tools/pc-helpers/walk.ps1 | grep -vE "^[^:]+:[0-9]+:[[:space:]]*#"; then
+            echo "::error::input call in walk.ps1 (a gate file never sends input)"; bad=1
+          fi
           exit $bad
       # D-064 first-click bookkeeping of the PC helpers.
       - if: matrix.os == 'windows-latest'
         name: PC helpers first-click tests
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File tools/pc-helpers/tests/firstclick.tests.ps1
+      # Dungeon-walk gate skeleton of the PC helpers (closed: empty table).
+      - if: matrix.os == 'windows-latest'
+        name: PC helpers walk gate tests
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File tools/pc-helpers/tests/walk.tests.ps1
       # D-066 no-op click retry rule of the PC helpers.
       - if: matrix.os == 'windows-latest'
         name: PC helpers no-op retry tests
