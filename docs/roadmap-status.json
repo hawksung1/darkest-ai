@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-13",
+  "updated": "2026-12-14",
   "maintainer": "docs-lead",
   "source": "docs/roadmap.md (plan and status), docs/demo-readiness.md (milestones), docs/risk-register.md (risks)",
   "status_values": [
@@ -46,13 +46,13 @@
       "id": "P2",
       "title": "Observation and advice MVP with the HUD",
       "status": "in progress",
-      "note": "advice mode merged; HUD scoring phase 1 (PR #46); popup handling (D-073); ko catalog"
+      "note": "advice mode merged; HUD scoring phase 1 (PR #46); live run stuck on first-start popup (FB-010); popup handling (D-073); ko catalog"
     },
     {
       "id": "P3",
       "title": "Safety devices and combat auto-play",
       "status": "in progress",
-      "note": "safety-gate interfaces; combat item use (PR #51, D-075); popup first-start default off (D-076); needs re-review"
+      "note": "safety-gate interfaces; combat item use (PR #51, D-075); hero effects from save (PR #58, D-078); popup first-start default off (D-076); needs re-review"
     },
     {
       "id": "P4",
@@ -80,7 +80,7 @@
       "id": "S",
       "title": "Simulator and self-play track",
       "status": "in progress",
-      "note": "dd-sim: trinkets/hero level (#44), mode overlays (#45), supplies from data (#54, D-077)"
+      "note": "dd-sim: trinkets/hero level (#44), mode overlays (#45), supplies from data (#54, D-077), validation harness (#61), rules batch-1 research (#59)"
     },
     {
       "id": "L",
@@ -94,7 +94,7 @@
       "note": "CI windows-tools artifact; README and release zip (PR #39); LICENSE and memscan-in-zip open"
     }
   ],
-  "open_prs": [],
+  "open_prs": [60],
   "top_risks": [
     "R-04",
     "R-05",

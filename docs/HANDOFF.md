@@ -1,13 +1,13 @@
 # HANDOFF - read this first when resuming
 
-Last updated: 2026-12-13 (docs upkeep after PRs #37-#54 merged into `develop`). Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Older state (2026-12-12 and earlier, full detail) is in `docs/archive/HANDOFF-2026-12-12.md`.
+Last updated: 2026-12-14 (docs upkeep after PRs #58, #59, #61 merged into `develop`). Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Older state (2026-12-12 and earlier, full detail) is in `docs/archive/HANDOFF-2026-12-12.md`.
 Placeholders: `<ID>` = Steam ID, `<PC>` = PC name, `<user>` = Windows user name, `<Steam>` = Steam install (never write real values in the repo).
 Tags: [confirmed] seen in a primary source or the user's files, [reported] stated in session reports, [unverified] not measured or not run, [proposed] awaiting user approval.
 
 ## Goal
 DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (Steam) end to end; final goal is clearing the hardest mode with all story DLCs (D-057). Advice mode and auto-play share one decision pipeline (D-070). See `docs/design.md`, `docs/roadmap.md`, `CLAUDE.md`.
 
-## What works now (2026-12-13, all on `develop`; checks green in CI; behaviour on the user's PC only where stated)
+## What works now (2026-12-14, all on `develop`; checks green in CI; behaviour on the user's PC only where stated)
 - Advice mode (PR #8, #12 and follow-ups): `dd-advisor advise --save-dir <spare slot> [--overlay]` reads a spare slot live, read-only, plus a screen reader, and shows ranked actions with click badges. Live on the PC: agreement 7/10, advice 0.2-0.7 s after the save write, click-to-next-hero advice 3.1-12 s (bounded by the game) [`docs/research/advice-mode-playtest.md`].
 - HUD numbers (D-068, design PR #37, phase 1 PR #46): percent per action = P(this is the best press) from paired rollouts, whole percents summing to 100, combat utility `U = O - D - H - S`, headline "n/a" with an "uncalibrated" badge for expedition and campaign; weights and `eps` are placeholders [`docs/design/hud-scoring.md`].
 - Combat item use (D-071/D-075, PR #51) and supplies from game data (D-077, PR #54): torch (+25 light) and effect-record supplies (bandage, antivenom, herbs, holy water, dog treats) in dd-sim; live, the torch and (PR #58, D-078) library-buff supplies such as holy water are offered when the heroes' buffs are readable from the save; cures stay excluded until experiment E-DOT confirms the bleed/blight entry numbers (`DOT_STAT_TYPES_CONFIRMED`), debuff clears and stat-key buffs (dog treats) stay excluded. Inventory anchors are `verified:false` in combat (no badge, no click).
@@ -17,7 +17,17 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Popup handling: the AI closes the measured tutorial popup's close X (D-073 accepted, PRs #42, #47, #50 badge fix). First-start anchor `--popup-first-start` (D-076, PR #52) is DEFAULT OFF and latched off in code (`POPUP_FIRST_START_LATCH` = false) until E7 is recorded and reviewed; no click was ever sent by it.
 - Dungeon walk v0 (PR #48, D-074 proposed): pure planner and map snapshot, closed end to end; no click is possible until measurements M1-M7 are run on the PC (`docs/research/dungeon-walk-measurements.md`).
 - Start-up slot binding (PR #38): design only (`docs/design/startup-slot-binding.md`, D-069 proposed); nothing implemented.
+- Hero effects from the save (PR #58, D-078): buff matching ignores buff ids; bleed/blight reading stays gated off until E-DOT (`DOT_STAT_TYPES_CONFIRMED` = false).
+- Rules batch-1 research (PR #59): `docs/research/rules-batch1-*.md` (second-hand, sourced; not yet in code).
+- Validation harness (PR #61, A8): `dd-train validate --before F --after F`; synthetic content only, no dd-save adapter yet, never run on real saves.
 - Release: README and release zip (PR #39), Korean catalog (PR #40), rules coverage matrix and 20-item backlog (PR #41, `docs/research/rules-coverage.md`).
+
+## Open PRs and CI (2026-12-14)
+- #60 dd-core Screen/ActionKinds/score: security GO-with-fixes; its decision is being renumbered to D-079 (not yet in the log); fixes in progress.
+- A flaky-test fix PR for `crates/dd-save/tests/folder_real_fs.rs` (intermittent Windows CI failures on develop run 49125648819 and PR #58 run 49130395425).
+
+## Live play status (test engineer v19 digest, 2026-12-14 00:39 KST, [reported])
+- Game stuck on the "The Blood" tutorial popup on spare slot `profile_1`; 0 game actions; advisor process running until about 03:40. New feedback FB-010..FB-013 in `docs/status/feedback-backlog.md` (P0: popup before any battle anchor is a dead end).
 
 ## What is blocked and why
 - Any new click type (dungeon walk, inventory, first-start popup): needs live measurements or experiments on the user's PC (M1-M7, E-ITEM, E7); agents never click on their own (D-061..D-067, D-073, D-076 scopes only).
@@ -39,7 +49,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 6. Older pending list: `docs/adr/0001...` section 6 and "Pending user decisions" in `docs/archive/HANDOFF-2026-12-12.md` (rule 1 live-read wording is settled by D-052; ConfirmGate depth, burn `cpu` exception D-024, optional LLM, D-025, D-060, D-056 remain).
 
 ## Roles (company org since 2026-12-12, `docs/company.md`)
-- User = investor (direction, risks, irreversible things, real data). Head = CEO: manages, decides, replies in Korean, merges PRs into `develop` after green CI and recorded reviews. Departments and hiring limits: `docs/company.md`. Standups `docs/status/`, risks `docs/risk-register.md`, dashboard data `docs/roadmap-status.json`, decisions `docs/decision-log.md` (D-001..D-077), ADR index `docs/adr/README.md`, research index `docs/research/INDEX.md`.
+- User = investor (direction, risks, irreversible things, real data). Head = CEO: manages, decides, replies in Korean, merges PRs into `develop` after green CI and recorded reviews. Departments and hiring limits: `docs/company.md`. Standups `docs/status/`, risks `docs/risk-register.md`, dashboard data `docs/roadmap-status.json`, decisions `docs/decision-log.md` (D-001..D-078), ADR index `docs/adr/README.md`, research index `docs/research/INDEX.md`.
 
 ## Standing decisions (short)
 - Rust single language (ADR 0001 accepted 2026-12-09); reuse first; English working language, i18n from the start; local inference only, LLM optional and off.
