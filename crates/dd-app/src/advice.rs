@@ -568,7 +568,7 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
     )
 }
 
-/// The HUD while a modal popup covers the game (D-069, proposed): no combat
+/// The HUD while a modal popup covers the game (D-073, proposed): no combat
 /// panel, one badge on the popup's single known dismiss button. The number
 /// has the same meaning as everywhere: the probability that this is the
 /// button to press now. A popup with one button is 100 %; a popup with

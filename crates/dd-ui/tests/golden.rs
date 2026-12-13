@@ -289,3 +289,139 @@ fn dd1_layout_badges_match_goldens() {
     );
     assert!(sc.highlights.is_empty());
 }
+
+// ---- Korean catalog ----------------------------------------------------
+
+fn ko_scene(model: &HudModel, fonts: &FontSet, w: u32, h: u32) -> Scene {
+    layout(
+        model,
+        &Catalog::for_locale("ko"),
+        fonts,
+        &AnchorSet::demo_placeholder(),
+        w,
+        h,
+        &opts(),
+    )
+}
+
+/// Every text run of a scene, one per line, without positions (positions
+/// depend on the font that draws Hangul, which differs per machine).
+fn texts(sc: &Scene) -> String {
+    let mut out = String::new();
+    for it in &sc.items {
+        if let dd_ui::layout::Item::Text { text, .. } = it {
+            out.push_str(text);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Golden of the Korean sample HUD (the strings only; `DD_UI_BLESS=1`
+/// regenerates). The sample model has every scope row, the source lines,
+/// the badge and the ranked actions, so a changed or missing ko key shows.
+#[test]
+fn ko_sample_hud_texts_match_golden() {
+    let sc = ko_scene(&HudModel::sample(), &FontSet::embedded(), 1920, 1080);
+    let got = texts(&sc);
+    let path = golden_dir().join("hud_ko_1920x1080.texts.txt");
+    if std::env::var_os("DD_UI_BLESS").is_some() {
+        std::fs::write(&path, &got).expect("write golden");
+    }
+    let want = std::fs::read_to_string(&path)
+        .expect("golden missing; run with DD_UI_BLESS=1")
+        .replace("\r\n", "\n");
+    assert_eq!(got, want);
+    for s in [
+        "전투 승률",
+        "원정 승률",
+        "캠페인 승률",
+        "추천 행동",
+        "미보정",
+    ] {
+        assert!(got.lines().any(|l| l == s), "missing {s:?}");
+    }
+    // The English scene differs, so the test would notice a locale mix-up.
+    assert_ne!(got, texts(&scene_of(&HudModel::sample(), 1920, 1080)));
+}
+
+/// With every score kind the hint line uses its ko key, none shows an
+/// English or raw-key fallback.
+#[test]
+fn ko_hints_for_every_score_kind() {
+    use dd_ui::ScoreKind;
+    let want = [
+        (ScoreKind::Probability, "정책 확률 %"),
+        (ScoreKind::RuleScore, "규칙 점수"),
+        (ScoreKind::RankOnly, "순위만 표시"),
+        (ScoreKind::WinIfChosen, "선택 시 승률 %"),
+        (ScoreKind::HpLostIfChosen, "선택 시 파티 HP 손실"),
+    ];
+    for (kind, label) in want {
+        let mut m = HudModel::sample();
+        m.score_kind = kind;
+        let t = texts(&ko_scene(&m, &FontSet::embedded(), 1920, 1080));
+        assert!(t.lines().any(|l| l == label), "{kind:?}: {label}\n{t}");
+    }
+}
+
+/// Hangul glyphs are about one em wide; a wide font (Malgun) must still fit
+/// the left label column without an ellipsis at the smallest UI scale
+/// (720p is held at 0.85). Uses an em-per-Hangul-char upper bound because
+/// the embedded Inter has no Hangul.
+#[test]
+fn ko_scope_labels_fit_the_label_column() {
+    let cat = Catalog::for_locale("ko");
+    let px = (14.0f32 * 0.85).round();
+    let label_w = 92.0 * 0.85 - 4.0 * 0.85;
+    for key in ["scope-fight", "scope-expedition", "scope-campaign"] {
+        let s = cat.tr(&key.into());
+        let em = s.chars().filter(|c| *c != ' ').count() as f32 * px + 0.4 * px;
+        assert!(em <= label_w, "{key}: {s} needs ~{em}px of {label_w}px");
+    }
+}
+
+/// With a real Hangul font (Windows `malgun.ttf`, or a Noto CJK on Linux)
+/// the fallback is used for Hangul and the HUD draws; skipped when no such
+/// font is installed (CI images differ). Fonts are only read, never copied.
+#[test]
+fn ko_hud_uses_a_system_hangul_font_when_present() {
+    let candidates = [
+        r"C:\Windows\Fonts\malgun.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/nanum/NanumGothic.ttf",
+    ];
+    let cat = Catalog::for_locale("ko");
+    let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) else {
+        eprintln!("no system Hangul font here; skipping");
+        return;
+    };
+    let (fonts, added) = FontSet::for_catalog_with(&cat, || Some(bytes));
+    assert!(added);
+    assert_eq!(fonts.pick('A', dd_ui::text::Weight::Regular), 0);
+    assert_eq!(fonts.pick('전', dd_ui::text::Weight::Regular), 2);
+    let sc = ko_scene(&HudModel::sample(), &fonts, 1280, 720);
+    let t = texts(&sc);
+    assert!(t.contains("전투 승률"), "{t}");
+    assert!(!t.lines().any(|l| l.ends_with("승률…")), "{t}");
+    let pm = Renderer::new(fonts).render(&sc).expect("pixmap");
+    assert!(pm.pixels().iter().any(|p| p.alpha() > 128));
+}
+
+/// The font wiring: Korean asks for a Hangul font, English never loads one,
+/// and a font that fails to parse is not fatal.
+#[test]
+fn font_set_for_catalog_loads_hangul_only_for_ko() {
+    let en = Catalog::english();
+    let ko = Catalog::for_locale("ko");
+    let (_, added) = FontSet::for_catalog_with(&en, || panic!("English must not load a font"));
+    assert!(!added);
+    let (_, added) = FontSet::for_catalog_with(&ko, || None);
+    assert!(!added);
+    let (_, added) = FontSet::for_catalog_with(&ko, || Some(vec![1, 2, 3]));
+    assert!(!added);
+    let (f, added) = FontSet::for_catalog_with(&ko, || Some(dd_ui::text::INTER_REGULAR.to_vec()));
+    assert!(added);
+    // A fallback is consulted only for characters Inter lacks.
+    assert_eq!(f.pick('A', dd_ui::text::Weight::Regular), 0);
+}

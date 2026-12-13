@@ -1046,7 +1046,7 @@ fn unknown_selection_starts_with_the_skill_step() {
     assert_eq!(rec.step, "choose_target:2");
 }
 
-/// D-069 (proposed): while a popup covers the game the HUD draws no panel
+/// D-073 (proposed): while a popup covers the game the HUD draws no panel
 /// and one badge "1 · 100%" on the popup's single dismiss button. The
 /// registry flags both dismiss buttons `verified: false`, so with the real
 /// anchor set nothing is drawn until a live measurement flips them; the

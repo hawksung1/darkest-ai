@@ -55,6 +55,31 @@ impl FontSet {
         }
     }
 
+    /// The fonts for `cat`: the embedded Inter, plus a Hangul fallback from
+    /// `load_hangul` when the catalog needs one. A missing or unparsable
+    /// font is not an error (Hangul then shows as missing-glyph boxes);
+    /// the returned flag says whether the fallback was added.
+    pub fn for_catalog_with(
+        cat: &crate::i18n::Catalog,
+        load_hangul: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> (Self, bool) {
+        let mut fonts = FontSet::embedded();
+        let added = cat.needs_hangul()
+            && load_hangul().is_some_and(|bytes| fonts.add_fallback(bytes).is_ok());
+        (fonts, added)
+    }
+
+    /// [`FontSet::for_catalog_with`] using the system Malgun Gothic
+    /// (`%WINDIR%\Fonts\malgun.ttf`, read at run time, never shipped).
+    /// Off Windows there is no system loader: Inter only.
+    pub fn for_catalog(cat: &crate::i18n::Catalog) -> (Self, bool) {
+        #[cfg(any(windows, feature = "win32-typecheck"))]
+        let load = crate::win32::system_hangul_font;
+        #[cfg(not(any(windows, feature = "win32-typecheck")))]
+        let load = || None;
+        Self::for_catalog_with(cat, load)
+    }
+
     /// Adds a fallback font used for characters the primary fonts lack.
     pub fn add_fallback(&mut self, bytes: Vec<u8>) -> Result<(), String> {
         let f = Font::from_bytes(bytes, FontSettings::default()).map_err(str::to_owned)?;

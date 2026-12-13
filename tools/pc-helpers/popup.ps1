@@ -1,4 +1,4 @@
-# D-069 (proposed) helper, dot-sourced by act2.ps1 only (no input here):
+# D-073 (proposed) helper, dot-sourced by act2.ps1 only (no input here):
 # may `act2.ps1 -a popup-dismiss` send its ONE click now?
 #
 # The action closes a modal popup the advisor's screen reader sees: one click
@@ -25,7 +25,13 @@ $PopupMaxPerHour = 4
 $PopupExpiresMs = [int64]1798210800000
 # The only points popup-dismiss may click (client 1280x720). Both are
 # verified:false in crates/dd-ui/src/clickables.rs until measured live.
-$PopupTargets = @{ popup_dismiss_close = @(1007, 113); popup_dismiss_continue = @(640, 672) }
+# `verified` mirrors crates/dd-ui/src/clickables.rs (a Rust test compares this
+# text); the head flips both together after a live click test. The helper
+# needs it true here AND in the heartbeat (M2).
+$PopupTargets = @{
+  popup_dismiss_close = @{ x = 1007; y = 115; verified = $false }
+  popup_dismiss_continue = @{ x = 640; y = 672; verified = $false }
+}
 
 # The click point named by the heartbeat, or $null when it is not exactly one
 # of the known buttons or not verified.
@@ -35,15 +41,27 @@ function Get-PopupPoint($hb) {
   $n = [string]$b.name
   if (-not $PopupTargets.ContainsKey($n)) { return $null }
   $t = $PopupTargets[$n]
-  if ($null -eq $b.x -or $null -eq $b.y -or [int]$b.x -ne $t[0] -or [int]$b.y -ne $t[1]) { return $null }
-  return , @($t[0], $t[1])
+  if ($t.verified -ne $true) { return $null }
+  if ($null -eq $b.x -or $null -eq $b.y -or [int]$b.x -ne $t.x -or [int]$b.y -ne $t.y) { return $null }
+  return , @($t.x, $t.y)
+}
+
+# M1: the re-check right before the click. The fresh heartbeat must name the
+# same button point and the same popup episode that POPUP_INTENT logged.
+# Returns "" or the reason.
+function Test-PopupRecheck($hb, $loggedPt, [int64]$loggedSince) {
+  $pt = Get-PopupPoint $hb
+  if ($null -eq $pt -or $null -eq $loggedPt) { return "the popup button is gone or unverified at the re-check" }
+  if ($pt[0] -ne $loggedPt[0] -or $pt[1] -ne $loggedPt[1]) { return "the popup button changed between the two checks" }
+  if ($null -eq $hb.popup_since_ms -or [int64]$hb.popup_since_ms -ne $loggedSince) { return "the popup episode changed between the two checks" }
+  return ""
 }
 
 # Returns "" when the click may be sent, else the reason (fail closed).
 #   $ownCallMs: start of the current call when its INTENT is already logged
 #   (the re-check right before the click), else 0.
 function Test-PopupDismissGate([string[]]$lines, $hb, [int64]$now, [int64]$ownCallMs) {
-  if ($now -ge $PopupExpiresMs) { return "D-069 expired" }
+  if ($now -ge $PopupExpiresMs) { return "D-073 expired" }
   if ($hb.screen -ne "popup") { return "screen is '$($hb.screen)', not a popup" }
   if ($null -eq $hb.profile -or [int]$hb.profile -ne 1) { return "not profile_1" }
   if ($hb.popup_dismiss_ok -ne $true) { return "the advisor's popup gate is closed: $(@($hb.popup_blockers) -join ',')" }

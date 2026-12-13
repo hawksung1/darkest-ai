@@ -39,7 +39,8 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
   --hide-in-background  hide the overlay while another window is in front
                      (default: stays over the game; hidden only when the
                      game is minimized or closed)
-  --locale TAG       catalog locale (default en)
+  --locale TAG       catalog locale: en, ko or auto (default auto: $DD_ADVISOR_LOCALE,
+                     then the Windows UI language, then en)
   --no-screen        with --overlay: do not read the game screen (saves only)
   --dump-frames N    save every Nth captured game frame as PNG under OUT/capture
   --capture-in-background
@@ -165,7 +166,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         overlay: false,
         hide_in_background: false,
         show_in_background_explicit: false,
-        locale: "en".into(),
+        locale: "auto".into(),
         screen: true,
         dump_frames: 0,
         capture_in_background: false,
@@ -629,12 +630,14 @@ struct Session {
     /// gate never opens (D-064 review). Plus the first battle seen.
     slot_root: Option<PathBuf>,
     first_battle_ms: Option<u128>,
-    /// D-069 (proposed): popup readings, the last time `slot_live` held,
+    /// D-073 (proposed): popup readings, the last time `slot_live` held,
     /// and whether the overlay currently shows the popup badge.
     popup: dd_app::popup::PopupTracker,
     last_slot_live_ms: Option<u128>,
     popup_view: bool,
-    /// Since when the popup badge has been drawn (D-069: badge before click).
+    /// The popup button of the last `popup` log line (log only changes).
+    logged_popup_button: Option<Option<screen::PopupButton>>,
+    /// Since when the popup badge has been drawn (D-073: badge before click).
     popup_badge_since: Option<Instant>,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
@@ -666,14 +669,11 @@ impl Session {
             .append(true)
             .open(args.out_dir.join("advice.jsonl"))
             .map_err(|e| format!("opening advice.jsonl: {e}"))?;
-        let cat = Catalog::for_locale(&args.locale);
-        #[allow(unused_mut)]
-        let mut fonts = FontSet::embedded();
-        #[cfg(any(windows, feature = "win32-typecheck"))]
-        if cat.locale() != "en"
-            && let Some(bytes) = dd_ui::win32::system_hangul_font()
-        {
-            let _ = fonts.add_fallback(bytes);
+        let cat = Catalog::for_locale(&dd_ui::i18n::auto_locale(&args.locale));
+        // Best effort; without the system Hangul font Hangul shows as boxes.
+        let (fonts, hangul) = FontSet::for_catalog(&cat);
+        if cat.needs_hangul() && !hangul {
+            eprintln!("warning: no Hangul font (malgun.ttf); Korean text will show as boxes");
         }
         let mut model = HudModel::empty();
         model.notes = vec!["live-not-in-battle".into()];
@@ -745,6 +745,7 @@ impl Session {
             popup: dd_app::popup::PopupTracker::default(),
             last_slot_live_ms: None,
             popup_view: false,
+            logged_popup_button: None,
             popup_badge_since: None,
         })
     }
@@ -944,7 +945,7 @@ impl Session {
             first_battle_ms: self.first_battle_ms,
         });
         let first_click_ok = blockers.is_empty();
-        // D-069 (proposed): the popup-dismiss fields. The button comes
+        // D-073 (proposed): the popup-dismiss fields. The button comes
         // from the fresh screen reading, its position and verified flag
         // from the clickable registry (never from the helper).
         let pbtn = self
@@ -1228,7 +1229,7 @@ impl Session {
             }
             return false;
         }
-        // D-069 (proposed): a modal popup. No combat panel; one badge on
+        // D-073 (proposed): a modal popup. No combat panel; one badge on
         // its single known dismiss button (100 %: the only sensible click).
         if r.context == screen::Context::Popup {
             self.last_hp_advice = Instant::now();
@@ -1256,16 +1257,21 @@ impl Session {
             } else {
                 self.popup_badge_since = None;
             }
-            let line = format!(
-                "{{\"kind\":\"popup\",\"unix_ms\":{},\"button\":{}}}",
-                unix_ms(),
-                r.popup_button
-                    .map_or("null".into(), |b| format!("\"{b:?}\""))
-            );
-            let _ = writeln!(self.log, "{line}");
+            // One log line per change of the button (L6), not per frame.
+            if self.logged_popup_button != Some(r.popup_button) {
+                self.logged_popup_button = Some(r.popup_button);
+                let line = format!(
+                    "{{\"kind\":\"popup\",\"unix_ms\":{},\"button\":{}}}",
+                    unix_ms(),
+                    r.popup_button
+                        .map_or("null".into(), |b| format!("\"{b:?}\""))
+                );
+                let _ = writeln!(self.log, "{line}");
+            }
             return true;
         }
         self.popup_view = false;
+        self.logged_popup_button = None;
         self.popup_badge_since = None;
         // Only HP bars moved (animations, hit flashes): re-advise at most
         // once a second; a new actor, selected skill or context is

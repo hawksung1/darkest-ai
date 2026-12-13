@@ -31,7 +31,7 @@ pub enum AnchorId {
     /// to town, embark).
     BottomCenterButton,
     /// The one dismiss button of a modal popup that the popup-dismiss action
-    /// (D-069, proposed) may click: the close "X" of a tutorial / item
+    /// (D-073, proposed) may click: the close "X" of a tutorial / item
     /// explanation. Separate from [`AnchorId::PopupClose`] so its verified
     /// flag is its own (`false` until measured on the running game).
     PopupDismissClose,

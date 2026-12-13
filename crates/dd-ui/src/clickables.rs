@@ -288,17 +288,19 @@ const EXTRA: &[Clickable] = &[
         true,
         "popup_close",
     ),
-    // D-069 (proposed) popup-dismiss targets: the only clickables the
-    // popup-dismiss action may press. Positions copied from the entries
-    // above; NOT measured on the popups they are meant for, so
-    // `verified: false` until a live measurement says otherwise.
+    // D-073 (proposed) popup-dismiss targets: the only clickables the
+    // popup-dismiss action may press. The close X was measured in a
+    // frame (2026-12-13, "Blood" tutorial popup: ring x992-1023 y100-130,
+    // glyph centre ~(1007,115)); the continue position is a copy of the
+    // entry above. Neither has had a live click test, so `verified: false`
+    // until the head flips it.
     c(
         AnchorId::PopupDismissClose,
         Popup,
         1007.0,
-        113.0,
-        24.0,
-        24.0,
+        115.0,
+        32.0,
+        32.0,
         false,
         "popup_dismiss_close",
     ),
@@ -405,7 +407,7 @@ pub fn registry(context: ScreenContext) -> Vec<Clickable> {
     out
 }
 
-/// The popup-dismiss targets (D-069), the only positions that action may
+/// The popup-dismiss targets (D-073), the only positions that action may
 /// click; their `verified` flags gate it.
 pub fn popup_dismiss_targets() -> Vec<Clickable> {
     registry(Popup)
@@ -468,9 +470,19 @@ mod tests {
         }
         assert!(!combat.iter().any(|k| k.id == AnchorId::MapPanel));
         assert!(all().iter().any(|k| k.id == AnchorId::PopupClose));
-        // D-069: both dismiss targets exist and none is claimed verified.
+        // D-073: both dismiss targets exist and none is claimed verified.
         let t = popup_dismiss_targets();
         assert_eq!(t.len(), 2);
         assert!(t.iter().all(|k| !k.verified && k.context == Popup));
+        // The helper's own table (tools/pc-helpers/popup.ps1) must say the
+        // same positions and verified flags (M2).
+        let ps1 = include_str!("../../../tools/pc-helpers/popup.ps1");
+        for k in &t {
+            let want = format!(
+                "{} = @{{ x = {}; y = {}; verified = ${} }}",
+                k.name, k.cx as i32, k.cy as i32, k.verified
+            );
+            assert!(ps1.contains(&want), "popup.ps1 table differs: {want}");
+        }
     }
 }

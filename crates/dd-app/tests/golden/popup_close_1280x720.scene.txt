@@ -1,5 +1,5 @@
 scene 1280x720 scale 0.8500 panel 0.0,0.0 0.0x0.0
-highlight 995.0,101.0 24.0x24.0
-rect 995.0,101.0 24.0x24.0 r5.1 fill - stroke #deb25cff@2.6
-rect 995.0,84.0 50.0x15.0 r7.5 fill #deb25cff stroke -
-text 1000.0,95.0 10.0px SemiBold #181008ff w39.9 "1 · 100%"
+highlight 991.0,99.0 32.0x32.0
+rect 991.0,99.0 32.0x32.0 r5.1 fill - stroke #deb25cff@2.6
+rect 991.0,82.0 50.0x15.0 r7.5 fill #deb25cff stroke -
+text 996.0,93.0 10.0px SemiBold #181008ff w39.9 "1 · 100%"
