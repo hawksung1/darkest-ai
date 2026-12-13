@@ -110,6 +110,7 @@ pub const KNOWN_RULE_KEYS: &[&str] = &[
     "cutoffAlwaysMiss",
     "cutoffAlwaysHit",
     "excessCritMult",
+    "exessCritMult",
     "excessCritMax",
     "passed_turn_stress_dmg",
     "initiative_base",

@@ -4,5 +4,6 @@
 pub mod advice;
 pub mod clickflow;
 pub mod live;
+pub mod popup;
 pub mod screen;
 pub mod slot_quiet;

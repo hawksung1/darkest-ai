@@ -195,7 +195,7 @@ function LastOf([string]$kinds) {
   if (-not $l) { return [int64]0 }
   return [int64]($l -split ' ')[0]
 }
-function LastDone { return LastOf "DONE|STEP" }
+function LastDone { return LastOf "DONE|STEP|POPUP_DONE" }
 # The act2.ps1 idle rule applies whenever the game IS in front (the user may
 # be playing it): refuse unless the user has been idle 60 s or the last input
 # was ours. With the game in the background the user's own activity does not
@@ -216,10 +216,10 @@ function Checks([IntPtr]$h, [bool]$first) {
   UserAwayIfGameInFront $h $last
   if ($first) {
     $tail = Get-Content $actLog -Tail 1 -ErrorAction SilentlyContinue
-    if ($tail -match '^\d+ (INTENT|STEP)') { Fail "the previous action has no DONE line in $actLog (check what happened before going on)" }
+    if ($tail -match '^\d+ (INTENT|STEP|POPUP_INTENT)') { Fail "the previous action has no DONE line in $actLog (check what happened before going on)" }
     if ((NowMs) - $last -lt 5000) { Fail "previous action $((NowMs) - $last) ms ago (< 5000)" }
     $since = (NowMs) - 3 * 3600 * 1000
-    $n = @(ActLines | Where-Object { $_ -match '^(\d+) (DONE|STEP|ABORTED)\b' -and [int64]$Matches[1] -ge $since }).Count
+    $n = @(ActLines | Where-Object { $_ -match '^(\d+) (DONE|STEP|ABORTED|POPUP_DONE|POPUP_ABORTED)\b' -and [int64]$Matches[1] -ge $since }).Count
     if ($n -ge 150) { Fail "action cap reached (150 actions, steps and aborted tries in 3 h)" }
   }
 }
@@ -271,7 +271,7 @@ if ($a -ne "shot") {
   if ($r.Length -lt 12 -or @($r -split '\s+' | Where-Object { $_ }).Count -lt 3 -or $r -match '^(x+|test|same|ok|advice|advised|follow|auto|hud|top)\b') {
     Fail "give a meaningful reason (12+ characters, 3+ words, the agent's own judgement)"
   }
-  $recent = @(Get-Content $actLog -Tail 200 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\d+ INTENT .* reason=(.*)$' } |
+  $recent = @(Get-Content $actLog -Tail 200 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\d+ (INTENT|POPUP_INTENT) .* reason=(.*)$' } |
       ForEach-Object { if ($_ -match ' reason=(.*)$') { $Matches[1].Trim().ToLowerInvariant() } } | Select-Object -Last 10)
   if ($recent -contains $r.ToLowerInvariant()) { Fail "the same reason was used for one of the last 10 actions; give this action's own reason" }
   if ($a -eq "click") {

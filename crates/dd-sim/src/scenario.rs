@@ -3,6 +3,7 @@
 use crate::content::{Content, NONE16};
 use crate::rng::{Seed, Streams};
 use crate::sim;
+use crate::stall::StallState;
 use crate::state::{
     BattleState, BuffInst, Dot, MAX_BUFFS, MAX_DOTS, MAX_QUEUE, NO_SLOT, Outcome, SIDE, SLOTS,
     Stats, TORCH_MAX, TORCH_UNKNOWN, flag,
@@ -143,6 +144,8 @@ fn empty_state() -> BattleState {
         retreat_allowed: true,
         max_rounds: 0,
         torch: TORCH_UNKNOWN,
+        surprise: 0,
+        stall: StallState::default(),
         rng: Streams::from_seed(Seed::default()),
     }
 }
@@ -572,5 +575,17 @@ impl CompiledScenario {
         s.rng = Streams::from_seed(seed);
         sim::advance(c, &mut s);
         s
+    }
+
+    /// Like [`CompiledScenario::spawn`] with a surprised side (the `surprise`
+    /// module: a surprised party is shuffled and cannot retreat in round 1,
+    /// surprised monsters act after every hero in round 1).
+    pub fn spawn_surprised(
+        &self,
+        c: &Content,
+        seed: Seed,
+        surprise: crate::surprise::Surprise,
+    ) -> BattleState {
+        crate::surprise::spawn(c, &self.template, seed, surprise)
     }
 }

@@ -28,6 +28,7 @@ pub mod diag;
 pub mod effects;
 pub mod hero;
 pub mod loader;
+pub mod modes;
 pub mod monster;
 pub mod probe;
 pub mod quirks;

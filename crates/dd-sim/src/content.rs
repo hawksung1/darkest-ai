@@ -295,6 +295,9 @@ pub struct SkillDef {
     pub n_effects: u8,
     /// Uses per battle, 0 = unlimited.
     pub per_battle_limit: u8,
+    /// `.is_stall_invalidating` (hero skills): counts towards resetting the
+    /// stall counter (`stall` module, off by default).
+    pub stall_invalidating: bool,
     /// Ignores guard.
     pub ignore_guard: bool,
     /// Ignores protection.
@@ -449,6 +452,10 @@ pub struct MonsterDef {
     /// Attacks on this unit never miss (`battle_modifier .can_be_missed
     /// False`; corpses).
     pub never_missed: bool,
+    /// Counts towards the stall penalty
+    /// (`battle_modifier .does_count_towards_stall_penalty True`; absent =
+    /// false [unverified]); only read when the stall model is on.
+    pub stall_counts: bool,
     /// A hero crit on this unit gives crit stress relief
     /// (`.can_relieve_stress_from_crit`, default true).
     pub crit_relief: bool,
@@ -1693,6 +1700,7 @@ impl Builder<'_> {
             effects,
             n_effects,
             per_battle_limit: 0,
+            stall_invalidating: false,
             ignore_guard: false,
             ignore_prot: false,
             self_target_valid: true,
@@ -1728,6 +1736,7 @@ impl Builder<'_> {
             d.self_fwd = m.forward;
         }
         d.per_battle_limit = s.per_battle_limit.map_or(0, |v| v.min(255) as u8);
+        d.stall_invalidating = s.is_stall_invalidating == Some(true);
         d.ignore_guard = s.ignore_guard.unwrap_or(false);
         d.ignore_prot = s.ignore_protection.unwrap_or(false);
         d.self_target_valid = s.self_target_valid.unwrap_or(true);
@@ -2345,6 +2354,7 @@ impl Builder<'_> {
             family,
             life_link,
             never_missed: bm.can_be_missed == Some(false),
+            stall_counts: flag("does_count_towards_stall_penalty") == Some(true),
             crit_relief: flag("can_relieve_stress_from_crit") != Some(false),
             kill_relief: flag("can_relieve_stress_from_killing_blow") != Some(false),
             random_target: bm.can_be_random_target != Some(false),
