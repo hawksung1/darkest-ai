@@ -226,7 +226,11 @@ impl WalkState {
             .and_then(|p| p.candidates.first());
         let reg = dd_ui::clickables::walk_targets();
         let target = best.and_then(|_| reg.first());
-        let plan_pct = best.map(|b| pct(b.prob));
+        let plan_pct = self
+            .plan
+            .as_ref()
+            .and_then(|p| p.as_ref().ok())
+            .and_then(|p| whole_percents(p).first().map(|v| u32::from(*v)));
         let badge_ms = self.badge_ms();
         let blockers = walk_step_blockers(&WalkGate {
             now_ms: c.now_ms,
@@ -296,22 +300,26 @@ pub struct WalkCtx {
 /// advice value): the candidates with their percents, or why there is none.
 pub fn walk_log_line(now_ms: u128, plan: &Result<WalkPlan, NoWalk>) -> String {
     match plan {
-        Ok(p) => format!(
-            "{{\"kind\":\"walk\",\"unix_ms\":{now_ms},\"objective\":\"{:?}\",\"target\":\"{}\",\"unmodeled\":{},\"candidates\":[{}]}}",
-            p.objective,
-            json_id(&p.target_name),
-            p.objective_unmodeled,
-            p.candidates
-                .iter()
-                .map(|c| format!(
-                    "{{\"area\":\"{}\",\"cost\":{},\"pct\":{}}}",
-                    json_id(&c.name),
-                    c.cost,
-                    pct(c.prob)
-                ))
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
+        Ok(p) => {
+            let pcts = whole_percents(p);
+            format!(
+                "{{\"kind\":\"walk\",\"unix_ms\":{now_ms},\"objective\":\"{:?}\",\"target\":\"{}\",\"unmodeled\":{},\"candidates\":[{}]}}",
+                p.objective,
+                json_id(&p.target_name),
+                p.objective_unmodeled,
+                p.candidates
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| format!(
+                        "{{\"area\":\"{}\",\"cost\":{},\"pct\":{}}}",
+                        json_id(&c.name),
+                        c.cost,
+                        pcts[i]
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        }
         Err(e) => format!(
             "{{\"kind\":\"walk\",\"unix_ms\":{now_ms},\"none\":\"{}\"}}",
             e.name()
@@ -327,10 +335,33 @@ fn json_id(s: &str) -> String {
         .collect()
 }
 
-/// The percent of a probability as the badge shows it (rounded to a whole
-/// percent).
-pub fn pct(p: f32) -> u32 {
-    (p.clamp(0.0, 1.0) * 100.0).round() as u32
+/// Whole percents of the candidates of a plan, largest remainder, so the
+/// integers sum to exactly 100 (a three-way tie shows 34/33/33). This is the
+/// number on the rows and the badges, in the log and in the heartbeat.
+pub fn whole_percents(plan: &WalkPlan) -> Vec<u8> {
+    let raw: Vec<f32> = plan
+        .candidates
+        .iter()
+        .map(|c| c.prob.clamp(0.0, 1.0) * 100.0)
+        .collect();
+    let mut out: Vec<u8> = raw.iter().map(|v| *v as u8).collect();
+    let mut left = 100u32.saturating_sub(out.iter().map(|v| u32::from(*v)).sum());
+    let mut order: Vec<usize> = (0..raw.len()).collect();
+    order.sort_by(|&i, &j| {
+        let fi = raw[i] - raw[i].floor();
+        let fj = raw[j] - raw[j].floor();
+        fj.total_cmp(&fi).then(i.cmp(&j))
+    });
+    for i in order {
+        if left == 0 {
+            break;
+        }
+        if raw[i] > 0.0 {
+            out[i] += 1;
+            left -= 1;
+        }
+    }
+    out
 }
 
 /// The HUD while the dungeon map is on screen: the ranked walk candidates as
@@ -341,18 +372,20 @@ pub fn pct(p: f32) -> u32 {
 /// there are no rows and no badge, only the reason.
 pub fn walk_model(plan: &Result<WalkPlan, NoWalk>) -> HudModel {
     let mut m = HudModel::empty();
-    m.score_kind = ScoreKind::Probability;
+    m.score_kind = ScoreKind::BestPress;
     match plan {
         Ok(p) => {
+            let pcts = whole_percents(p);
             m.actions = p
                 .candidates
                 .iter()
-                .map(|c| HudAction {
+                .enumerate()
+                .map(|(i, c)| HudAction {
                     label: Message::new("walk-to").arg("area", &c.name),
                     prob: Some(c.prob),
                     reason: None,
                     highlights: Vec::new(),
-                    ci95: None,
+                    pct: Some(pcts[i]),
                 })
                 .collect();
             m.badges = Some(
@@ -364,7 +397,7 @@ pub fn walk_model(plan: &Result<WalkPlan, NoWalk>) -> HudModel {
                         anchor: AnchorId::WalkMapTarget(i as u8 + 1),
                         rank: i as u8 + 1,
                         prob: Some(c.prob),
-                        ci95: None,
+                        pct: Some(pcts[i]),
                         badge: true,
                     })
                     .collect(),
@@ -652,7 +685,8 @@ mod tests {
             assert_eq!(b.prob, m.actions[i].prob);
             assert!(b.badge);
         }
-        assert_eq!(m.score_kind, ScoreKind::Probability);
+        assert_eq!(m.score_kind, ScoreKind::BestPress);
+        assert_eq!(badges[0].pct, m.actions[0].pct);
         assert!(m.notes.iter().any(|n| n.key == "walk-note-rule"));
         let sum: f32 = m.actions.iter().filter_map(|a| a.prob).sum();
         assert!((sum - 1.0).abs() < 1e-6);
@@ -670,10 +704,20 @@ mod tests {
 
     #[test]
     fn the_badge_percent_is_a_whole_percent() {
-        assert_eq!(pct(1.0), 100);
-        assert_eq!(pct(0.5), 50);
-        assert_eq!(pct(1.0 / 3.0), 33);
-        assert_eq!(pct(f32::NAN.max(0.0)), 0);
+        let sum = |c: &[(&str, f32)]| {
+            whole_percents(&plan(c))
+                .iter()
+                .map(|v| u32::from(*v))
+                .sum::<u32>()
+        };
+        assert_eq!(whole_percents(&plan(&[("a", 1.0)])), vec![100]);
+        assert_eq!(
+            whole_percents(&plan(&[("a", 0.5), ("b", 0.5), ("c", 0.0)])),
+            vec![50, 50, 0]
+        );
+        let third = [("a", 1.0 / 3.0), ("b", 1.0 / 3.0), ("c", 1.0 / 3.0)];
+        assert_eq!(whole_percents(&plan(&third)), vec![34, 33, 33]);
+        assert_eq!(sum(&third), 100);
     }
 
     #[test]
