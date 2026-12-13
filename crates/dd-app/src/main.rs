@@ -629,6 +629,11 @@ struct Session {
     /// gate never opens (D-064 review). Plus the first battle seen.
     slot_root: Option<PathBuf>,
     first_battle_ms: Option<u128>,
+    /// D-069 (proposed): popup readings, the last time `slot_live` held,
+    /// and whether the overlay currently shows the popup badge.
+    popup: dd_app::popup::PopupTracker,
+    last_slot_live_ms: Option<u128>,
+    popup_view: bool,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -735,6 +740,9 @@ impl Session {
             party_stable_streak: 0,
             slot_root: args.save_dir.as_deref().and_then(detected_slot_root),
             first_battle_ms: None,
+            popup: dd_app::popup::PopupTracker::default(),
+            last_slot_live_ms: None,
+            popup_view: false,
         })
     }
 
@@ -888,6 +896,10 @@ impl Session {
         let now = unix_ms();
         let screen = self.screen_context();
         let slot_live = self.slot_live(screen == "combat");
+        if slot_live {
+            self.last_slot_live_ms = Some(now);
+        }
+        self.popup.update(screen, now);
         let agree = self.agree.map(|(a, at)| (a, at.elapsed().as_millis()));
         let raid_mtime = self.save.as_ref().and_then(|w| w.raid_mtime_ms);
         self.combat_streak = if screen == "combat" {
@@ -929,6 +941,54 @@ impl Session {
             first_battle_ms: self.first_battle_ms,
         });
         let first_click_ok = blockers.is_empty();
+        // D-069 (proposed): the popup-dismiss fields. The button comes
+        // from the fresh screen reading, its position and verified flag
+        // from the clickable registry (never from the helper).
+        let pbtn = self
+            .screen
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
+            .and_then(|(r, _)| r.popup_button);
+        let target = pbtn.and_then(|b| {
+            let id = match b {
+                screen::PopupButton::Close => dd_ui::AnchorId::PopupDismissClose,
+                screen::PopupButton::BottomCentre => dd_ui::AnchorId::PopupDismissContinue,
+            };
+            dd_ui::clickables::popup_dismiss_targets()
+                .into_iter()
+                .find(|k| k.id == id)
+        });
+        let pblock = dd_app::popup::popup_dismiss_blockers(&dd_app::popup::PopupGate {
+            now_ms: now,
+            uptime_ms: self.started_at.elapsed().as_millis(),
+            profile: self.profile,
+            screen_is_popup: screen == "popup",
+            button_known: target.is_some(),
+            button_verified: target.is_some_and(|k| k.verified),
+            streak: self.popup.streak(),
+            last_slot_live_ms: self.last_slot_live_ms,
+            slot_root_detected: self.slot_root.is_some(),
+            other_slots_quiet: self.slot_root.as_deref().is_some_and(|root| {
+                dd_app::slot_quiet::other_slots_quiet(root, "profile_1", self.started_ms)
+            }),
+        });
+        let popup_fields = format!(
+            ",\"popup_dismiss_ok\":{},\"popup_blockers\":[{}],\"popup_streak\":{},\"popup_since_ms\":{},\"popup_button\":{}",
+            pblock.is_empty(),
+            pblock
+                .iter()
+                .map(|b| format!("\"{b}\""))
+                .collect::<Vec<_>>()
+                .join(","),
+            self.popup.streak(),
+            self.popup
+                .since_ms()
+                .map_or("null".into(), |v| v.to_string()),
+            target.map_or("null".into(), |k| format!(
+                "{{\"name\":\"{}\",\"x\":{},\"y\":{},\"verified\":{}}}",
+                k.name, k.cx as i32, k.cy as i32, k.verified
+            )),
+        );
         let line = heartbeat_line(
             now,
             self.profile,
@@ -953,6 +1013,7 @@ impl Session {
                 .map_or("null".into(), |(s, _)| format!("\"{s:016x}\"")),
             self.state_sig.map_or("null".into(), |(_, t)| t.to_string())
         );
+        let line = format!("{}{popup_fields}}}", line.trim_end_matches('}'));
         if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
         }
@@ -1155,6 +1216,25 @@ impl Session {
             }
             return false;
         }
+        // D-069 (proposed): a modal popup. No combat panel; one badge on
+        // its single known dismiss button (100 %: the only sensible click).
+        if r.context == screen::Context::Popup {
+            self.last_hp_advice = Instant::now();
+            self.screen_key = Some(key);
+            self.screen = Some((r, started));
+            self.model = dd_app::advice::popup_model(r.popup_button);
+            self.popup_view = true;
+            self.visible = true;
+            let line = format!(
+                "{{\"kind\":\"popup\",\"unix_ms\":{},\"button\":{}}}",
+                unix_ms(),
+                r.popup_button
+                    .map_or("null".into(), |b| format!("\"{b:?}\""))
+            );
+            let _ = writeln!(self.log, "{line}");
+            return true;
+        }
+        self.popup_view = false;
         // Only HP bars moved (animations, hit flashes): re-advise at most
         // once a second; a new actor, selected skill or context is
         // advised at once (log volume and CPU, play-test).
@@ -1344,6 +1424,7 @@ impl Session {
             return Vec::new();
         }
         let mut layout = self.layout.clone();
+        layout.show_panel = !self.popup_view;
         layout.min_scale = dd_ui::display::min_scale_for_dpi(dpi);
         let anchors = AnchorSet::dd1_for_client(w, h);
         render_hud(

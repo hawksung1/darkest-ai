@@ -54,6 +54,9 @@ impl Frame<'_> {
 pub enum Context {
     Combat,
     DungeonExplore,
+    /// A modal popup (dimmed surround, centred panel, a dismiss button
+    /// probe passed). Takes precedence over every other context. [unverified]
+    Popup,
     Unknown,
 }
 
@@ -62,6 +65,7 @@ impl Context {
         match self {
             Context::Combat => "combat",
             Context::DungeonExplore => "dungeon_explore",
+            Context::Popup => "popup",
             Context::Unknown => "unknown",
         }
     }
@@ -90,6 +94,9 @@ pub struct ScreenRead {
     /// colour of a 6x6 grid. Matched against portraits learned at run
     /// time ([`PortraitBook`]); nothing from the game is stored on disk.
     pub portrait: Option<Portrait>,
+    /// Which known dismiss button the popup probes found (only with
+    /// `Context::Popup`; `None` when none or more than one matched).
+    pub popup_button: Option<PopupButton>,
 }
 
 /// 6x6 grid of mean RGB over the skill-bar portrait.
@@ -439,6 +446,174 @@ fn find_bars(f: &Frame, s: &Scale) -> Vec<BarRun> {
     out
 }
 
+/// Known dismiss buttons of modal popups (positions: `dd_ui::clickables::
+/// POPUP_DISMISS`, all `verified: false` until measured live).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupButton {
+    /// Close "X" at the panel's top right (tutorial / item explanation, tips).
+    Close,
+    /// Bottom-centre button (continue / next / return after loot or results).
+    BottomCentre,
+}
+
+/// Raw popup probe numbers (also printed by `read-png` for calibration).
+/// Every threshold below is a placeholder: no popup frame has been measured
+/// [unverified]; a miss only means "no popup seen" (fail closed).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PopupMeasures {
+    /// Mean luma (0-255) of the left and right strips.
+    pub surround_luma: f32,
+    /// Share of strip samples brighter than `POPUP_BRIGHT`.
+    pub surround_bright: f32,
+    /// Sample rows (of 9) with a symmetric, strong vertical panel edge pair.
+    pub edge_rows: u32,
+    /// Local contrast (p90 luma minus ring median) at each button site.
+    pub close_contrast: f32,
+    pub bottom_contrast: f32,
+}
+
+const POPUP_DIM_MEAN: f32 = 60.0;
+const POPUP_BRIGHT: u32 = 110;
+const POPUP_BRIGHT_MAX: f32 = 0.03;
+const POPUP_EDGE_STEP: i32 = 25;
+const POPUP_EDGE_ROWS: u32 = 6;
+const POPUP_BUTTON_CONTRAST: f32 = 40.0;
+const POPUP_BUTTON_LUMA: i32 = 110;
+/// Close button centre and bottom-centre button centre (720p).
+const POPUP_CLOSE_AT: (f32, f32) = (1007.0, 113.0);
+const POPUP_BOTTOM_AT: (f32, f32) = (640.0, 672.0);
+
+impl PopupMeasures {
+    pub fn is_popup(&self) -> bool {
+        self.surround_luma <= POPUP_DIM_MEAN
+            && self.surround_bright <= POPUP_BRIGHT_MAX
+            && self.edge_rows >= POPUP_EDGE_ROWS
+            && (self.close_contrast >= POPUP_BUTTON_CONTRAST
+                || self.bottom_contrast >= POPUP_BUTTON_CONTRAST)
+    }
+    /// The button when exactly one site passed.
+    pub fn single_button(&self) -> Option<PopupButton> {
+        match (
+            self.close_contrast >= POPUP_BUTTON_CONTRAST,
+            self.bottom_contrast >= POPUP_BUTTON_CONTRAST,
+        ) {
+            (true, false) => Some(PopupButton::Close),
+            (false, true) => Some(PopupButton::BottomCentre),
+            _ => None,
+        }
+    }
+}
+
+fn luma((r, g, b): (u8, u8, u8)) -> i32 {
+    (r as i32 * 3 + g as i32 * 6 + b as i32) / 10
+}
+
+/// Local contrast at a button site: p90 luma of the 29x29 box minus the
+/// median luma of the ring around it.
+fn button_contrast(f: &Frame, s: &Scale, (cx, cy): (f32, f32)) -> f32 {
+    let (mut inner, mut ring) = (Vec::new(), Vec::new());
+    let mut dy = -30i32;
+    while dy <= 30 {
+        let mut dx = -30i32;
+        while dx <= 30 {
+            let (x, y) = (s.x(cx + dx as f32), s.y(cy + dy as f32));
+            if let Some(px) = f.rgb(x, y) {
+                if dx.abs() <= 14 && dy.abs() <= 14 {
+                    inner.push(luma(px));
+                } else if dx.abs() >= 18 || dy.abs() >= 18 {
+                    ring.push(luma(px));
+                }
+            }
+            dx += 2;
+        }
+        dy += 2;
+    }
+    if inner.len() < 100 || ring.len() < 100 {
+        return 0.0;
+    }
+    inner.sort_unstable();
+    ring.sort_unstable();
+    // A panel edge alone also contrasts with the dim ring, so the box must
+    // hold bright pixels in absolute terms too.
+    let top = inner[inner.len() * 9 / 10];
+    if top < POPUP_BUTTON_LUMA {
+        return 0.0;
+    }
+    (top - ring[ring.len() / 2]) as f32
+}
+
+/// Popup probes on a 16:9 frame; `None` for other aspects or short buffers.
+pub fn popup_measures(f: &Frame) -> Option<PopupMeasures> {
+    if f.height == 0 || f.pixels.len() < (f.width as usize) * (f.height as usize) * 4 {
+        return None;
+    }
+    if (f.width as f32 / f.height as f32 / (16.0 / 9.0) - 1.0).abs() > 0.01 {
+        return None;
+    }
+    let s = Scale {
+        sx: f.width as f32 / REF_W,
+        sy: f.height as f32 / REF_H,
+    };
+    // Side strips: x 0-200 and 1080-1280, every 20 px.
+    let (mut sum, mut n, mut bright) = (0i64, 0u32, 0u32);
+    for yi in 0..36 {
+        for xi in (0..10).chain(54..64) {
+            if let Some(px) = f.rgb(s.x(xi as f32 * 20.0 + 10.0), s.y(yi as f32 * 20.0 + 10.0)) {
+                let l = luma(px);
+                sum += l as i64;
+                n += 1;
+                bright += u32::from(l as u32 > POPUP_BRIGHT);
+            }
+        }
+    }
+    if n == 0 {
+        return None;
+    }
+    // Panel edges: on 9 rows, the strongest 16 px luma step near x 200-330
+    // and near the mirrored x; opposite signs, mirrored about the centre.
+    let mut edge_rows = 0;
+    for r in 0..9 {
+        let y = s.y(160.0 + r as f32 * 50.0);
+        let step = |x: f32| -> i32 {
+            let a = f.rgb(s.x(x - 8.0), y).map_or(0, luma);
+            let b = f.rgb(s.x(x + 8.0), y).map_or(0, luma);
+            b - a
+        };
+        let (mut lx, mut ls) = (0.0f32, 0i32);
+        let mut x = 200.0;
+        while x <= 330.0 {
+            let d = step(x);
+            if d.abs() > ls.abs() {
+                (lx, ls) = (x, d);
+            }
+            x += 4.0;
+        }
+        let (mut rx, mut rs) = (0.0f32, 0i32);
+        let mut x = 950.0;
+        while x <= 1080.0 {
+            let d = step(x);
+            if d.abs() > rs.abs() {
+                (rx, rs) = (x, d);
+            }
+            x += 4.0;
+        }
+        if ls.abs() >= POPUP_EDGE_STEP
+            && rs.abs() >= POPUP_EDGE_STEP
+            && ls.signum() == -rs.signum()
+            && (lx + rx - REF_W).abs() <= 24.0
+        {
+            edge_rows += 1;
+        }
+    }
+    Some(PopupMeasures {
+        surround_luma: sum as f32 / n as f32,
+        surround_bright: bright as f32 / n as f32,
+        edge_rows,
+        close_contrast: button_contrast(f, &s, POPUP_CLOSE_AT),
+        bottom_contrast: button_contrast(f, &s, POPUP_BOTTOM_AT),
+    })
+}
+
 /// Reads one frame. Only 16:9 clients (within 1 %) are read.
 pub fn read(f: &Frame) -> ScreenRead {
     let mut out = ScreenRead {
@@ -449,6 +624,7 @@ pub fn read(f: &Frame) -> ScreenRead {
         selected_slot: None,
         selection_unknown: false,
         portrait: None,
+        popup_button: None,
     };
     if f.height == 0 || f.pixels.len() < (f.width as usize) * (f.height as usize) * 4 {
         return out;
@@ -461,6 +637,15 @@ pub fn read(f: &Frame) -> ScreenRead {
         sx: f.width as f32 / REF_W,
         sy: f.height as f32 / REF_H,
     };
+    // A modal popup wins over everything below it: bars under the dim
+    // overlay may still read (live run 2026-12-13: `dungeon_explore`).
+    if let Some(m) = popup_measures(f)
+        && m.is_popup()
+    {
+        out.context = Context::Popup;
+        out.popup_button = m.single_button();
+        return out;
+    }
     let mid = f.width as f32 / 2.0;
     let bars = find_bars(f, &s);
     // Heroes: left half, rank 1 is the rightmost. Enemies: right half, rank
@@ -988,6 +1173,148 @@ pub(crate) mod tests {
             pixels: &[0u8; 16],
         };
         assert_eq!(read(&f).context, Context::Unknown);
+    }
+
+    // ---- popup (synthetic frames only; thresholds unverified) ----
+
+    fn fill(p: &mut Painter, x0: u32, x1: u32, y0: u32, y1: u32, c: (u8, u8, u8)) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                p.put(x as f32, y as f32, c);
+            }
+        }
+    }
+
+    /// Dim noisy surround, a centred brighter panel, optional buttons.
+    fn popup_painter(left: u32, close: bool, bottom: bool) -> Painter {
+        let mut p = Painter::new(1280, 720);
+        for y in 0..720u32 {
+            for x in 0..1280u32 {
+                let n = ((x * 7 + y * 13) % 11) as u8;
+                p.put(x as f32, y as f32, (18 + n, 14 + n, 12 + n));
+            }
+        }
+        fill(&mut p, left, 1280 - left, 100, 620, (72, 62, 52));
+        if close {
+            fill(&mut p, 1000, 1014, 106, 120, (210, 200, 170));
+        }
+        if bottom {
+            fill(&mut p, 620, 660, 660, 684, (200, 190, 160));
+        }
+        p
+    }
+
+    #[test]
+    fn a_modal_popup_is_read_with_its_button_at_720p_and_1080p() {
+        for (w, h) in [(1280, 720), (1920, 1080)] {
+            let mut base = popup_painter(260, true, false);
+            if w != 1280 {
+                // Same layout scaled: repaint through the 720p painter API.
+                let mut q = Painter::new(w, h);
+                q.px = {
+                    let mut out = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let (sx, sy) = (x * 1280 / w, y * 720 / h);
+                            let i = ((sy * 1280 + sx) * 4) as usize;
+                            let o = ((y * w + x) * 4) as usize;
+                            out[o..o + 4].copy_from_slice(&base.px[i..i + 4]);
+                        }
+                    }
+                    out
+                };
+                base = q;
+            }
+            let r = read(&base.frame());
+            assert_eq!(
+                r.context,
+                Context::Popup,
+                "{w}x{h} {:?}",
+                popup_measures(&base.frame())
+            );
+            assert_eq!(r.popup_button, Some(PopupButton::Close));
+            assert_eq!(r.hero_hp, [None; 4]);
+        }
+        let r = read(&popup_painter(260, false, true).frame());
+        assert_eq!(r.context, Context::Popup);
+        assert_eq!(r.popup_button, Some(PopupButton::BottomCentre));
+        // Both sites match: a popup, but no single button to click.
+        let r = read(&popup_painter(260, true, true).frame());
+        assert_eq!(r.context, Context::Popup);
+        assert_eq!(r.popup_button, None);
+    }
+
+    #[test]
+    fn a_popup_over_readable_bars_still_wins() {
+        let mut p = popup_painter(260, true, false);
+        p.hero(1, 1.0);
+        p.acting(1);
+        assert_eq!(read(&p.frame()).context, Context::Popup);
+        let mut p = popup_painter(260, true, false);
+        for r in 1..=4 {
+            p.hero(r, 0.5);
+        }
+        p.enemy(1, 0.5);
+        assert_eq!(read(&p.frame()).context, Context::Popup);
+    }
+
+    #[test]
+    fn popup_negatives_stay_dungeon_battle_or_unknown() {
+        // No close/continue button.
+        let r = read(&popup_painter(260, false, false).frame());
+        assert_eq!(r.context, Context::Unknown);
+        // Button glyph but no panel (dim noise only).
+        let mut p = popup_painter(260, false, false);
+        fill(&mut p, 260, 1020, 100, 620, (18, 14, 12));
+        fill(&mut p, 1000, 1014, 106, 120, (210, 200, 170));
+        assert_ne!(read(&p.frame()).context, Context::Popup);
+        // Panel and button over a bright surround (no dimming).
+        let mut p = popup_painter(260, true, false);
+        fill(&mut p, 0, 200, 0, 720, (150, 140, 120));
+        fill(&mut p, 1080, 1280, 0, 720, (150, 140, 120));
+        assert_ne!(read(&p.frame()).context, Context::Popup);
+        // Off-centre panel (only the left edge mirrors nothing).
+        let mut p = popup_painter(260, true, false);
+        fill(&mut p, 900, 1020, 100, 620, (18, 14, 12));
+        fill(&mut p, 1000, 1014, 106, 120, (210, 200, 170));
+        assert_ne!(read(&p.frame()).context, Context::Popup);
+        // Plain dungeon: dark noise, one hero bar.
+        let mut p = popup_painter(260, false, false);
+        fill(&mut p, 260, 1020, 100, 620, (20, 16, 14));
+        p.hero(1, 1.0);
+        p.acting(1);
+        assert_eq!(read(&p.frame()).context, Context::DungeonExplore);
+        // Battle.
+        let mut p = Painter::new(1280, 720);
+        for r in 1..=4 {
+            p.hero(r, 0.5);
+        }
+        p.enemy(1, 0.3);
+        assert_eq!(read(&p.frame()).context, Context::Combat);
+        // Bright town-like screen, blank screen, other aspect, short buffer.
+        let mut p = Painter::new(1280, 720);
+        fill(&mut p, 0, 1280, 0, 720, (160, 150, 130));
+        assert_eq!(read(&p.frame()).context, Context::Unknown);
+        assert_eq!(
+            read(&Painter::new(1280, 720).frame()).context,
+            Context::Unknown
+        );
+        let wide = popup_painter(260, true, false);
+        let f = Frame {
+            width: 2560,
+            height: 1080,
+            order: PixelOrder::Rgba,
+            pixels: &wide.px,
+        };
+        assert_eq!(read(&f).context, Context::Unknown);
+        assert!(popup_measures(&f).is_none());
+        let f = Frame {
+            width: 1280,
+            height: 720,
+            order: PixelOrder::Bgra,
+            pixels: &[0u8; 16],
+        };
+        assert!(popup_measures(&f).is_none());
     }
 
     #[test]

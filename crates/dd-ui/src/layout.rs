@@ -154,6 +154,9 @@ pub struct LayoutOptions {
     /// Draw highlights from an untrusted (uncalibrated) anchor set. Only the
     /// demo sets this; the product never does (design 11.1).
     pub draw_untrusted_anchors: bool,
+    /// Draw the panel (default). Off while a popup covers the game: only
+    /// the badges are drawn, and the panel never covers a popup button.
+    pub show_panel: bool,
 }
 
 impl Default for LayoutOptions {
@@ -167,6 +170,7 @@ impl Default for LayoutOptions {
             min_scale: 0.85,
             highlight_ranks: 3,
             draw_untrusted_anchors: false,
+            show_panel: true,
         }
     }
 }
@@ -189,6 +193,7 @@ impl LayoutOptions {
             min_scale: fix(self.min_scale, 0.25, 4.0, d.min_scale),
             highlight_ranks: self.highlight_ranks.min(8),
             draw_untrusted_anchors: self.draw_untrusted_anchors,
+            show_panel: self.show_panel,
         }
     }
 }
@@ -446,7 +451,11 @@ pub fn layout(
         Corner::TopLeft | Corner::TopRight => m,
         Corner::BottomLeft | Corner::BottomRight => hf - m - ph,
     };
-    let panel = PxRect::new(px.max(0.0), py.max(0.0), pw.min(wf), ph.min(hf));
+    let panel = if opts.show_panel {
+        PxRect::new(px.max(0.0), py.max(0.0), pw.min(wf), ph.min(hf))
+    } else {
+        PxRect::new(0.0, 0.0, 0.0, 0.0)
+    };
 
     let mut b = Builder {
         fonts,
@@ -537,6 +546,7 @@ pub fn layout(
     }
 
     // Panel.
+    let panel_start = b.items.len();
     b.rect(
         panel,
         8.0 * s,
@@ -832,6 +842,9 @@ pub fn layout(
         y += NOTE_H * s;
     }
 
+    if !opts.show_panel {
+        b.items.truncate(panel_start);
+    }
     Scene {
         width,
         height,

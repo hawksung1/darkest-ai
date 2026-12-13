@@ -288,6 +288,30 @@ const EXTRA: &[Clickable] = &[
         true,
         "popup_close",
     ),
+    // D-069 (proposed) popup-dismiss targets: the only clickables the
+    // popup-dismiss action may press. Positions copied from the entries
+    // above; NOT measured on the popups they are meant for, so
+    // `verified: false` until a live measurement says otherwise.
+    c(
+        AnchorId::PopupDismissClose,
+        Popup,
+        1007.0,
+        113.0,
+        24.0,
+        24.0,
+        false,
+        "popup_dismiss_close",
+    ),
+    c(
+        AnchorId::PopupDismissContinue,
+        Popup,
+        640.0,
+        672.0,
+        200.0,
+        36.0,
+        false,
+        "popup_dismiss_continue",
+    ),
     c(
         AnchorId::LootTakeAll,
         Popup,
@@ -381,6 +405,20 @@ pub fn registry(context: ScreenContext) -> Vec<Clickable> {
     out
 }
 
+/// The popup-dismiss targets (D-069), the only positions that action may
+/// click; their `verified` flags gate it.
+pub fn popup_dismiss_targets() -> Vec<Clickable> {
+    registry(Popup)
+        .into_iter()
+        .filter(|k| {
+            matches!(
+                k.id,
+                AnchorId::PopupDismissClose | AnchorId::PopupDismissContinue
+            )
+        })
+        .collect()
+}
+
 /// Every clickable of every context (for the anchor set).
 pub fn all() -> Vec<Clickable> {
     let mut out = registry(Combat);
@@ -430,5 +468,9 @@ mod tests {
         }
         assert!(!combat.iter().any(|k| k.id == AnchorId::MapPanel));
         assert!(all().iter().any(|k| k.id == AnchorId::PopupClose));
+        // D-069: both dismiss targets exist and none is claimed verified.
+        let t = popup_dismiss_targets();
+        assert_eq!(t.len(), 2);
+        assert!(t.iter().all(|k| !k.verified && k.context == Popup));
     }
 }
