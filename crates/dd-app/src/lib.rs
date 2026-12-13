@@ -8,3 +8,5 @@ pub mod popup;
 pub mod scoring;
 pub mod screen;
 pub mod slot_quiet;
+pub mod walk;
+pub mod walk_plan;

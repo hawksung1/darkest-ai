@@ -29,6 +29,7 @@ mod raid;
 mod roster;
 mod snapshot;
 mod upgrades;
+mod walk;
 
 use std::fmt;
 
@@ -48,6 +49,7 @@ pub use snapshot::{
     SnapshotStatus, UnitKey,
 };
 pub use upgrades::{LoadingScreenView, UpgradeEntry, UpgradesView};
+pub use walk::{AreaKind, WalkArea, WalkIssue, WalkLink, WalkPosition, WalkSnapshot, WalkTile};
 
 /// The document is not the file kind the view expects.
 #[derive(Clone, Debug, PartialEq, Eq)]

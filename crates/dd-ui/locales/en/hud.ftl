@@ -72,6 +72,11 @@ live-switch-sums = Other skills show their total chance
 live-badge-unconfirmed = Best click ({ $clickable }) not shown: position not confirmed
 live-simplified-short = Simplified sim: buffs, cooldowns, DoTs not read
 note-emergency-stop = Emergency stop: all automation halted
+walk-to = Walk to { $area }
+walk-note-rule = Walking rule v0: nearest unexplored area, not simulated
+walk-note-unmodeled = Quest type not modeled: exploring instead
+walk-none-done = Nothing left to explore here
+walk-none-other = No walking choice now (see log)
 
 gate-needs-confirm = Confirm before running: { $action } ({ $details }), state #{ $version }
 gate-needs-confirm-auto = Confirm to start auto-play

@@ -74,6 +74,11 @@ live-switch-sums = 다른 스킬은 해당 스킬의 전체 확률을 표시
 live-badge-unconfirmed = 최선의 클릭({ $clickable })을 표시하지 않음: 위치 미확인
 live-simplified-short = 단순화된 시뮬레이션: 버프, 쿨다운, 지속 피해 미반영
 note-emergency-stop = 긴급 정지: 모든 자동화 중단
+walk-to = { $area }(으)로 이동
+walk-note-rule = 이동 규칙 v0: 가장 가까운 미탐색 구역, 시뮬레이션 아님
+walk-note-unmodeled = 지원하지 않는 퀘스트 유형: 대신 탐색
+walk-none-done = 여기서 더 탐색할 곳 없음
+walk-none-other = 지금은 이동 선택 없음 (로그 확인)
 
 gate-needs-confirm = 실행 전 확인 필요: { $action } ({ $details }), 상태 #{ $version }
 gate-needs-confirm-auto = 자동 플레이를 시작하려면 확인하세요
