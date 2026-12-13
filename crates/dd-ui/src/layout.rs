@@ -6,7 +6,7 @@
 use crate::anchors::AnchorSet;
 use crate::geom::{FrameTransform, PxRect};
 use crate::i18n::{Catalog, Message};
-use crate::model::{HudModel, ScoreKind, ValueKind};
+use crate::model::{HeadlineScopes, HudModel, ScoreKind, ValueKind, WinEstimate};
 use crate::text::{FontSet, Weight};
 
 /// Straight (not premultiplied) RGBA.
@@ -154,6 +154,9 @@ pub struct LayoutOptions {
     /// Draw highlights from an untrusted (uncalibrated) anchor set. Only the
     /// demo sets this; the product never does (design 11.1).
     pub draw_untrusted_anchors: bool,
+    /// Which headline readouts are drawn (setting `headline_scopes`, design
+    /// 8). A hidden scope takes no space.
+    pub headline_scopes: HeadlineScopes,
     /// Draw the panel (default). Off while a popup covers the game: only
     /// the badges are drawn, and the panel never covers a popup button.
     pub show_panel: bool,
@@ -170,6 +173,7 @@ impl Default for LayoutOptions {
             min_scale: 0.85,
             highlight_ranks: 3,
             draw_untrusted_anchors: false,
+            headline_scopes: HeadlineScopes::Both,
             show_panel: true,
         }
     }
@@ -193,6 +197,7 @@ impl LayoutOptions {
             min_scale: fix(self.min_scale, 0.25, 4.0, d.min_scale),
             highlight_ranks: self.highlight_ranks.min(8),
             draw_untrusted_anchors: self.draw_untrusted_anchors,
+            headline_scopes: self.headline_scopes,
             show_panel: self.show_panel,
         }
     }
@@ -263,9 +268,15 @@ pub fn ci_message(lo: f32, hi: f32) -> Message {
         .arg("high", (hi * 100.0).ceil().clamp(0.0, 100.0) as u32)
 }
 
-/// An expected share of party hp lost, e.g. "-12% HP".
-pub fn hp_lost_message(p: f32) -> Message {
-    Message::new("hud-hp-lost").arg("value", (p * 100.0).round().clamp(0.0, 100.0) as u32)
+/// The whole percent of a [`ScoreKind::BestPress`] row or badge: `pct`
+/// as given, "<1%" when it is 0 but the probability is not, `None` when
+/// there is no number.
+pub fn best_press_message(prob: Option<f32>, pct: Option<u8>) -> Option<Message> {
+    let pct = u32::from(pct?.min(100));
+    if pct == 0 && prob.and_then(sane_unit).is_some_and(|p| p > 0.0) {
+        return Some(Message::new("hud-pct-below").arg("value", 1));
+    }
+    Some(Message::new("hud-pct").arg("value", pct))
 }
 
 /// A rule score (0..=1) as a plain two-decimal number, not a percentage.
@@ -273,20 +284,18 @@ pub fn score_message(p: f32) -> Message {
     Message::new("hud-score").arg("value", format!("{p:.2}"))
 }
 
-fn row_value(kind: ScoreKind, p: f32, ci: Option<(f32, f32)>) -> Message {
+fn row_value(kind: ScoreKind, a: &crate::model::HudAction, p: f32) -> Message {
     match kind {
         ScoreKind::Probability => pct_message(p),
-        ScoreKind::WinIfChosen => estimate_message(p, ci),
-        ScoreKind::HpLostIfChosen => {
-            Message::new("hud-pct-neg").arg("value", (p * 100.0).round().clamp(0.0, 100.0) as u32)
+        ScoreKind::BestPress => {
+            best_press_message(Some(p), a.pct).unwrap_or_else(|| "win-na".into())
         }
         ScoreKind::RuleScore | ScoreKind::RankOnly => score_message(p),
     }
 }
 
-fn panel_height(model: &HudModel, rows: usize, notes: usize) -> f32 {
-    let win: f32 = model
-        .win
+fn panel_height(wins: &[&WinEstimate], rows: usize, notes: usize) -> f32 {
+    let win: f32 = wins
         .iter()
         .map(|w| WIN_ROW_H + if w.source.is_some() { SOURCE_H } else { 0.0 })
         .sum();
@@ -431,9 +440,33 @@ pub fn layout(
 
     // Fit the panel into 94 % of the height: drop action rows down to one,
     // then notes from the end (lowest priority).
+    let wins: Vec<&WinEstimate> = model
+        .win
+        .iter()
+        .filter(|w| opts.headline_scopes.shows(w.scope))
+        .collect();
     let mut rows = model.actions.len().min(opts.max_rows);
     let mut notes = model.notes.len();
-    let fits = |rows, notes| panel_height(model, rows, notes) * s <= hf * 0.94;
+    // The "other" line carries the mass of every legal action that has no
+    // row (design 4 step 5): the model's own remainder plus the rows this
+    // layout drops, so the visible column always sums to 100.
+    let other_for = |rows: usize| -> u32 {
+        if model.score_kind != ScoreKind::BestPress {
+            return 0;
+        }
+        let dropped: u32 = model
+            .actions
+            .iter()
+            .skip(rows)
+            .filter_map(|a| a.pct)
+            .map(u32::from)
+            .sum();
+        dropped + u32::from(model.other_pct.unwrap_or(0))
+    };
+    let fits = |rows: usize, notes| {
+        let extra = usize::from(other_for(rows) > 0);
+        panel_height(&wins, rows + extra, notes) * s <= hf * 0.94
+    };
     while rows > 1 && !fits(rows, notes) {
         rows -= 1;
     }
@@ -441,7 +474,8 @@ pub fn layout(
         notes -= 1;
     }
     let pw = (PANEL_W * s).round();
-    let ph = (panel_height(model, rows, notes) * s).round();
+    let other = other_for(rows);
+    let ph = (panel_height(&wins, rows + usize::from(other > 0), notes) * s).round();
     let m = (opts.margin * hf).round();
     let px = match opts.corner {
         Corner::TopLeft | Corner::BottomLeft => m,
@@ -498,14 +532,12 @@ pub fn layout(
                 (ScoreKind::Probability, Some(p)) => {
                     format!("{} · {}", h.rank, cat.tr(&pct_message(p)))
                 }
-                (ScoreKind::WinIfChosen, Some(p)) => {
-                    format!("{} · {}", h.rank, cat.tr(&estimate_message(p, h.ci95)))
-                }
+                (ScoreKind::BestPress, _) => match best_press_message(h.prob, h.pct) {
+                    Some(m) => format!("{} · {}", h.rank, cat.tr(&m)),
+                    None => h.rank.to_string(),
+                },
                 (ScoreKind::RuleScore, Some(p)) => {
                     format!("{} · {}", h.rank, cat.tr(&score_message(p)))
-                }
-                (ScoreKind::HpLostIfChosen, Some(p)) => {
-                    format!("{} · {}", h.rank, cat.tr(&hp_lost_message(p)))
                 }
                 _ => h.rank.to_string(),
             };
@@ -581,7 +613,7 @@ pub fn layout(
 
     // Win probabilities.
     b.text(
-        &cat.tr(&"hud-section-win".into()),
+        &cat.tr(&"hud-section-headline".into()),
         left,
         y,
         HEADER_H * s,
@@ -591,9 +623,9 @@ pub fn layout(
         inner,
     );
     y += HEADER_H * s;
-    let label_w = 92.0 * s;
-    let bar_w = 104.0 * s;
-    for w in &model.win {
+    let label_w = 112.0 * s;
+    let bar_w = 88.0 * s;
+    for w in &wins {
         let row_h = WIN_ROW_H * s;
         b.text(
             &cat.tr(&w.scope.message_key().into()),
@@ -625,7 +657,8 @@ pub fn layout(
             None => cat.tr(&"win-na".into()),
         };
         let mut badge_w = 0.0;
-        if !w.calibrated && p.is_some() {
+        // The badge stays on "n/a" readouts too (design 7).
+        if !w.calibrated {
             badge_w = b.pill_right(
                 &cat.tr(&"badge-uncalibrated".into()),
                 right,
@@ -681,8 +714,7 @@ pub fn layout(
     let hint_key = match model.score_kind {
         ScoreKind::Probability => "hud-actions-hint",
         ScoreKind::RuleScore => "hud-actions-hint-rule",
-        ScoreKind::WinIfChosen => "hud-actions-hint-win",
-        ScoreKind::HpLostIfChosen => "hud-actions-hint-hp",
+        ScoreKind::BestPress => "hud-actions-hint-best",
         ScoreKind::RankOnly => "hud-actions-hint-rank",
     };
     let hint = b.text_right(
@@ -735,12 +767,7 @@ pub fn layout(
         if i == 0 {
             b.rect(row, 4.0 * s, Some(palette::TOP_ROW), None);
         }
-        // The bar shows "how good": hp kept for the hp-lost kind.
-        let bar = match model.score_kind {
-            ScoreKind::HpLostIfChosen => prob.map(|p| 1.0 - p),
-            _ => prob,
-        };
-        if let Some(p) = bar {
+        if let Some(p) = prob {
             let bh = (3.0 * s).round().max(1.0);
             let track = PxRect::new(left + num_w, row.bottom() - bh - s, inner - num_w, bh);
             b.rect(track, 0.0, Some(palette::BAR_BG), None);
@@ -771,7 +798,7 @@ pub fn layout(
             num_w,
         );
         let pct = match prob {
-            Some(p) => cat.tr(&row_value(model.score_kind, p, a.ci95)),
+            Some(p) => cat.tr(&row_value(model.score_kind, a, p)),
             None => cat.tr(&"win-na".into()),
         };
         b.text_right(&pct, right, y, band, BODY_PX, weight, color, pct_w);
@@ -784,6 +811,20 @@ pub fn layout(
             weight,
             color,
             inner - num_w - pct_w - 6.0 * s,
+        );
+        y += ROW_H * s;
+    }
+    if other > 0 {
+        let band = (ROW_H - 4.0) * s;
+        b.text(
+            &cat.tr(&Message::new("hud-pct-other").arg("value", other)),
+            left + num_w,
+            y,
+            band,
+            BODY_PX,
+            Weight::Regular,
+            palette::DIM,
+            inner - num_w,
         );
         y += ROW_H * s;
     }
@@ -983,7 +1024,7 @@ mod tests {
                 .iter()
                 .filter(|i| matches!(i, Item::Text { text, .. } if text == "n/a"))
                 .count()
-                >= 3
+                >= 2
         );
     }
 
@@ -1056,9 +1097,8 @@ mod tests {
         let fonts = FontSet::embedded();
         let mut m = HudModel::sample();
         m.win[0].p = Some(f32::NAN);
-        m.win[1].p = Some(1.7);
-        m.win[2].p = Some(f32::INFINITY);
-        m.win[2].ci95 = Some((f32::NEG_INFINITY, 4.0));
+        m.win[1].p = Some(f32::INFINITY);
+        m.win[1].ci95 = Some((f32::NEG_INFINITY, 4.0));
         m.actions[0].prob = Some(4.0);
         m.actions[1].prob = Some(f32::NAN);
         m.actions[2].prob = Some(-0.3);
@@ -1082,9 +1122,10 @@ mod tests {
             for bad in ["NaN", "inf", "170", "400", "-30", "-0.30", "4.00"] {
                 assert!(t.iter().all(|s| !s.contains(bad)), "{bad} in {t:?}");
             }
-            assert!(t.iter().filter(|s| *s == "n/a").count() >= 6, "{t:?}");
-            // No uncalibrated badge for a value that is not shown.
-            assert!(t.iter().filter(|s| *s == "uncalibrated").count() == 0);
+            assert!(t.iter().filter(|s| *s == "n/a").count() >= 5, "{t:?}");
+            // The "uncalibrated" badge stays on both headline readouts even
+            // when they show "n/a" (design 7).
+            assert_eq!(t.iter().filter(|s| *s == "uncalibrated").count(), 2);
             for it in &sc.items {
                 if let Item::Rect { rect, .. } = it
                     && !sc.highlights.iter().any(|h| h == rect)
@@ -1189,8 +1230,8 @@ mod tests {
         // clickable shows its number; review M-2: no "%" for rule scores).
         assert!(t.contains(&"1 · 0.46".to_owned()), "{t:?}");
         assert!(t.iter().all(|s| !s.contains(" · 46")));
-        // Win probabilities are unaffected (separate, uncalibrated).
-        assert!(t.contains(&"83%".to_owned()));
+        // The headline is separate: "n/a" and uncalibrated.
+        assert!(t.contains(&"n/a".to_owned()));
         assert!(t.contains(&"uncalibrated".to_owned()));
     }
 
@@ -1239,5 +1280,115 @@ mod tests {
             &LayoutOptions::default(),
         );
         assert_ne!(snap, b.snapshot());
+    }
+
+    fn scene_with(m: &HudModel, opts: &LayoutOptions) -> Vec<String> {
+        texts(&layout(
+            m,
+            &Catalog::english(),
+            &FontSet::embedded(),
+            &AnchorSet::none(),
+            1920,
+            1080,
+            opts,
+        ))
+    }
+
+    /// D-068: best-press rows show the whole percents, the header says what
+    /// they are, the headline is "n/a" with the badge, and nothing is
+    /// negative or says "fight".
+    #[test]
+    fn best_press_rows_and_headline_text() {
+        let t = scene_with(&HudModel::sample(), &LayoutOptions::default());
+        assert!(
+            t.contains(&"chance this is the best press".to_owned()),
+            "{t:?}"
+        );
+        for p in ["46%", "27%", "11%", "8%", "5%", "2%", "1%"] {
+            assert!(t.contains(&p.to_owned()), "{p}: {t:?}");
+        }
+        assert!(t.contains(&"Clear chance".to_owned()));
+        assert!(t.contains(&"This dungeon".to_owned()));
+        assert!(t.contains(&"Whole game".to_owned()));
+        assert_eq!(t.iter().filter(|s| *s == "n/a").count(), 2);
+        assert_eq!(t.iter().filter(|s| *s == "uncalibrated").count(), 2);
+        assert!(t.iter().all(|s| !s.to_lowercase().contains("fight")));
+        assert!(t.iter().all(|s| !s.starts_with('-')), "{t:?}");
+    }
+
+    /// Setting `headline_scopes`: a hidden scope is not drawn and takes no
+    /// space; the default shows both.
+    #[test]
+    fn headline_scopes_setting_hides_a_scope_and_its_space() {
+        let m = HudModel::sample();
+        let height = |h: HeadlineScopes| {
+            let sc = layout(
+                &m,
+                &Catalog::english(),
+                &FontSet::embedded(),
+                &AnchorSet::none(),
+                1920,
+                1080,
+                &LayoutOptions {
+                    headline_scopes: h,
+                    ..Default::default()
+                },
+            );
+            (texts(&sc), sc.panel.h)
+        };
+        let (both, hb) = height(HeadlineScopes::Both);
+        let (exp, he) = height(HeadlineScopes::Expedition);
+        let (camp, hc) = height(HeadlineScopes::Campaign);
+        assert!(
+            both.contains(&"This dungeon".to_owned()) && both.contains(&"Whole game".to_owned())
+        );
+        assert!(
+            exp.contains(&"This dungeon".to_owned()) && !exp.contains(&"Whole game".to_owned())
+        );
+        assert!(
+            camp.contains(&"Whole game".to_owned()) && !camp.contains(&"This dungeon".to_owned())
+        );
+        assert!(he < hb && hc < hb, "{he} {hc} {hb}");
+        assert_eq!(exp.iter().filter(|s| *s == "uncalibrated").count(), 1);
+        assert_eq!(HeadlineScopes::default(), HeadlineScopes::Both);
+        assert_eq!(
+            LayoutOptions::default().headline_scopes,
+            HeadlineScopes::Both
+        );
+    }
+
+    /// Rows beyond the layout's budget (and the model's own remainder) are
+    /// summed into the "other" line, so the visible column sums to 100; a
+    /// nonzero share that rounds to 0 shows "<1%".
+    #[test]
+    fn other_line_carries_the_hidden_mass_and_tiny_shares_show_below_1() {
+        let m = HudModel::sample();
+        let t = scene_with(
+            &m,
+            &LayoutOptions {
+                max_rows: 4,
+                ..Default::default()
+            },
+        );
+        // Rows 5-7 (5 + 2 + 1) are not shown.
+        assert!(t.contains(&"other: 8%".to_owned()), "{t:?}");
+        let shown: u32 = ["46%", "27%", "11%", "8%"]
+            .iter()
+            .filter(|p| t.contains(&(**p).to_owned()))
+            .map(|p| p.trim_end_matches('%').parse::<u32>().unwrap())
+            .sum();
+        assert_eq!(shown + 8, 100);
+        let mut m = HudModel::sample();
+        m.other_pct = Some(3);
+        let t = scene_with(&m, &LayoutOptions::default());
+        assert!(t.contains(&"other: 3%".to_owned()), "{t:?}");
+        let mut m = HudModel::sample();
+        m.actions[6].pct = Some(0);
+        m.actions[6].prob = Some(0.003);
+        let t = scene_with(&m, &LayoutOptions::default());
+        assert!(t.contains(&"<1%".to_owned()), "{t:?}");
+        // No hidden mass: no "other" line.
+        let t = scene_with(&HudModel::sample(), &LayoutOptions::default());
+        assert!(t.iter().all(|s| !s.starts_with("other")));
     }
 }

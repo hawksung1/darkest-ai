@@ -271,6 +271,8 @@ pub enum FileKind {
     Brains,
     /// `shared/rules.json`
     Rules,
+    /// `trinkets/*.json`
+    Trinkets,
 }
 
 impl FileKind {
@@ -285,6 +287,7 @@ impl FileKind {
             FileKind::Traits => "traits",
             FileKind::Brains => "brains",
             FileKind::Rules => "rules",
+            FileKind::Trinkets => "trinkets",
         }
     }
 }

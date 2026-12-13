@@ -1,6 +1,6 @@
 # HUD scoring design: what the numbers mean (v0 proposal)
 
-Date: 2026-12-13. Status: **design only, no code**. Source: user instruction of 2026-12-13, recorded as D-068 in `docs/decision-log.md`; the one-engine and badge-before-click directions of the same day are D-070. Supersedes two parts of `docs/design/dd-hud.md` (see section 11): "headline = best row = best badge" (5.4) and "every number is P(win the fight | action)" (5.4).
+Date: 2026-12-13. Status: **phase 1 implemented 2026-12-13 (branch `feature/hud-scoring-phase1`); phases 2-3 and section 5a (items) are design only**. Source: user instruction of 2026-12-13, recorded as D-068 in `docs/decision-log.md`; the one-engine and badge-before-click directions of the same day are D-070. Supersedes two parts of `docs/design/dd-hud.md` (see section 11): "headline = best row = best badge" (5.4) and "every number is P(win the fight | action)" (5.4).
 Tags: **[user]** stated by the user; **[design]** our proposal, needs review; **[verified]** checked in the repo on this date; **[unverified]** unknown or to be measured. Every weight or threshold below is a placeholder, not a tuned value.
 
 ## 1. What the user asked for [user]

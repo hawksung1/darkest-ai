@@ -1,7 +1,16 @@
 //! Combat advice -> [`HudModel`]: runs a Brain on a simulator state, takes
 //! its ranking only through `dd_brain::ranked_actions` (which applies
-//! `dd_core::enforce_legal`, CLAUDE.md rule 2), and fills the HUD rows,
-//! highlights and the fight win probability.
+//! `dd_core::enforce_legal`, CLAUDE.md rule 2), and fills the HUD rows and
+//! highlights.
+//!
+//! Phase 1 of `docs/design/hud-scoring.md` (D-068): with
+//! [`AdviceOptions::per_action`] every legal action gets paired rollouts (the
+//! same seed per rollout index), each rollout is valued by the combat-level
+//! utility of [`crate::scoring`], and the number shown for an action is the
+//! probability that it is the best press now (bootstrap, ties within the
+//! indifference margin split, all legal actions sum to 100 %). The headline
+//! shows the expedition and campaign scopes as "n/a": the per-fight win
+//! estimate below is a diagnostic for the advice log only.
 //!
 //! Labels are honest about what the numbers are (review M-2): the rule
 //! Brain's softmax over hand-set scores is a "rule score", not a policy
@@ -20,8 +29,12 @@ use dd_sim::action::SimAction;
 use dd_sim::content::Side;
 use dd_sim::rng::Streams;
 use dd_sim::{BattleState, Content, DefaultReward, Outcome, Seed, mask, step, to_core_action};
-use dd_ui::model::{EstimateSource, HudAction, HudModel, Scope, ScoreKind, ValueKind, WinEstimate};
+use dd_ui::model::{EstimateSource, HudAction, HudModel, ScoreKind, ValueKind};
 use dd_ui::{AnchorId, Message};
+
+use crate::scoring::{
+    BOOTSTRAP_RESAMPLES, EndKind, RolloutResult, Weights, best_probabilities, largest_remainder,
+};
 
 /// What a Brain's numbers mean on the HUD.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +64,7 @@ impl BrainSemantics {
 }
 
 /// Options for [`combat_model`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AdviceOptions {
     /// Rows in the box (design 11.1 default 8).
     pub top_n: usize,
@@ -61,12 +74,16 @@ pub struct AdviceOptions {
     pub seed: u64,
     /// Overrides [`BrainSemantics::for_brain`].
     pub semantics: Option<BrainSemantics>,
-    /// Score every legal action by its own rollouts (P(win) if this action
-    /// is taken now, the Brain playing on) and order the rows by it; the
-    /// fight headline is then the best row's estimate (design 5.4). Off:
-    /// rows are the Brain's scores and the headline rolls out from the
-    /// state.
-    pub win_per_action: bool,
+    /// Score every legal action by its own paired rollouts (the action
+    /// first, then the Brain plays on), value each rollout with
+    /// [`AdviceOptions::weights`], and show for each action the probability
+    /// that it is the best press now (design 4). Off: rows are the Brain's
+    /// scores.
+    pub per_action: bool,
+    /// Weights of the combat-level utility (documented placeholders).
+    pub weights: Weights,
+    /// Step budget of one rollout (stalled beyond it).
+    pub max_rollout_steps: u32,
 }
 
 impl Default for AdviceOptions {
@@ -76,7 +93,9 @@ impl Default for AdviceOptions {
             rollouts: 200,
             seed: 1,
             semantics: None,
-            win_per_action: false,
+            per_action: false,
+            weights: Weights::default(),
+            max_rollout_steps: MAX_ROLLOUT_STEPS,
         }
     }
 }
@@ -277,11 +296,86 @@ fn rollouts_from<B: Brain + ?Sized>(
     seed: u64,
     max_steps: u32,
 ) -> RolloutStats {
+    fold_records(&rollout_records(brain, c, s, first, n, seed, max_steps), n)
+}
+
+/// How one rollout ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordEnd {
+    Victory,
+    Defeat,
+    Retreat,
+    /// Round cap or step budget: no game outcome.
+    Stalled,
+    /// No legal action or `step` failed: a tool failure.
+    Failed,
+}
+
+/// Everything one rollout produced. Rollout `k` of every action uses the
+/// same RNG streams (`Seed { run, env: k, episode: 1 }`), so records with
+/// the same index are paired across actions (common random numbers,
+/// design 4 step 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RolloutRecord {
+    pub end: RecordEnd,
+    /// Hero deaths / hp lost / party max hp / stress gained, over the heroes
+    /// alive at the start; all 0 unless `end` is a game outcome.
+    pub deaths: u32,
+    pub hp_lost: u64,
+    pub hp_max: u64,
+    pub stress_gained: u64,
+    /// Heroes at the start (denominator of the stress term).
+    pub heroes: u32,
+    pub hp_lost_by_hero: [u64; dd_sim::state::SIDE],
+    pub deaths_by_hero: [u32; dd_sim::state::SIDE],
+}
+
+impl RolloutRecord {
+    fn invalid(end: RecordEnd) -> Self {
+        RolloutRecord {
+            end,
+            deaths: 0,
+            hp_lost: 0,
+            hp_max: 0,
+            stress_gained: 0,
+            heroes: 0,
+            hp_lost_by_hero: [0; dd_sim::state::SIDE],
+            deaths_by_hero: [0; dd_sim::state::SIDE],
+        }
+    }
+
+    /// The inputs of the utility; `None` for stalled or failed rollouts.
+    pub fn result(&self) -> Option<RolloutResult> {
+        let end = match self.end {
+            RecordEnd::Victory => EndKind::Victory,
+            RecordEnd::Defeat => EndKind::Defeat,
+            RecordEnd::Retreat => EndKind::Retreat,
+            RecordEnd::Stalled | RecordEnd::Failed => return None,
+        };
+        Some(RolloutResult {
+            end,
+            deaths: self.deaths,
+            hp_lost: self.hp_lost,
+            hp_max: self.hp_max,
+            stress_gained: self.stress_gained,
+            heroes: self.heroes,
+        })
+    }
+}
+
+/// Runs `n` rollouts (optionally taking `first` before the Brain plays on)
+/// and returns one record per rollout, in rollout order.
+pub fn rollout_records<B: Brain + ?Sized>(
+    brain: &B,
+    c: &Content,
+    s: &BattleState,
+    first: Option<u8>,
+    n: u32,
+    seed: u64,
+    max_steps: u32,
+) -> Vec<RolloutRecord> {
     let reward = DefaultReward::default();
-    let mut st_out = RolloutStats {
-        n,
-        ..RolloutStats::default()
-    };
+    let mut out = Vec::with_capacity(n as usize);
     for k in 0..n {
         let mut st = *s;
         st.rng = Streams::from_seed(Seed {
@@ -293,7 +387,7 @@ fn rollouts_from<B: Brain + ?Sized>(
         let mut steps = 0u32;
         if let Some(a) = first {
             if step(c, &mut st, a, &reward).is_err() {
-                st_out.failed += 1;
+                out.push(RolloutRecord::invalid(RecordEnd::Failed));
                 continue;
             }
             steps += 1;
@@ -310,42 +404,74 @@ fn rollouts_from<B: Brain + ?Sized>(
             }
             steps += 1;
         }
-        if !failed
-            && matches!(
-                st.outcome,
-                Outcome::Victory | Outcome::Defeat | Outcome::Retreat
-            )
-        {
-            let mut lost_here = 0u64;
-            for h in 0..dd_sim::state::SIDE {
-                if s.occupied(h) && s.has(h, dd_sim::state::flag::HERO) {
-                    let start = s.hp[h].max(0) as u64;
-                    let end = if st.occupied(h) {
-                        st.hp[h].max(0) as u64
-                    } else {
-                        0
-                    };
-                    st_out.hero_hp_lost += start.saturating_sub(end);
-                    lost_here += start.saturating_sub(end);
-                    st_out.hp_lost_by_hero[h] += start.saturating_sub(end);
-                    st_out.hero_hp_max += s.max_hp[h].max(0) as u64;
-                    if !st.occupied(h) {
-                        st_out.hero_deaths += 1;
-                        st_out.deaths_by_hero[h] += 1;
-                    }
+        if failed {
+            out.push(RolloutRecord::invalid(RecordEnd::Failed));
+            continue;
+        }
+        let end = match st.outcome {
+            Outcome::Victory => RecordEnd::Victory,
+            Outcome::Defeat => RecordEnd::Defeat,
+            Outcome::Retreat => RecordEnd::Retreat,
+            Outcome::Truncated | Outcome::Ongoing => {
+                out.push(RolloutRecord::invalid(RecordEnd::Stalled));
+                continue;
+            }
+        };
+        let mut rec = RolloutRecord::invalid(end);
+        for h in 0..dd_sim::state::SIDE {
+            if s.occupied(h) && s.has(h, dd_sim::state::flag::HERO) {
+                let start = s.hp[h].max(0) as u64;
+                let end_hp = if st.occupied(h) {
+                    st.hp[h].max(0) as u64
+                } else {
+                    0
+                };
+                let lost = start.saturating_sub(end_hp);
+                rec.hp_lost += lost;
+                rec.hp_lost_by_hero[h] += lost;
+                rec.hp_max += s.max_hp[h].max(0) as u64;
+                rec.heroes += 1;
+                if !st.occupied(h) {
+                    rec.deaths += 1;
+                    rec.deaths_by_hero[h] += 1;
+                } else {
+                    // Stress gained by a survivor; relief is not credited.
+                    rec.stress_gained +=
+                        (i32::from(st.stress[h]) - i32::from(s.stress[h])).max(0) as u64;
                 }
             }
-            st_out.hp_lost_sq += lost_here * lost_here;
         }
-        match (failed, st.outcome) {
-            (true, _) => st_out.failed += 1,
-            (false, Outcome::Victory) => st_out.victories += 1,
-            (false, Outcome::Defeat) => st_out.defeats += 1,
-            (false, Outcome::Retreat) => st_out.retreats += 1,
-            (false, Outcome::Truncated | Outcome::Ongoing) => st_out.stalled += 1,
+        out.push(rec);
+    }
+    out
+}
+
+/// Outcome counts of `records` (`n` rollouts were requested).
+fn fold_records(records: &[RolloutRecord], n: u32) -> RolloutStats {
+    let mut st = RolloutStats {
+        n,
+        ..RolloutStats::default()
+    };
+    for r in records {
+        match r.end {
+            RecordEnd::Victory => st.victories += 1,
+            RecordEnd::Defeat => st.defeats += 1,
+            RecordEnd::Retreat => st.retreats += 1,
+            RecordEnd::Stalled => st.stalled += 1,
+            RecordEnd::Failed => st.failed += 1,
+        }
+        if r.result().is_some() {
+            st.hero_deaths += r.deaths;
+            st.hero_hp_lost += r.hp_lost;
+            st.hero_hp_max += r.hp_max;
+            for h in 0..dd_sim::state::SIDE {
+                st.hp_lost_by_hero[h] += r.hp_lost_by_hero[h];
+                st.deaths_by_hero[h] += r.deaths_by_hero[h];
+            }
+            st.hp_lost_sq += r.hp_lost * r.hp_lost;
         }
     }
-    st_out
+    st
 }
 
 /// Victory rate of `n` rollouts ([`RolloutStats::win_rate`]); `None` for
@@ -360,13 +486,20 @@ pub fn rollout_win_rate<B: Brain + ?Sized>(
     rollouts(brain, c, s, n, seed).win_rate()
 }
 
-/// The fight readout for `stats` of rollouts played by `policy`.
-pub fn fight_estimate(stats: &RolloutStats, policy: &'static str) -> WinEstimate {
-    WinEstimate {
-        scope: Scope::Fight,
+/// The fight win readout for `stats` of rollouts played by `policy`.
+/// A diagnostic for the advice log (`win_p`); it is never a headline
+/// (design 2: "Not shown any more").
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FightEstimate {
+    pub p: Option<f32>,
+    pub ci95: Option<(f32, f32)>,
+    pub source: Option<EstimateSource>,
+}
+
+pub fn fight_estimate(stats: &RolloutStats, policy: &'static str) -> FightEstimate {
+    FightEstimate {
         p: stats.win_rate(),
         ci95: stats.wilson95(),
-        calibrated: false,
         source: (stats.n > 0).then_some(EstimateSource::SimRollout {
             n: stats.n,
             valid: stats.valid(),
@@ -391,16 +524,72 @@ pub struct RowDetails {
     /// For each row, its index in the Brain's `ranked_actions` list.
     pub order: Vec<usize>,
     /// For each row, its rollout statistics (empty without
-    /// [`AdviceOptions::win_per_action`]).
+    /// [`AdviceOptions::per_action`]).
     pub stats: Vec<RolloutStats>,
-    /// No row is clearly better or worse than the Brain's top row (all 95 %
-    /// intervals overlap): the win numbers do not separate the actions.
-    pub saturated: bool,
+    /// For each row, `P(this action is the best press)` (0..=1).
+    pub best_p: Vec<Option<f32>>,
+    /// For each row, its mean utility over the rollouts.
+    pub utility: Vec<Option<f32>>,
+    /// Every legal action in display order with its probability and whole
+    /// percent (the rows are the first `top_n` of them): what the click
+    /// flow needs for command sums and per-skill renormalization.
+    pub all_rows: Vec<HudAction>,
+    /// All actions are within the indifference margin: the percents are
+    /// (nearly) equal and the HUD says so (design 4, saturation).
+    pub near_tie: bool,
+    /// Some rollout of some action stalled or failed (CLAUDE.md rule 3).
+    /// Such an action is excluded (its row shows "n/a"); when it could be
+    /// among the best, or nothing is valid, no row has a number.
+    pub estimate_invalid: bool,
+    /// Per displayed row: its rollouts were invalid (reported in the log).
+    pub invalid: Vec<bool>,
+    /// Per-rollout utilities of every legal action in display order
+    /// (`None` for an invalid action), for the conditional bootstrap.
+    pub utils: Vec<Option<Vec<f64>>>,
+    /// Indifference margin and seed of the bootstrap.
+    pub eps: f64,
+    pub seed: u64,
+    /// The diagnostic fight win estimate (log only). With `per_action` it
+    /// comes from the first row's rollouts, else from the state.
+    pub fight: Option<FightEstimate>,
+}
+
+impl RowDetails {
+    /// `all_rows` for the step where skill `slot` is selected. When every
+    /// action of that skill has probability 0 (a skill the decision rules
+    /// out), renormalizing is undefined, so their probabilities are replaced
+    /// by a bootstrap restricted to that skill's actions (the probability of
+    /// being the best press among them, same rollouts, same seed); otherwise
+    /// the rows are returned as they are. Without utilities (invalid
+    /// estimate) the rows stay without numbers.
+    pub fn rows_for_selected_skill(&self, slot: u8) -> Vec<HudAction> {
+        let mut rows = self.all_rows.clone();
+        let mine: Vec<usize> = (0..rows.len())
+            .filter(|&i| rows[i].highlights.first() == Some(&AnchorId::SkillSlot(slot)))
+            .collect();
+        let all_zero =
+            !mine.is_empty() && mine.iter().all(|&i| rows[i].prob.is_some_and(|p| p <= 0.0));
+        if !all_zero {
+            return rows;
+        }
+        let utils: Option<Vec<Vec<f64>>> = mine
+            .iter()
+            .map(|&i| self.utils.get(i).cloned().flatten())
+            .collect();
+        if let Some(sh) =
+            utils.and_then(|u| best_probabilities(&u, self.eps, BOOTSTRAP_RESAMPLES, self.seed))
+        {
+            for (k, &i) in mine.iter().enumerate() {
+                rows[i].prob = Some(sh.p[k] as f32);
+            }
+        }
+        rows
+    }
 }
 
 /// [`combat_model`], plus for each row its index in the Brain's
-/// `ranked_actions` list (the rows are reordered by win probability when
-/// [`AdviceOptions::win_per_action`] is set).
+/// `ranked_actions` list (the rows are reordered by the probability of being
+/// the best press when [`AdviceOptions::per_action`] is set).
 pub fn combat_model_ordered<B: Brain + ?Sized>(
     brain: &B,
     c: &Content,
@@ -416,14 +605,18 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
         .semantics
         .unwrap_or_else(|| BrainSemantics::for_brain(brain.name()));
 
-    let mut actions = HudAction::from_ranked(&ranked, sem.scores, opts.top_n);
-    for (row, r) in actions.iter_mut().zip(&ranked) {
+    // Rows for every legal action (anchors, labels); the model shows the
+    // first `top_n`, the click flow uses all of them.
+    let mut all = HudAction::from_ranked(&ranked, sem.scores, usize::MAX);
+    let mut sim_idx: Vec<Option<u8>> = Vec::with_capacity(all.len());
+    for (row, r) in all.iter_mut().zip(&ranked) {
         // The simulator index of this (legal) action, for its anchors and
         // the explicit target side in the label.
-        if let Some(a) = (0..dd_sim::NUM_ACTIONS as u8)
+        let found = (0..dd_sim::NUM_ACTIONS as u8)
             .filter(|a| m & (1 << a) != 0)
-            .find(|&a| to_core_action(c, s, a) == r.action)
-        {
+            .find(|&a| to_core_action(c, s, a) == r.action);
+        sim_idx.push(found);
+        if let Some(a) = found {
             row.highlights = anchors_for(c, s, a);
             if r.action.kind == "skill" {
                 let id = match r.action.params.get("id") {
@@ -442,130 +635,168 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
         }
     }
 
-    let mut stats = rollouts(brain, c, s, opts.rollouts, opts.seed);
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    let mut details = RowDetails::default();
     let mut score_kind = sem.scores;
-    let mut order: Vec<usize> = (0..actions.len()).collect();
+    let mut other_pct: Option<u8> = None;
     let mut per_row: Vec<RolloutStats> = Vec::new();
-    if opts.win_per_action && opts.rollouts > 0 {
-        // P(win | action) for every listed row, then rows ordered by it
-        // (ties: the Brain's order). The headline is the best row's.
-        let mut scored: Vec<(usize, RolloutStats)> = Vec::new();
-        for (i, r) in ranked.iter().take(opts.top_n).enumerate() {
-            if let Some(a) = (0..dd_sim::NUM_ACTIONS as u8)
-                .filter(|a| m & (1 << a) != 0)
-                .find(|&a| to_core_action(c, s, a) == r.action)
-            {
-                scored.push((i, rollouts_after(brain, c, s, a, opts.rollouts, opts.seed)));
+    let mut fight_stats = None;
+
+    if opts.per_action && opts.rollouts > 0 && !all.is_empty() {
+        score_kind = ScoreKind::BestPress;
+        // Paired rollouts for every legal action: rollout k of each action
+        // shares its RNG streams (design 4 step 1).
+        let records: Vec<Option<Vec<RolloutRecord>>> = sim_idx
+            .iter()
+            .map(|a| {
+                a.map(|a| {
+                    rollout_records(
+                        brain,
+                        c,
+                        s,
+                        Some(a),
+                        opts.rollouts,
+                        opts.seed,
+                        opts.max_rollout_steps,
+                    )
+                })
+            })
+            .collect();
+        let stats: Vec<Option<RolloutStats>> = records
+            .iter()
+            .map(|r| r.as_ref().map(|r| fold_records(r, opts.rollouts)))
+            .collect();
+        // Utilities per rollout; `None` for an action with any stalled or
+        // failed rollout (invalid: excluded, never guessed).
+        let utils: Vec<Option<Vec<f64>>> = records
+            .iter()
+            .map(|r| {
+                r.as_ref()?
+                    .iter()
+                    .map(|rec| rec.result().map(|x| opts.weights.utility(&x)))
+                    .collect::<Option<Vec<f64>>>()
+            })
+            .collect();
+        let valid_idx: Vec<usize> = (0..all.len()).filter(|&i| utils[i].is_some()).collect();
+        let valid_utils: Vec<Vec<f64>> =
+            valid_idx.iter().filter_map(|&i| utils[i].clone()).collect();
+        let share = best_probabilities(
+            &valid_utils,
+            opts.weights.eps,
+            BOOTSTRAP_RESAMPLES,
+            opts.seed,
+        );
+        // An invalid action only blanks the whole panel when it could be
+        // among the best: it is the Brain's top action, or the mean of its
+        // finished rollouts is within `eps` of the best valid mean.
+        let blocks_all = share.as_ref().is_none_or(|sh| {
+            let best = sh.mean.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (0..all.len()).filter(|i| utils[*i].is_none()).any(|i| {
+                let partial: Vec<f64> = records[i]
+                    .iter()
+                    .flatten()
+                    .filter_map(|rec| rec.result().map(|x| opts.weights.utility(&x)))
+                    .collect();
+                let partial_mean = (!partial.is_empty())
+                    .then(|| partial.iter().sum::<f64>() / partial.len() as f64);
+                i == 0 || partial_mean.is_none_or(|m| m >= best - opts.weights.eps)
+            })
+        });
+        match share.filter(|_| !blocks_all) {
+            Some(sh) => {
+                let mut p_of = vec![None::<f64>; all.len()];
+                let mut mean_of = vec![None::<f64>; all.len()];
+                for (k, &i) in valid_idx.iter().enumerate() {
+                    p_of[i] = Some(sh.p[k]);
+                    mean_of[i] = Some(sh.mean[k]);
+                }
+                // Valid actions by descending P (stable: exact ties keep the
+                // Brain's order), then the excluded ones in Brain order.
+                order = valid_idx.clone();
+                order.sort_by(|&a, &b| p_of[b].unwrap_or(0.0).total_cmp(&p_of[a].unwrap_or(0.0)));
+                order.extend((0..all.len()).filter(|&i| p_of[i].is_none()));
+                let in_order: Vec<f64> = order.iter().filter_map(|&i| p_of[i]).collect();
+                let pcts = largest_remainder(&in_order);
+                let mut ordered: Vec<HudAction> = Vec::with_capacity(all.len());
+                for (pos, &i) in order.iter().enumerate() {
+                    let mut row = all[i].clone();
+                    row.prob = p_of[i].map(|p| p as f32);
+                    row.pct = match (p_of[i], &pcts) {
+                        (Some(_), Some(p)) => Some(p[pos].min(100) as u8),
+                        _ => None,
+                    };
+                    ordered.push(row);
+                }
+                all = ordered;
+                details.best_p = order.iter().map(|&i| p_of[i].map(|p| p as f32)).collect();
+                details.utility = order
+                    .iter()
+                    .map(|&i| mean_of[i].map(|m| m as f32))
+                    .collect();
+                details.invalid = order.iter().map(|&i| utils[i].is_none()).collect();
+                details.estimate_invalid = details.invalid.iter().any(|v| *v);
+                details.utils = order.iter().map(|&i| utils[i].clone()).collect();
+                details.near_tie = sh.near_tie;
+                per_row = order.iter().filter_map(|&i| stats[i]).collect();
+            }
+            None => {
+                // The best candidates are invalid, or nothing is valid:
+                // Brain order, no numbers.
+                details.estimate_invalid = true;
+                for row in &mut all {
+                    row.prob = None;
+                    row.pct = None;
+                }
+                details.best_p = vec![None; all.len()];
+                details.utility = vec![None; all.len()];
+                details.invalid = utils.iter().map(|u| u.is_none()).collect();
+                details.utils = vec![None; all.len()];
+                per_row = stats.iter().flatten().copied().collect();
             }
         }
-        // Order (review 2026-12-12 M-4): a row moves above the Brain's top
-        // row only when its win estimate is clearly better (95 % intervals
-        // do not overlap); everything else keeps the Brain's order, which
-        // is deterministic. Rollout noise never reorders rows.
-        let top = scored.iter().find(|(i, _)| *i == 0).map(|(_, st)| *st);
-        let key = |st: &RolloutStats| st.win_rate().unwrap_or(-1.0);
-        let better = |st: &RolloutStats| top.is_some_and(|t| st.clearly_better_than(&t));
-        scored.sort_by(|a, b| {
-            better(&b.1)
-                .cmp(&better(&a.1))
-                .then_with(|| {
-                    if better(&a.1) && better(&b.1) {
-                        key(&b.1).total_cmp(&key(&a.1))
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                })
-                .then(a.0.cmp(&b.0))
-        });
-        per_row = scored.iter().map(|(_, st)| *st).collect();
-        let mut rows = Vec::new();
-        for (i, st) in &scored {
-            let mut row = actions[*i].clone();
-            row.prob = st.win_rate();
-            row.ci95 = st.wilson95();
-            rows.push(row);
-        }
-        if let Some((_, best)) = scored.first() {
-            stats = *best;
-        }
-        actions = rows;
-        order = scored.iter().map(|(i, _)| *i).collect();
-        score_kind = ScoreKind::WinIfChosen;
+        details.eps = opts.weights.eps;
+        details.seed = opts.seed;
+        fight_stats = per_row.first().copied();
+        let shown = all.len().min(opts.top_n);
+        other_pct = all[shown..]
+            .iter()
+            .filter_map(|r| r.pct)
+            .try_fold(0u8, |acc, p| acc.checked_add(p))
+            .filter(|v| *v > 0);
+        details.best_p.truncate(shown);
+        details.utility.truncate(shown);
+        details.invalid.truncate(shown);
+        per_row.truncate(shown);
+        order.truncate(shown);
+    } else {
+        order.truncate(opts.top_n);
     }
-    let mut model = HudModel::empty();
-    model.win = vec![
-        fight_estimate(&stats, brain.name()),
-        WinEstimate {
-            scope: Scope::Expedition,
-            p: None,
-            ci95: None,
-            calibrated: false,
-            source: None,
-        },
-        WinEstimate {
-            scope: Scope::Campaign,
-            p: None,
-            ci95: None,
-            calibrated: false,
-            source: None,
-        },
-    ];
-    model.score_kind = score_kind;
 
-    model.actions = actions;
+    let fight = match fight_stats {
+        Some(st) => Some(fight_estimate(&st, brain.name())),
+        None if opts.rollouts > 0 => Some(fight_estimate(
+            &rollouts(brain, c, s, opts.rollouts, opts.seed),
+            brain.name(),
+        )),
+        None => None,
+    };
+
+    let mut model = HudModel::empty();
+    model.score_kind = score_kind;
+    model.actions = all.iter().take(opts.top_n).cloned().collect();
+    model.other_pct = other_pct;
     model.value = d.value.is_finite().then_some(d.value);
     model.value_kind = sem.value;
     model.latency_ms = Some(latency_ms);
     model.notes = vec![Message::new("note-demo")];
-    let saturated = per_row.len() > 1
-        && per_row
-            .iter()
-            .all(|a| per_row.iter().all(|b| !a.clearly_better_than(b)));
-    // Win % does not separate the actions (easy fights: every row ">98%"):
-    // the rows and badges switch to the expected share of party hp lost if
-    // chosen, which does (user requirement 2026-12-12). Same rule as for
-    // win %: a row moves above the Brain's top row only when its interval
-    // lies entirely below the top row's; otherwise the Brain's order stays.
-    if saturated {
-        let top = per_row.first().copied();
-        let mut idx: Vec<usize> = (0..per_row.len()).collect();
-        let better = |i: usize| top.is_some_and(|t| per_row[i].clearly_less_hp_lost_than(&t));
-        let lost = |i: usize| per_row[i].hp_lost_share().unwrap_or(1.0);
-        idx.sort_by(|&a, &b| {
-            better(b)
-                .cmp(&better(a))
-                .then_with(|| {
-                    if better(a) && better(b) {
-                        lost(a).total_cmp(&lost(b))
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                })
-                .then(a.cmp(&b))
-        });
-        let rows: Vec<HudAction> = idx
-            .iter()
-            .map(|&i| {
-                let mut r = model.actions[i].clone();
-                let iv = per_row[i].hp_lost_interval();
-                r.prob = iv.map(|v| v.0);
-                r.ci95 = iv.map(|v| (v.1, v.2));
-                r
-            })
-            .collect();
-        model.actions = rows;
-        order = idx.iter().map(|&i| order[i]).collect();
-        per_row = idx.iter().map(|&i| per_row[i]).collect();
-        model.score_kind = ScoreKind::HpLostIfChosen;
+    if details.near_tie {
+        model.notes.push(Message::new("live-near-tie"));
     }
-    (
-        model,
-        RowDetails {
-            order,
-            stats: per_row,
-            saturated,
-        },
-    )
+    details.order = order;
+    details.stats = per_row;
+    details.all_rows = all;
+    details.fight = fight;
+    (model, details)
 }
 
 /// The HUD while a modal popup covers the game (D-073, proposed): no combat
@@ -577,7 +808,7 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
 pub fn popup_model(button: Option<crate::screen::PopupButton>) -> dd_ui::HudModel {
     use crate::screen::PopupButton;
     let mut m = dd_ui::HudModel::empty();
-    m.score_kind = dd_ui::ScoreKind::Probability;
+    m.score_kind = dd_ui::ScoreKind::BestPress;
     m.badges = Some(
         button
             .map(|b| {
@@ -588,7 +819,8 @@ pub fn popup_model(button: Option<crate::screen::PopupButton>) -> dd_ui::HudMode
                     },
                     rank: 1,
                     prob: Some(1.0),
-                    ci95: None,
+                    // The only legal click of the popup: all 100 percent.
+                    pct: Some(100),
                     badge: true,
                 }]
             })
@@ -599,6 +831,43 @@ pub fn popup_model(button: Option<crate::screen::PopupButton>) -> dd_ui::HudMode
 
 #[cfg(test)]
 mod tests {
+    /// A selected skill the decision rules out (all P = 0) gets a bootstrap
+    /// restricted to its own actions: its targets are numbered and sum to 1.
+    #[test]
+    fn a_ruled_out_skill_gets_a_restricted_bootstrap() {
+        use dd_ui::AnchorId::{EnemyRank, SkillSlot};
+        let row = |slot: u8, enemy: u8, p: f32| HudAction {
+            label: dd_ui::Message::new("action-pass"),
+            prob: Some(p),
+            reason: None,
+            highlights: vec![SkillSlot(slot), EnemyRank(enemy)],
+            pct: Some((p * 100.0) as u8),
+        };
+        let d = RowDetails {
+            all_rows: vec![row(1, 1, 1.0), row(2, 1, 0.0), row(2, 2, 0.0)],
+            utils: vec![
+                Some(vec![0.0; 20]),
+                Some(vec![-5.0; 20]),
+                Some((0..20).map(|k| -3.0 - f64::from(k % 2)).collect()),
+            ],
+            eps: 0.01,
+            seed: 7,
+            ..RowDetails::default()
+        };
+        let r = d.rows_for_selected_skill(2);
+        let (a, b) = (r[1].prob.unwrap(), r[2].prob.unwrap());
+        assert!(a + b > 0.999 && a + b < 1.001 && b > a, "{a} {b}");
+        assert_eq!(r[0].prob, Some(1.0));
+        // A skill with some probability is left alone; missing utilities
+        // leave the rows without numbers.
+        assert_eq!(d.rows_for_selected_skill(1), d.all_rows);
+        let none = RowDetails {
+            utils: vec![None; 3],
+            ..d.clone()
+        };
+        assert_eq!(none.rows_for_selected_skill(2)[1].prob, Some(0.0));
+    }
+
     use super::*;
     use dd_brain::RuleBrain;
     use dd_sim::{compile, synthetic};
@@ -657,10 +926,21 @@ mod tests {
         for a in &model.actions {
             assert!(cat.has(&a.label.key));
         }
-        let p = model.win[0].p.expect("rollouts");
+        // The headline is n/a for both scopes; the fight estimate is a
+        // diagnostic in the details only.
+        assert_eq!(model.win.len(), 2);
+        assert!(model.win.iter().all(|w| w.p.is_none() && !w.calibrated));
+        let (_, d) = combat_model_ordered(
+            &RuleBrain::default(),
+            &c,
+            &s,
+            AdviceOptions {
+                rollouts: 20,
+                ..Default::default()
+            },
+        );
+        let p = d.fight.and_then(|f| f.p).expect("rollouts");
         assert!((0.0..=1.0).contains(&p));
-        assert!(!model.win[0].calibrated);
-        assert_eq!(model.win[1].p, None);
     }
 
     /// Review M-2: the rule Brain is labeled "rule score" / "heuristic".
@@ -700,7 +980,6 @@ mod tests {
         assert!(snap.contains("\"rule score\""), "{snap}");
         assert!(!snap.contains("policy %"));
         assert!(snap.contains("heuristic "));
-        assert!(snap.contains("rule policy"), "{snap}");
     }
 
     /// Review M-3: 200/200 wins shows an interval and never a bare "100%".
@@ -804,5 +1083,43 @@ mod tests {
             rollout_win_rate(&b, &c, &s, 16, 7)
         );
         assert_eq!(rollout_win_rate(&b, &c, &s, 0, 7), None);
+    }
+
+    /// Rows beyond `top_n` go to the "other" mass; everything sums to 100.
+    #[test]
+    fn rows_and_other_sum_to_100_and_records_are_paired() {
+        let (c, s) = state();
+        let b = RuleBrain::default();
+        let opts = AdviceOptions {
+            rollouts: 16,
+            top_n: 2,
+            per_action: true,
+            ..Default::default()
+        };
+        let (model, d) = combat_model_ordered(&b, &c, &s, opts);
+        assert_eq!(model.score_kind, ScoreKind::BestPress);
+        assert_eq!(model.actions.len(), 2);
+        assert!(
+            d.all_rows.len() > 2,
+            "synthetic state has more legal actions"
+        );
+        let shown: u32 = model
+            .actions
+            .iter()
+            .map(|a| u32::from(a.pct.unwrap()))
+            .sum();
+        let all: u32 = d.all_rows.iter().map(|a| u32::from(a.pct.unwrap())).sum();
+        assert_eq!(all, 100);
+        assert_eq!(shown + u32::from(model.other_pct.unwrap_or(0)), 100);
+        // Same rollout index = same seed: the same action twice gives the
+        // same record, so differences between actions are not seed noise.
+        let m = mask(&c, &s);
+        let a = (0..dd_sim::NUM_ACTIONS as u8)
+            .find(|a| m & (1 << a) != 0)
+            .unwrap();
+        let r1 = rollout_records(&b, &c, &s, Some(a), 8, 5, MAX_ROLLOUT_STEPS);
+        let r2 = rollout_records(&b, &c, &s, Some(a), 8, 5, MAX_ROLLOUT_STEPS);
+        assert_eq!(r1, r2);
+        assert_eq!(fold_records(&r1, 8), rollouts_after(&b, &c, &s, a, 8, 5));
     }
 }

@@ -1,7 +1,7 @@
 //! Read-only parser for Darkest Dungeon 1 game data.
 //!
 //! [`load_dir`] reads an install folder (heroes, monsters, effects, buffs,
-//! quirks, traits, monster brains and `shared/rules.json`, including DLC
+//! quirks, traits, trinkets, monster brains and `shared/rules.json`, including DLC
 //! copies) into typed tables keyed by the game's internal ids, plus a
 //! [`LoadReport`] listing every problem and every field or record the parser
 //! did not understand.
@@ -35,6 +35,7 @@ pub mod quirks;
 pub mod rules;
 pub mod summary;
 pub mod traits;
+pub mod trinkets;
 pub mod values;
 
 mod json;
