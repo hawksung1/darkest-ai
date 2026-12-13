@@ -292,8 +292,10 @@ const EXTRA: &[Clickable] = &[
     // popup-dismiss action may press. The close X was measured in a
     // frame (2026-12-13, "Blood" tutorial popup: ring x992-1023 y100-130,
     // glyph centre ~(1007,115)); the continue position is a copy of the
-    // entry above. Neither has had a live click test, so `verified: false`
-    // until the head flips it.
+    // entry above. The close X is `verified: true` for the tutorial
+    // popup kind that was measured (D-073, head's instruction after the
+    // frame measurement); the continue button sits on Embark and stays
+    // `false` until it has its own probe and verification.
     c(
         AnchorId::PopupDismissClose,
         Popup,
@@ -301,7 +303,7 @@ const EXTRA: &[Clickable] = &[
         115.0,
         32.0,
         32.0,
-        false,
+        true,
         "popup_dismiss_close",
     ),
     c(
@@ -473,7 +475,16 @@ mod tests {
         // D-073: both dismiss targets exist and none is claimed verified.
         let t = popup_dismiss_targets();
         assert_eq!(t.len(), 2);
-        assert!(t.iter().all(|k| !k.verified && k.context == Popup));
+        assert!(t.iter().all(|k| k.context == Popup));
+        // Only the measured close X is verified; continue sits on Embark.
+        assert!(
+            t.iter()
+                .any(|k| k.name == "popup_dismiss_close" && k.verified)
+        );
+        assert!(
+            t.iter()
+                .any(|k| k.name == "popup_dismiss_continue" && !k.verified)
+        );
         // The helper's own table (tools/pc-helpers/popup.ps1) must say the
         // same positions and verified flags (M2).
         let ps1 = include_str!("../../../tools/pc-helpers/popup.ps1");

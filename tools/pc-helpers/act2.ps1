@@ -151,13 +151,16 @@ function Heartbeat {
     # screen" and the slot-identity rules by the advisor's popup gate
     # (a battle proven in the watched slot within 10 min, other slots quiet).
     $own = if ($script:intent) { [int64]$script:callStartMs } else { [int64]0 }
-    $why = Test-PopupDismissGate (ActLines) $j (NowMs) $own
+    $gp = @(Get-Process -Name Darkest -ErrorAction SilentlyContinue)
+    if ($gp.Count -ne 1) { Fail "popup-dismiss: expected exactly one Darkest process" }
+    $gpStart = [DateTimeOffset]::new($gp[0].StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+    $why = Test-PopupDismissGate (ActLines) $j (NowMs) $own ([int]$gp[0].Id) ([int64]$gpStart)
     if ($why) { Fail "popup-dismiss refused: $why" }
     $pt = Get-PopupPoint $j
     if ($script:intent) {
       # The re-check right before the click: the button and the popup
       # episode must be exactly what POPUP_INTENT logged (M1).
-      $why = Test-PopupRecheck $j $script:popupPt $script:popupSince
+      $why = Test-PopupRecheck $j $script:popupPt $script:popupSince ([int]$gp[0].Id) ([int64]$gpStart)
       if ($why) { Fail "popup-dismiss: $why" }
     } else {
       $script:popupPt = $pt

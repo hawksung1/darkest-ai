@@ -633,7 +633,13 @@ struct Session {
     /// D-073 (proposed): popup readings, the last time `slot_live` held,
     /// and whether the overlay currently shows the popup badge.
     popup: dd_app::popup::PopupTracker,
-    last_slot_live_ms: Option<u128>,
+    popup_chain: dd_app::popup::PopupChain,
+    /// Followed Darkest process (id, creation unix ms) and when it was read.
+    game_identity: Option<(dd_app::popup::GameIdentity, Instant)>,
+    /// The dismiss anchor of the current popup button, and the badge
+    /// anchors of the last presented frame (M3).
+    popup_anchor: Option<dd_ui::AnchorId>,
+    presented_badges: Vec<dd_ui::AnchorId>,
     popup_view: bool,
     /// The popup button of the last `popup` log line (log only changes).
     logged_popup_button: Option<Option<screen::PopupButton>>,
@@ -743,7 +749,10 @@ impl Session {
             slot_root: args.save_dir.as_deref().and_then(detected_slot_root),
             first_battle_ms: None,
             popup: dd_app::popup::PopupTracker::default(),
-            last_slot_live_ms: None,
+            popup_chain: dd_app::popup::PopupChain::default(),
+            game_identity: None,
+            popup_anchor: None,
+            presented_badges: Vec::new(),
             popup_view: false,
             logged_popup_button: None,
             popup_badge_since: None,
@@ -900,10 +909,20 @@ impl Session {
         let now = unix_ms();
         let screen = self.screen_context();
         let slot_live = self.slot_live(screen == "combat");
-        if slot_live {
-            self.last_slot_live_ms = Some(now);
-        }
         self.popup.update(screen, now);
+        let identity = self
+            .game_identity
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(3))
+            .map(|(id, _)| id);
+        self.popup_chain.update(&dd_app::popup::ChainInput {
+            now_ms: now,
+            screen,
+            slot_live,
+            agree_fresh: self.agree.is_some_and(|(a, at)| {
+                a && at.elapsed().as_millis() <= dd_app::popup::POPUP_AGREE_MAX_MS
+            }),
+            identity,
+        });
         let agree = self.agree.map(|(a, at)| (a, at.elapsed().as_millis()));
         let raid_mtime = self.save.as_ref().and_then(|w| w.raid_mtime_ms);
         self.combat_streak = if screen == "combat" {
@@ -970,7 +989,10 @@ impl Session {
             button_known: target.is_some(),
             button_verified: target.is_some_and(|k| k.verified),
             streak: self.popup.streak(),
-            last_slot_live_ms: self.last_slot_live_ms,
+            anchor_ms: self.popup_chain.anchor_ms(),
+            episode_ok: self.popup_chain.episode_ok(),
+            identity_ok: identity.is_some() && identity == self.popup_chain.identity(),
+            raid_present: raid_mtime.is_some(),
             slot_root_detected: self.slot_root.is_some(),
             other_slots_quiet: self.slot_root.as_deref().is_some_and(|root| {
                 dd_app::slot_quiet::other_slots_quiet(root, "profile_1", self.started_ms)
@@ -985,8 +1007,18 @@ impl Session {
             .filter(|_| self.visible && self.popup_view && screen == "popup")
             .map(|t| t.elapsed().as_millis());
         let popup_fields = format!(
-            ",\"popup_dismiss_ok\":{},\"popup_blockers\":[{}],\"popup_badge_ms\":{},\"popup_streak\":{},\"popup_since_ms\":{},\"popup_button\":{}",
+            ",\"popup_dismiss_ok\":{},\"popup_anchor_ms\":{},\"popup_episode_ok\":{},\"popup_game_pid\":{},\"popup_game_start_ms\":{},\"popup_blockers\":[{}],\"popup_badge_ms\":{},\"popup_streak\":{},\"popup_since_ms\":{},\"popup_button\":{}",
             pblock.is_empty(),
+            self.popup_chain
+                .anchor_ms()
+                .map_or("null".into(), |v| v.to_string()),
+            self.popup_chain.episode_ok(),
+            self.popup_chain
+                .identity()
+                .map_or("null".into(), |(p, _)| p.to_string()),
+            self.popup_chain
+                .identity()
+                .map_or("null".into(), |(_, t)| t.to_string()),
             pblock
                 .iter()
                 .map(|b| format!("\"{b}\""))
@@ -1238,33 +1270,28 @@ impl Session {
             self.model = dd_app::advice::popup_model(r.popup_button);
             self.popup_view = true;
             self.visible = true;
-            // The badge is drawn only for a verified position (anchors
-            // flagged unverified are never drawn).
-            let drawn = r.popup_button.is_some_and(|b| {
-                dd_ui::clickables::popup_dismiss_targets().iter().any(|k| {
-                    k.verified
-                        && k.id
-                            == match b {
-                                screen::PopupButton::Close => dd_ui::AnchorId::PopupDismissClose,
-                                screen::PopupButton::BottomCentre => {
-                                    dd_ui::AnchorId::PopupDismissContinue
-                                }
-                            }
-                })
-            });
-            if drawn {
-                self.popup_badge_since.get_or_insert_with(Instant::now);
-            } else {
-                self.popup_badge_since = None;
-            }
             // One log line per change of the button (L6), not per frame.
             if self.logged_popup_button != Some(r.popup_button) {
                 self.logged_popup_button = Some(r.popup_button);
+                // A changed button restarts the badge clock (M3).
+                self.popup_badge_since = None;
+                self.popup_anchor = r.popup_button.map(|b| match b {
+                    screen::PopupButton::Close => dd_ui::AnchorId::PopupDismissClose,
+                    screen::PopupButton::BottomCentre => dd_ui::AnchorId::PopupDismissContinue,
+                });
                 let line = format!(
-                    "{{\"kind\":\"popup\",\"unix_ms\":{},\"button\":{}}}",
+                    "{{\"kind\":\"popup\",\"unix_ms\":{},\"button\":{},\"advice\":{}}}",
                     unix_ms(),
                     r.popup_button
-                        .map_or("null".into(), |b| format!("\"{b:?}\""))
+                        .map_or("null".into(), |b| format!("\"{b:?}\"")),
+                    // The value on the badge (probability that this is the
+                    // button to press now).
+                    self.model
+                        .badges
+                        .as_ref()
+                        .and_then(|b| b.first())
+                        .and_then(|h| h.prob)
+                        .map_or("null".into(), |p| format!("{p:.2}"))
                 );
                 let _ = writeln!(self.log, "{line}");
             }
@@ -1273,6 +1300,7 @@ impl Session {
         self.popup_view = false;
         self.logged_popup_button = None;
         self.popup_badge_since = None;
+        self.popup_anchor = None;
         // Only HP bars moved (animations, hit flashes): re-advise at most
         // once a second; a new actor, selected skill or context is
         // advised at once (log volume and CPU, play-test).
@@ -1459,13 +1487,16 @@ impl Session {
     fn frame_inner(&mut self, w: u32, h: u32, dpi: u32) -> Vec<u8> {
         if !self.visible {
             // An empty frame hides the overlay (run_until).
+            self.note_overlay_hidden();
             return Vec::new();
         }
         let mut layout = self.layout.clone();
         layout.show_panel = !self.popup_view;
         layout.min_scale = dd_ui::display::min_scale_for_dpi(dpi);
         let anchors = AnchorSet::dd1_for_client(w, h);
-        render_hud(
+        // M3: what the frame handed to the overlay really shows decides the
+        // popup badge clock, not what the model asked for.
+        match dd_ui::render_hud_scene(
             &mut self.renderer,
             &self.model,
             &self.cat,
@@ -1473,9 +1504,40 @@ impl Session {
             w,
             h,
             &layout,
-        )
-        .map(|pm| dd_ui::to_bgra_premultiplied(&pm))
-        .unwrap_or_default()
+        ) {
+            Some((pm, badges)) => {
+                self.presented_badges = badges;
+                let shown = self.popup_view
+                    && self
+                        .popup_anchor
+                        .is_some_and(|a| self.presented_badges.contains(&a));
+                if shown {
+                    self.popup_badge_since.get_or_insert_with(Instant::now);
+                } else {
+                    self.popup_badge_since = None;
+                }
+                dd_ui::to_bgra_premultiplied(&pm)
+            }
+            None => {
+                // Render failure: nothing was presented.
+                self.note_overlay_hidden();
+                Vec::new()
+            }
+        }
+    }
+
+    /// The overlay shows nothing (hidden, game minimized, render failure):
+    /// no badge is presented any more (M3).
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn note_overlay_hidden(&mut self) {
+        self.presented_badges.clear();
+        self.popup_badge_since = None;
+    }
+
+    /// The followed Darkest process, read every 2 s by the overlay loop.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn set_game_identity(&mut self, id: Option<(u32, u64)>) {
+        self.game_identity = id.map(|i| (i, Instant::now()));
     }
 }
 
@@ -1659,6 +1721,9 @@ fn overlay(
         // window handle can be reused by another program).
         if last_identity_check.elapsed() >= Duration::from_secs(2) {
             last_identity_check = Instant::now();
+            tick_session
+                .borrow_mut()
+                .set_game_identity(gw.process_identity());
             if !gw
                 .process_image()
                 .is_some_and(|img| dd_save::steam::is_dd1_image(&img, &game_dir))
@@ -1678,6 +1743,7 @@ fn overlay(
         // windows, from the game window's own content only.
         let in_front = g.state.foreground_is_game;
         if g.minimized || !g.state.visible || (!in_front && !in_background) {
+            tick_session.borrow_mut().note_overlay_hidden();
             return Some(dirty);
         }
         let t0 = Instant::now();

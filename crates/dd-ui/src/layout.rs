@@ -3,7 +3,7 @@
 //! height (reference 1080 px) so the panel covers the same share of the
 //! screen at 720p and 4K; highlights come from normalized anchors.
 
-use crate::anchors::AnchorSet;
+use crate::anchors::{AnchorId, AnchorSet};
 use crate::geom::{FrameTransform, PxRect};
 use crate::i18n::{Catalog, Message};
 use crate::model::{HudModel, ScoreKind, ValueKind};
@@ -62,6 +62,9 @@ pub struct Scene {
     pub panel: PxRect,
     /// Highlight rects drawn (empty when anchors are untrusted).
     pub highlights: Vec<PxRect>,
+    /// Anchors whose badge was drawn in this scene (M3: what a presented
+    /// frame actually showed).
+    pub badge_anchors: Vec<AnchorId>,
     /// UI scale used (1.0 = 1080 px tall client).
     pub scale: f32,
     /// Painter's order.
@@ -465,6 +468,7 @@ pub fn layout(
 
     // Highlights first (under the panel).
     let mut highlights = Vec::new();
+    let mut badge_anchors = Vec::new();
     if anchors.trusted || opts.draw_untrusted_anchors {
         let t = FrameTransform::for_client(wf, hf, anchors.aspect);
         let hl = model
@@ -530,6 +534,7 @@ pub fn layout(
                 (tw + 12.0 * s).round(),
                 bh,
             );
+            badge_anchors.push(h.anchor);
             b.rect(badge, bh / 2.0, Some(color), None);
             b.text(
                 &label,
@@ -850,6 +855,7 @@ pub fn layout(
         height,
         panel,
         highlights,
+        badge_anchors,
         scale: s,
         items: b.items,
     }

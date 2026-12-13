@@ -47,6 +47,22 @@ pub fn render_hud(
     renderer.render(&scene)
 }
 
+/// Like [`render_hud`], and also the anchors whose badge is drawn in the
+/// returned bitmap (the frame that will be presented).
+pub fn render_hud_scene(
+    renderer: &mut Renderer,
+    model: &HudModel,
+    cat: &Catalog,
+    anchors: &AnchorSet,
+    width: u32,
+    height: u32,
+    opts: &LayoutOptions,
+) -> Option<(tiny_skia::Pixmap, Vec<AnchorId>)> {
+    let scene = layout(model, cat, renderer.fonts(), anchors, width, height, opts);
+    let pm = renderer.render(&scene)?;
+    Some((pm, scene.badge_anchors))
+}
+
 pub use tiny_skia::Pixmap;
 
 /// A pixmap size (re-exported so callers need no tiny-skia dependency).
