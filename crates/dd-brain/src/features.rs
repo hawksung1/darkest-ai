@@ -52,9 +52,10 @@ pub struct ActionInfo {
     pub offensive: bool,
     /// The action uses an item.
     pub item: bool,
-    /// Items only: how much the light bands improve if used now
-    /// (`dd_sim::items::light_gain`).
-    pub light_gain: f32,
+    /// Items only: the worth of using the item now (`dd_sim::items::gain`:
+    /// the light-band improvement of a torch, a share of the modelled
+    /// benefit of a supply on its target hero).
+    pub item_gain: f32,
 }
 
 /// Effective effect chance against a target (opponents roll resistance).
@@ -154,7 +155,7 @@ pub fn action_info(c: &Content, s: &BattleState, a: u8) -> ActionInfo {
         Some(SimAction::UseItem { item }) => {
             info.item = true;
             info.hit = 1.0;
-            info.light_gain = dd_sim::items::light_gain(c, s, item);
+            info.item_gain = dd_sim::items::gain(c, s, item);
             return info;
         }
         _ => return info,
@@ -335,7 +336,7 @@ impl ObsEncoder for FeatureEncoder {
             };
             o[11] = f32::from(i.targets) / SIDE as f32;
             o[12] = b(i.item);
-            o[13] = i.light_gain.clamp(-1.0, 1.0);
+            o[13] = i.item_gain.clamp(-1.0, 1.0);
         }
     }
 }

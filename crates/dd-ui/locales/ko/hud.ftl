@@ -42,6 +42,7 @@ action-move = { $rank }번 위치로 이동
 action-pass = 턴 넘기기
 action-retreat = 후퇴
 action-use-item = { $item } 사용 (인벤토리 { $slot }번 칸)
+action-use-item-on = { $item } 사용 (인벤토리 { $slot }번 칸) → 영웅 { $rank }번
 action-other = { $kind }
 
 brain-rule = 규칙형 AI
@@ -74,6 +75,7 @@ live-estimate-invalid = 일부 행동은 시뮬레이션할 수 없어 n/a로 �
 live-switch-sums = 다른 스킬은 해당 스킬의 전체 확률을 표시
 live-badge-unconfirmed = 최선의 클릭({ $clickable })을 표시하지 않음: 위치 미확인
 live-items-excluded = 일부 소지품은 규칙 미확인으로 시뮬레이션에서 제외됨
+live-items-state-unread = 치료·강화 아이템은 영웅의 출혈·중독·버프를 세이브에서 읽지 못해 추천하지 않음
 live-inventory-unreadable = 소지품을 읽지 못함: 아이템 조언 없음
 live-item-turn-unverified = 아이템 조언은 잠정적임: 턴 소모 여부와 인벤토리 칸 번호를 아직 측정하지 못함
 live-simplified-short = 단순화된 시뮬레이션: 버프, 쿨다운, 지속 피해 미반영

@@ -2,7 +2,7 @@
 //!
 //! Indices: `0..16` skill entry `i` (0-3) at target index `t` (0-3) as
 //! `i * 4 + t`; `16..20` move to rank 1-4; `20` pass; `21` retreat;
-//! `22..30` use item kind `a - 22` (`items::VERIFIED`) (D-071, `items`
+//! `22..30` use item kind `a - 22` (`Content::items`) (D-071, `items`
 //! module; breaking change to the 22-action layout of D-032, so models
 //! trained on it are incompatible). Area and self skills use target index 0. [`mask`] is the only legality function;
 //! [`legal_core_actions`] is derived from it, so `dd_core::enforce_legal`
@@ -40,7 +40,7 @@ pub enum SimAction {
     Pass,
     /// Try to retreat.
     Retreat,
-    /// Use item kind `item` (index into `items::VERIFIED`) from its first
+    /// Use item kind `item` (index into `Content::items`) from its first
     /// useful inventory stack.
     UseItem { item: u8 },
 }
@@ -80,7 +80,7 @@ pub fn mask(c: &Content, s: &BattleState) -> u32 {
     if c.rules.allow_retreat && s.retreat_allowed && !crate::surprise::blocks_retreat(s) {
         m |= 1 << RETREAT;
     }
-    m |= items::mask_bits(s, ITEM_BASE);
+    m |= items::mask_bits(c, s, ITEM_BASE);
     m
 }
 
@@ -117,7 +117,7 @@ pub fn apply(c: &Content, s: &mut BattleState, a: u8) -> Result<(), ActionError>
             sim::add_stress(c, s, actor, c.rules.passed_turn_stress);
         }
         SimAction::UseItem { item } => {
-            items::use_item(s, item);
+            items::use_item(c, s, item);
             if !c.rules.item_ends_turn {
                 // User-stated, not measured: the item is a separate action
                 // and the same hero acts again. The actor stays set (the
@@ -206,8 +206,16 @@ pub fn to_core_action(c: &Content, s: &BattleState, a: u8) -> Action {
             // The slot the click goes to: the first useful stack of the
             // kind. No useful stack means the action is not legal, so there
             // is no click to describe (an invalid action, never slot 0).
-            match items::first_slot(s, item) {
-                Some(slot) => Action::use_item(items::id_of_kind(item), slot as u8),
+            match items::first_slot(c, s, item) {
+                Some(slot) => {
+                    let id = items::id_of_kind(c, item);
+                    // A hero-target item carries the hero's rank: the click
+                    // flow has a second step on that hero.
+                    match items::target_slot(c, s, item) {
+                        Some(h) => Action::use_item_on(id, slot as u8, s.rank_of(h)),
+                        None => Action::use_item(id, slot as u8),
+                    }
+                }
                 None => Action::new("invalid").with("index", i64::from(a)),
             }
         }

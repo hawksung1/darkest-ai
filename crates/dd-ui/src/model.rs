@@ -263,9 +263,16 @@ pub fn action_label(a: &Action) -> Message {
         "use_item" => {
             let id = str_param(a, "id").filter(|s| !s.is_empty()).unwrap_or("?");
             match int_param(a, "slot") {
-                Some(slot) => Message::new("action-use-item")
-                    .arg("item", id)
-                    .arg("slot", slot + 1),
+                Some(slot) => match int_param(a, "target") {
+                    // An item used on a chosen hero (D-077): a second click.
+                    Some(rank) => Message::new("action-use-item-on")
+                        .arg("item", id)
+                        .arg("slot", slot + 1)
+                        .arg("rank", rank),
+                    None => Message::new("action-use-item")
+                        .arg("item", id)
+                        .arg("slot", slot + 1),
+                },
                 None => Message::new("action-other").arg("kind", "use_item"),
             }
         }

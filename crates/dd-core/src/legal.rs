@@ -218,6 +218,31 @@ mod tests {
         assert_eq!(out[0].action.item_slot(), Some(0));
     }
 
+    /// D-077: the hero an item is used on is part of the action identity: an
+    /// item use on another hero, or without the target step when the legal
+    /// action has one (and the reverse), is not legal.
+    #[test]
+    fn enforce_legal_checks_the_hero_target_of_an_item_use() {
+        let legal = vec![Action::use_item_on("bandage", 3, 2), smite(1)];
+        let ranked = vec![
+            RankedAction::new(Action::use_item_on("bandage", 3, 2), 0.5),
+            RankedAction::new(Action::use_item_on("bandage", 3, 4), 0.4),
+            RankedAction::new(Action::use_item("bandage", 3), 0.3),
+            RankedAction::new(Action::use_item_on("bandage", 2, 2), 0.2),
+        ];
+        let out = enforce_legal(ranked, &legal);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].action.item_target(), Some(2));
+        // The other way round: a legal use without a target step does not
+        // admit one with a target.
+        let legal = vec![Action::use_item("torch", 0)];
+        let out = enforce_legal(
+            vec![RankedAction::new(Action::use_item_on("torch", 0, 1), 0.9)],
+            &legal,
+        );
+        assert!(out.is_empty());
+    }
+
     #[test]
     fn enforce_legal_ignores_labels() {
         let mut labelled = smite(2);
