@@ -852,6 +852,41 @@ pub fn popup_model(button: Option<crate::screen::PopupButton>) -> dd_ui::HudMode
 
 #[cfg(test)]
 mod tests {
+    /// A supply used on a chosen hero is two clicks: the inventory slot,
+    /// then that hero's rank (D-077); the torch is one.
+    #[test]
+    fn a_hero_target_item_clicks_the_slot_then_the_hero() {
+        use dd_sim::items::{self, InventoryEntry};
+        use dd_sim::state::Dot;
+        let c = dd_sim::synthetic::supply_content();
+        let mut sc = dd_sim::synthetic::mechanics_scenarios().remove(0);
+        sc.torch = Some(50);
+        let mut s = dd_sim::compile(&c, &sc, false).unwrap().template;
+        let e = |slot, id: &str| InventoryEntry {
+            slot,
+            id: id.into(),
+            count: 2,
+        };
+        items::install(&c, &mut s, &[e(2, "bandage"), e(5, "torch")]);
+        dd_sim::sim::advance(&c, &mut s);
+        s.torch = 50;
+        s.bleed[1][0] = Dot {
+            amount: 3,
+            rounds: 3,
+        };
+        let kind = |id: &str| c.items.iter().position(|d| d.id == id).unwrap() as u8;
+        let bandage = super::anchors_for(&c, &s, dd_sim::ITEM_BASE + kind("bandage"));
+        assert_eq!(
+            bandage,
+            vec![
+                dd_ui::AnchorId::InventorySlot(3),
+                dd_ui::AnchorId::HeroRank(s.rank_of(1))
+            ]
+        );
+        let torch = super::anchors_for(&c, &s, dd_sim::ITEM_BASE + kind("torch"));
+        assert_eq!(torch, vec![dd_ui::AnchorId::InventorySlot(6)]);
+    }
+
     /// A selected skill the decision rules out (all P = 0) gets a bootstrap
     /// restricted to its own actions: its targets are numbered and sum to 1.
     #[test]

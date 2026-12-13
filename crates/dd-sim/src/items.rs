@@ -47,8 +47,9 @@
 //!   means the acting hero and needs no second click [reading unverified];
 //! - an item is legal only when it changes something the sim models (a
 //!   bleed to cure, a debuff to clear, a buff not already active, a torch
-//!   level below the maximum); an identical buff is never stacked
-//!   [unverified]. `clear_debuff` removes the timed stat changes that hurt
+//!   level below the maximum); an identical buff is refreshed to the new
+//!   duration, never stacked, and is not legal while it has at least as
+//!   many rounds left [unverified]. `clear_debuff` removes the timed stat changes that hurt
 //!   the unit, never the battle-long ones (diseases, quirks, trinkets), and
 //!   is a [`crate::SimRules`] switch (`clear_debuff_timed`);
 //! - the item inventory sits in numbered slots and the save's slot key is
@@ -64,7 +65,7 @@
 //! item has no modelled effect (rule 3: the level is never guessed), so it
 //! is not legal.
 
-use crate::content::{Content, NONE16, Op, StatKind};
+use crate::content::{BuffDelta, Content, NONE16, Op, StatKind};
 use crate::sim;
 use crate::state::{
     BattleState, BuffInst, Dot, MAX_DOTS, NO_SLOT, PERMANENT, SIDE, TORCH_MAX, TORCH_UNKNOWN, flag,
@@ -186,15 +187,76 @@ pub struct ItemReport {
     /// is not an action.
     pub omitted: Vec<String>,
     /// True if an excluded entry could have been a combat item (anything
-    /// but [`NON_COMBAT_SUPPLIES`]); the HUD note is shown only then.
+    /// but [`NON_COMBAT_SUPPLIES`]) and was left out because its rule is not
+    /// known; the HUD note is shown only then. (A supply left out because
+    /// hero state is unread has [`ItemReport::state_unread_excluded`].)
     pub combat_item_excluded: bool,
     /// Modelling choices that apply when at least one item is usable.
     pub approximated: Vec<String>,
+    /// True if a supply was excluded because its legality depends on hero
+    /// state the caller does not know (see [`StateKnowledge`]); the HUD
+    /// says so with its own note.
+    pub state_unread_excluded: bool,
+}
+
+/// Which hero state the caller actually knows. A supply is legal only when
+/// it changes something (a bleed to cure, a debuff to clear, a buff not
+/// already active); with that state unread the legality is unknown, so the
+/// item is excluded and reported, not offered on a guess (rule 3). The
+/// simulator itself knows everything ([`StateKnowledge::ALL`]); the live
+/// state builder reads neither dots nor buffs from the save
+/// ([`StateKnowledge::NONE`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateKnowledge {
+    /// Bleed and blight stacks of the heroes are known.
+    pub dots: bool,
+    /// Stat buffs and debuffs of the heroes are known.
+    pub buffs: bool,
+}
+
+impl StateKnowledge {
+    /// Everything known (simulation, tests).
+    pub const ALL: StateKnowledge = StateKnowledge {
+        dots: true,
+        buffs: true,
+    };
+    /// Nothing known (live state from the save today).
+    pub const NONE: StateKnowledge = StateKnowledge {
+        dots: false,
+        buffs: false,
+    };
+}
+
+/// What state an item's legality reads: `(dots, buffs)`.
+fn state_needs(c: &Content, def: &ItemDef) -> (bool, bool) {
+    if def.is_torch() {
+        return (false, false);
+    }
+    let e = &c.effects[def.effect as usize];
+    let ops = &e.ops[..e.n_ops as usize];
+    (
+        ops.iter()
+            .any(|o| matches!(o, Op::CureBleed | Op::CureBlight | Op::Cure)),
+        ops.iter()
+            .any(|o| matches!(o, Op::ClearDebuff | Op::Buff { .. })),
+    )
 }
 
 /// Puts the modelled items of `entries` into the state's inventory (all
 /// slots are cleared first). Unmodelled entries are excluded and listed.
 pub fn install(c: &Content, s: &mut BattleState, entries: &[InventoryEntry]) -> ItemReport {
+    install_with(c, s, entries, StateKnowledge::ALL)
+}
+
+/// [`install`] for a caller that may not know the heroes' dots and buffs: a
+/// supply whose legality reads state the caller does not know is excluded
+/// and listed with the reason ([`ItemReport::state_unread_excluded`]).
+pub fn install_with(
+    c: &Content,
+    s: &mut BattleState,
+    entries: &[InventoryEntry],
+    known: StateKnowledge,
+) -> ItemReport {
     s.items = [ItemStack::EMPTY; MAX_ITEM_SLOTS];
     let mut rep = ItemReport::default();
     for e in entries {
@@ -215,6 +277,22 @@ pub fn install(c: &Content, s: &mut BattleState, entries: &[InventoryEntry]) -> 
             ));
             continue;
         };
+        let (needs_dots, needs_buffs) = state_needs(c, &c.items[def]);
+        if (needs_dots && !known.dots) || (needs_buffs && !known.buffs) {
+            let what = if needs_dots && !known.dots {
+                "the hero's bleed/blight"
+            } else {
+                "the hero's buffs"
+            };
+            rep.state_unread_excluded = true;
+            rep.omitted.push(format!(
+                "item {} x{} (slot {}): whether it changes anything depends on {what}, which the save reading does not provide, excluded",
+                e.id,
+                e.count,
+                e.slot.saturating_add(1)
+            ));
+            continue;
+        }
         let Some(slot) = usize::try_from(e.slot).ok().filter(|&i| i < MAX_ITEM_SLOTS) else {
             rep.omitted.push(format!(
                 "item {} x{} (slot {}): beyond the {MAX_ITEM_SLOTS} inventory slots, excluded",
@@ -339,6 +417,42 @@ pub fn cure_blight(s: &mut BattleState, slot: usize) {
     s.blight[slot] = [Dot::default(); MAX_DOTS];
 }
 
+/// Index of the buff of `h` that is the same stat change as `delta`.
+fn matching_buff(s: &BattleState, h: usize, delta: &BuffDelta) -> Option<usize> {
+    let stress_above = delta.stress_above.unwrap_or(i16::MIN);
+    s.buffs[h].iter().position(|b| {
+        b.is_some_and(|b| {
+            b.stat == delta.stat
+                && (b.amount - delta.amount).abs() < 1e-6
+                && b.stress_above == stress_above
+        })
+    })
+}
+
+/// Applies a buff of an item: the same stat change already on the hero is
+/// refreshed to the new duration (never longer than a battle-long one),
+/// not stacked [unverified: the game's stacking rule for items is not
+/// sourced]; otherwise it is added.
+fn refresh_or_push(s: &mut BattleState, h: usize, delta: &BuffDelta, rounds: u8) {
+    match matching_buff(s, h, delta) {
+        Some(i) => {
+            if let Some(b) = s.buffs[h][i].as_mut() {
+                b.rounds = b.rounds.max(rounds);
+            }
+        }
+        None => sim::push_buff(
+            s,
+            h,
+            BuffInst {
+                stat: delta.stat,
+                amount: delta.amount,
+                rounds,
+                stress_above: delta.stress_above.unwrap_or(i16::MIN),
+            },
+        ),
+    }
+}
+
 /// Modelled benefit of using supply effect `effect` on hero `h`, in
 /// fractions of the hero's max HP for cures and a small constant per
 /// favourable stat change or removed debuff. `0.0` means the use changes
@@ -357,11 +471,10 @@ fn supply_value(c: &Content, s: &BattleState, effect: u16, h: usize) -> f32 {
                 v += 0.05 * n as f32;
             }
             Op::Buff { delta, rounds } => {
-                let active = s.buffs[h].iter().flatten().any(|b| {
-                    b.stat == delta.stat
-                        && (b.amount - delta.amount).abs() < 1e-6
-                        && b.rounds >= rounds
-                });
+                // Already active with as many rounds left: nothing to gain.
+                // With fewer left, a use refreshes it ([`refresh_or_push`]).
+                let active = matching_buff(s, h, &delta)
+                    .is_some_and(|i| s.buffs[h][i].is_some_and(|b| b.rounds >= rounds));
                 if !harmful(delta.stat, delta.amount) && delta.amount != 0.0 && !active {
                     v += 0.05;
                 }
@@ -462,16 +575,7 @@ pub fn use_item(c: &Content, s: &mut BattleState, kind: u8) {
                         cure_blight(s, h);
                     }
                     Op::ClearDebuff => clear_debuffs(s, h),
-                    Op::Buff { delta, rounds } => sim::push_buff(
-                        s,
-                        h,
-                        BuffInst {
-                            stat: delta.stat,
-                            amount: delta.amount,
-                            rounds,
-                            stress_above: delta.stress_above.unwrap_or(i16::MIN),
-                        },
-                    ),
+                    Op::Buff { delta, rounds } => refresh_or_push(s, h, &delta, rounds),
                     _ => {}
                 }
             }

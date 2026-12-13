@@ -7,7 +7,7 @@
 use dd_core::Action;
 use dd_sim::action::{self, ITEM_BASE};
 use dd_sim::content::{Content, StatKind};
-use dd_sim::items::{self, InventoryEntry, ItemTarget, MAX_ITEM_KINDS};
+use dd_sim::items::{self, InventoryEntry, ItemTarget, MAX_ITEM_KINDS, StateKnowledge};
 use dd_sim::state::{BattleState, BuffInst, Dot, NO_SLOT, PERMANENT, TORCH_UNKNOWN};
 use dd_sim::{DefaultReward, Seed, SimRules, compile, mask, sim, step, synthetic};
 
@@ -72,9 +72,11 @@ fn the_catalog_is_built_from_the_effect_data() {
             "dog_treats",
             "holy_water",
             "medicinal_herbs",
+            "no_chance_salve",
             "own_tonic"
         ]
     );
+    assert_eq!(c.item_ids(), ids, "checkpoint header order = kind order");
     assert!(c.items.len() <= MAX_ITEM_KINDS);
     assert!(c.items[0].is_torch());
     assert_eq!(c.items[0].target, ItemTarget::None);
@@ -407,4 +409,149 @@ fn episodes_with_supplies_are_deterministic() {
     };
     assert_eq!(run(3), run(3));
     assert!(run(3).iter().any(|t| t.0 >= ITEM_BASE), "items were played");
+}
+
+#[test]
+fn item_records_without_target_are_excluded_and_without_chance_labelled() {
+    let c = synthetic::supply_content();
+    assert!(c.report.item_exclusions["no_target_salve"].contains("no .target"));
+    assert!(c.items.iter().all(|d| d.id != "no_target_salve"));
+    let salve = &c.items[kind_of(&c, "no_chance_salve") as usize];
+    assert!(
+        salve
+            .approximated
+            .iter()
+            .any(|n| n.contains("no .chance") && n.contains("[unverified"))
+    );
+}
+
+/// The operation keys are read only for item effects: a skill that uses
+/// them (here a monster's skills) stays unsupported, so dropping the
+/// item-mode check would fail this.
+#[test]
+fn skill_effects_with_item_operation_keys_stay_unsupported() {
+    let c = synthetic::supply_content();
+    for (effect, key) in [
+        ("Syn Skill Cure Bleed", "cure_bleed"),
+        ("Syn Skill Cure Poison", "cure_poison"),
+        ("Syn Skill Clear Debuff", "clear_debuff"),
+    ] {
+        let e = c
+            .effects
+            .iter()
+            .find(|e| e.name == effect)
+            .unwrap_or_else(|| panic!("{effect} compiled"));
+        assert!(
+            e.unsupported.iter().any(|u| u.contains(key)),
+            "{effect}: {:?}",
+            e.unsupported
+        );
+        assert_eq!(e.n_ops, 0, "no operation was compiled for {effect}");
+    }
+    // The same keys on an item record compile.
+    let bandage = c.items.iter().find(|d| d.id == "bandage").unwrap();
+    assert!(c.effects[bandage.effect as usize].unsupported.is_empty());
+}
+
+/// A buff that is already on the hero is refreshed, never stacked, and a
+/// partly expired one can be refreshed again.
+#[test]
+fn an_identical_buff_is_refreshed_not_stacked() {
+    let (c, mut s) = fight(&[entry(0, "holy_water", 5)]);
+    let k = kind_of(&c, "holy_water");
+    let a = ITEM_BASE + k;
+    // Only one hero can matter: treat the others as already covered.
+    let dodge = |s: &BattleState, h: usize| -> Vec<BuffInst> {
+        s.buffs[h]
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|b| b.stat == StatKind::Dodge)
+            .collect()
+    };
+    let first = items::target_slot(&c, &s, k).expect("a hero");
+    action::apply(&c, &mut s, a).unwrap();
+    assert_eq!(dodge(&s, first).len(), 1);
+    assert_eq!(dodge(&s, first)[0].rounds, 4);
+    // Cover the other heroes too, so the only possible target is `first`.
+    for h in (0..4).filter(|&h| h != first) {
+        s.buffs[h][0] = Some(BuffInst {
+            stat: StatKind::Dodge,
+            amount: 0.1,
+            rounds: 4,
+            stress_above: i16::MIN,
+        });
+    }
+    assert_eq!(mask(&c, &s) & (1 << a), 0, "all four have full rounds left");
+    // One round left on `first`: a use is legal again and refreshes it.
+    for b in s.buffs[first].iter_mut().flatten() {
+        b.rounds = 1;
+    }
+    assert_eq!(items::target_slot(&c, &s, k), Some(first));
+    action::apply(&c, &mut s, a).unwrap();
+    let after = dodge(&s, first);
+    assert_eq!(after.len(), 1, "refreshed, not stacked: {after:?}");
+    assert_eq!(after[0].rounds, 4);
+    assert_eq!(mask(&c, &s) & (1 << a), 0);
+    assert_eq!(s.items[0].count, 3, "two uses consumed");
+}
+
+#[test]
+fn unread_hero_state_excludes_supplies_that_need_it() {
+    let c = synthetic::supply_content();
+    let mut s = fight_with(&c, &[]);
+    let inv = [
+        entry(0, "bandage", 2),
+        entry(1, "holy_water", 1),
+        entry(2, "medicinal_herbs", 1),
+        entry(3, "torch", 2),
+        entry(4, "own_tonic", 1),
+    ];
+    let rep = items::install_with(&c, &mut s, &inv, StateKnowledge::NONE);
+    assert!(rep.state_unread_excluded);
+    assert!(!rep.combat_item_excluded, "not a rules problem");
+    assert_eq!(rep.omitted.len(), 4, "{:?}", rep.omitted);
+    assert!(rep.omitted[0].contains("bandage") && rep.omitted[0].contains("bleed/blight"));
+    assert!(rep.omitted[1].contains("holy_water") && rep.omitted[1].contains("buffs"));
+    assert!(s.items[0].def == items::NO_ITEM && s.items[3].is_some());
+    // No note about excluded items in the approximations either.
+    assert!(rep.approximated.iter().all(|a| !a.contains("bandage")));
+    assert!(rep.approximated.iter().all(|a| !a.contains("item target")));
+    // Each knowledge bit lifts its own group.
+    let mut s = fight_with(&c, &[]);
+    let rep = items::install_with(
+        &c,
+        &mut s,
+        &inv,
+        StateKnowledge {
+            dots: true,
+            buffs: false,
+        },
+    );
+    assert!(s.items[0].is_some() && !s.items[1].is_some() && !s.items[2].is_some());
+    assert_eq!(rep.omitted.len(), 2);
+    let mut s = fight_with(&c, &[]);
+    items::install_with(&c, &mut s, &inv, StateKnowledge::ALL);
+    assert!(s.items[..5].iter().all(|i| i.is_some()));
+}
+
+/// The hero target is part of what `enforce_legal` checks.
+#[test]
+fn enforce_legal_rejects_a_wrong_or_missing_target_on_a_supply_use() {
+    use dd_core::{RankedAction, enforce_legal};
+    let (c, mut s) = fight(&[entry(3, "bandage", 2)]);
+    s.bleed[2][0] = dot(3, 4);
+    let legal = action::legal_core_actions(&c, &s);
+    let rank = s.rank_of(2);
+    let right = Action::use_item_on("bandage", 3, rank);
+    assert!(legal.contains(&right));
+    let wrong_rank = (1..=4u8).find(|&r| r != rank).unwrap();
+    let ranked = vec![
+        RankedAction::new(Action::use_item_on("bandage", 3, wrong_rank), 0.9),
+        RankedAction::new(Action::use_item("bandage", 3), 0.8),
+        RankedAction::new(right.clone(), 0.1),
+    ];
+    let out = enforce_legal(ranked, &legal);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].action, right);
 }

@@ -73,6 +73,7 @@ live-estimate-invalid = Some actions could not be simulated; they show n/a
 live-switch-sums = Other skills show their total chance
 live-badge-unconfirmed = Best click ({ $clickable }) not shown: position not confirmed
 live-items-excluded = Some inventory items are not simulated (rules unverified)
+live-items-state-unread = Healing and buff items are not advised: the hero's bleed, blight and buffs are not read from the save
 live-inventory-unreadable = Inventory not readable: no item advice
 live-item-turn-unverified = Item advice is provisional: turn cost and inventory slot number are not measured yet
 live-simplified-short = Simplified sim: buffs, cooldowns, DoTs not read

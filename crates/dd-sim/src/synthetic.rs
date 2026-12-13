@@ -441,6 +441,23 @@ effect: .name "mystery_salve" .target "target" .chance 100% .item true .cure_ble
 effect: .name "own_tonic" .target "performer" .chance 100% .item true .cure_poison true
 effect: .name "district_bandage_override" .target "target" .chance 100% .item true .cure_bleed true
 effect: .name "not_an_item" .target "target" .chance 100% .cure_bleed true
+effect: .name "no_target_salve" .chance 100% .item true .cure_bleed true
+effect: .name "no_chance_salve" .target "target" .item true .cure_poison true
+effect: .name "Syn Skill Cure Bleed" .target "target" .chance 100% .cure_bleed true
+effect: .name "Syn Skill Cure Poison" .target "target" .chance 100% .cure_poison true
+effect: .name "Syn Skill Clear Debuff" .target "target" .chance 100% .clear_debuff true
+"#;
+
+/// A monster whose skills use the item operation keys outside an item:
+/// they must stay unsupported (the keys are read only for item effects).
+const MEDIC: &str = r#"display: .size 1
+enemy_type: .id synthetic
+stats: .hp 10 .def 5% .prot 0 .spd 3 .stun_resist 20% .poison_resist 20% .bleed_resist 20% .debuff_resist 20% .move_resist 20%
+skill: .id "tend_bleed" .type "ranged" .atk 0% .dmg 0 0 .crit 0% .launch 1234 .target @1234 .effect "Syn Skill Cure Bleed"
+skill: .id "tend_poison" .type "ranged" .atk 0% .dmg 0 0 .crit 0% .launch 1234 .target @1234 .effect "Syn Skill Cure Poison"
+skill: .id "tend_debuff" .type "ranged" .atk 0% .dmg 0 0 .crit 0% .launch 1234 .target @1234 .effect "Syn Skill Clear Debuff"
+monster_brain: .id syn_grunt_brain
+initiative: .number_of_turns_per_round 1
 "#;
 
 const SUPPLY_BUFFS: &str = r#"{"buffs": [
@@ -457,6 +474,9 @@ pub fn supply_game_data() -> GameData {
     for b in dd_data::buffs::parse_buffs(SUPPLY_BUFFS, &mut d) {
         g.buffs.insert(b.id.clone(), b);
     }
+    let mut m = dd_data::monster::parse_monster("syn_medic", MEDIC, &mut d);
+    m.family = Some("syn_medic".to_owned());
+    g.monsters.insert("syn_medic".into(), m);
     g
 }
 

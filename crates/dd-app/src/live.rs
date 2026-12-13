@@ -396,7 +396,14 @@ pub fn battle_state_with(
     // inventory block is "unreadable", not "empty".
     let inventory = inventory_entries(snap);
     let item_report = match &inventory {
-        Some(r) => dd_sim::items::install(c, &mut s, &r.entries),
+        Some(r) => dd_sim::items::install_with(
+            c,
+            &mut s,
+            &r.entries,
+            // The save reading provides neither dots nor buffs: a supply
+            // that is only legal given them is excluded with a reason.
+            dd_sim::items::StateKnowledge::NONE,
+        ),
         None => dd_sim::items::ItemReport::default(),
     };
     for (h, spec_slot) in snap.heroes.iter().zip(0usize..) {
@@ -602,6 +609,9 @@ pub fn battle_state_with(
     // in `omitted_items` for the log).
     if item_report.combat_item_excluded {
         omitted.push("combat items (rules not verified)");
+    }
+    if item_report.state_unread_excluded {
+        omitted.push("combat items (hero effects unread)");
     }
     if heroes_have_level {
         approximated.push(
@@ -1417,6 +1427,11 @@ pub fn advise_live<B: Brain + ?Sized>(
     if live.omitted.contains(&"combat items (rules not verified)") {
         // Items whose effect is not confirmed are not ranked (D-071).
         model.notes.push(Message::new("live-items-excluded"));
+    }
+    if live.omitted.contains(&"combat items (hero effects unread)") {
+        // Cures, debuff clears and buffs are only legal given the hero's
+        // bleed/blight/buffs, which the save reading does not provide.
+        model.notes.push(Message::new("live-items-state-unread"));
     }
     if live.omitted.contains(&"inventory unreadable") {
         model.notes.push(Message::new("live-inventory-unreadable"));

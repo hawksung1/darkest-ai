@@ -803,6 +803,13 @@ impl Content {
         }
     }
 
+    /// Ids of [`Content::items`] in kind (action) order: what a checkpoint
+    /// trained on this data must record, since kind `k >= 1` means the
+    /// supply at index `k` of the install it was trained on.
+    pub fn item_ids(&self) -> Vec<&str> {
+        self.items.iter().map(|d| d.id.as_str()).collect()
+    }
+
     /// What the given equipped trinkets do for a hero of `class`. Nothing is
     /// guessed: an unknown id, a class restriction the hero violates (the
     /// trinket is then not applied) and a buff the simulator cannot model
@@ -1605,6 +1612,11 @@ impl Builder<'_> {
             if e.chance.is_some_and(|c| c.fraction() < 1.0) {
                 why.push("chance below 100%".into());
             }
+            // An item record without `.target` would be read as "a chosen
+            // hero" by default: not assumed.
+            if e.target.is_none() {
+                why.push("no .target".into());
+            }
             if ed.n_ops == 0 {
                 why.push("no operation the simulator models".into());
             }
@@ -1637,6 +1649,10 @@ impl Builder<'_> {
                 continue;
             }
             let mut approximated = ed.approximated.clone();
+            if e.chance.is_none() {
+                approximated
+                    .push("no .chance: the item always applies [unverified for items]".into());
+            }
             if ed.ops[..ed.n_ops as usize].contains(&Op::ClearDebuff) {
                 approximated.push(
                     "clear_debuff removes the timed stat changes that hurt the unit, not the battle-long ones [unverified]"

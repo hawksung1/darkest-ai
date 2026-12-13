@@ -1619,55 +1619,53 @@ fn a_missing_inventory_block_is_unreadable_and_a_bad_stack_is_listed() {
     assert!(dd_sim::items::mask_bits(&c, &live.state, 0) != 0);
 }
 
-/// D-077: a supply whose effect record the compiler understands (here the
-/// invented holy water) is a ranked item action used on a chosen hero: the
-/// logged action names the inventory slot and the hero, the percents still
-/// sum to 100, and the items whose record is not understood (laudanum) are
-/// excluded with their reason.
+/// D-077: the live state reads neither bleed/blight nor buffs from the save,
+/// so a supply that is only legal given them (bandage, holy water, herbs)
+/// is excluded with its own reason line and HUD note, never offered on a
+/// guess. Laudanum (unread effect field) keeps the "rules not verified"
+/// reason; the torch needs neither and is still ranked.
 #[test]
-fn a_supply_from_effect_data_is_a_ranked_item_use_on_a_hero() {
+fn supplies_that_need_unread_hero_state_are_excluded_live_with_their_own_note() {
     let c = synthetic::supply_content();
     let mut snap = item_snapshot();
     snap.inventory = Some(vec![
         stack(0, "holy_water", "supply", 2),
         stack(1, "laudanum", "supply", 1),
         stack(2, "torch", "supply", 4),
+        stack(3, "bandage", "supply", 3),
     ]);
     let live = battle_state(&c, &snap, 1).expect("builds");
+    let line = |id: &str| live.omitted_items.iter().find(|l| l.contains(id)).cloned();
+    let holy = line("holy_water").expect("listed");
     assert!(
-        live.omitted_items
-            .iter()
-            .any(|l| l.contains("laudanum") && l.contains("effect key clear")),
-        "{:?}",
-        live.omitted_items
+        holy.contains("buffs") && holy.contains("excluded"),
+        "{holy}"
     );
+    let bandage = line("bandage").expect("listed");
+    assert!(bandage.contains("bleed/blight"), "{bandage}");
+    let laudanum = line("laudanum").expect("listed");
+    assert!(laudanum.contains("effect key clear"), "{laudanum}");
+    assert!(live.omitted.contains(&"combat items (hero effects unread)"));
     assert!(live.omitted.contains(&"combat items (rules not verified)"));
     assert!(
         live.approximated
             .iter()
-            .any(|a| a.contains("item target") && a.contains("[unverified]"))
+            .all(|a| !a.contains("item target") && !a.contains("holy_water"))
     );
-    let (_, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
+    let (model, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
     assert_eq!(rec.status, AdviceStatus::Advised);
-    let water = rec
-        .ranked
-        .iter()
-        .find(|a| a.skill.as_deref() == Some("holy_water"))
-        .expect("holy water is ranked");
-    assert_eq!(water.target, Some(1), "inventory slot 1");
-    let hero = water.item_target.expect("a hero target step");
-    assert!((1..=4).contains(&hero));
-    assert_eq!(water.short(), format!("item:holy_water@slot1>hero{hero}"));
-    assert!(water.pct.is_some());
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.key == "live-items-state-unread")
+    );
+    let items: Vec<_> = rec.ranked.iter().filter(|a| a.kind == "use_item").collect();
+    assert_eq!(items.len(), 1, "{:?}", rec.ranked);
+    assert_eq!(items[0].skill.as_deref(), Some("torch"));
+    assert_eq!(items[0].item_target, None);
     let total: u32 = rec.ranked.iter().filter_map(|a| a.pct).map(u32::from).sum();
     assert_eq!(total, 100);
-    // The torch has no target step.
-    let torch = rec
-        .ranked
-        .iter()
-        .find(|a| a.skill.as_deref() == Some("torch"))
-        .expect("torch is ranked");
-    assert_eq!(torch.item_target, None);
 }
 
 #[test]
