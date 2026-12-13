@@ -83,6 +83,20 @@ jobs:
           if git grep -nE "\bShowWindow(Async)?\b" -- crates/dd-ui/src/win32.rs | grep -vE "ShowWindow\(self\.hwnd|^[^:]+:[0-9]+:[[:space:]]+[A-Za-z_, ]*\bShowWindow,"; then
             echo "::error::ShowWindow in crates/dd-ui/src/win32.rs on something other than self.hwnd"; bad=1
           fi
+          # D-069 (proposed) popup-dismiss stays confined: act2.ps1 is its
+          # only caller; every Click in act2.ps1 is one of the three known
+          # call shapes (the popup one takes its point from the button
+          # table in popup.ps1, never from parameters); act_msg.ps1 and the
+          # other helpers know nothing of it.
+          if git grep -nE "popup-dismiss|Test-PopupDismissGate|Get-PopupPoint|POPUP_(INTENT|DONE|ABORTED)" -- tools ":!*.md" | grep -vE "^tools/pc-helpers/(act2|popup)\.ps1:|^tools/pc-helpers/tests/popup\.tests\.ps1:"; then
+            echo "::error::popup-dismiss referenced outside act2.ps1/popup.ps1"; bad=1
+          fi
+          if git grep -nE "\bClick[[:space:]]+\\\$h\b" -- tools/pc-helpers/act2.ps1 | grep -vE "Click \\\$h \\\$x \\\$y$|Click \\\$h \\\$x2 \\\$y2$|Click \\\$h \(\[int\]\\\$script:popupPt\[0\]\) \(\[int\]\\\$script:popupPt\[1\]\)$|^[^:]+:[0-9]+:function Click"; then
+            echo "::error::act2.ps1 Click call of an unknown shape"; bad=1
+          fi
+          if git grep -nE "popup" -- tools/pc-helpers/act_msg.ps1 tools/pc-helpers/focus.ps1 tools/pc-helpers/turn.ps1; then
+            echo "::error::popup handling in a helper other than act2.ps1"; bad=1
+          fi
           # D-064 / CLAUDE.md rule 1: the only directory listing of save
           # slot folders in dd-app is dd_app::slot_quiet (names and times).
           # A name grep (partial; backed by review and the clippy
@@ -104,6 +118,11 @@ jobs:
         name: PC helpers no-op retry tests
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File tools/pc-helpers/tests/noop.tests.ps1
+      # D-069 (proposed) popup-dismiss gate of the PC helpers.
+      - if: matrix.os == 'windows-latest'
+        name: PC helpers popup-dismiss tests
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File tools/pc-helpers/tests/popup.tests.ps1
       # The PC helpers must at least parse (they cannot run on CI).
       - if: matrix.os == 'windows-latest'
         name: PC helpers parse

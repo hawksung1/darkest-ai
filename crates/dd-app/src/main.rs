@@ -634,6 +634,8 @@ struct Session {
     popup: dd_app::popup::PopupTracker,
     last_slot_live_ms: Option<u128>,
     popup_view: bool,
+    /// Since when the popup badge has been drawn (D-069: badge before click).
+    popup_badge_since: Option<Instant>,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -743,6 +745,7 @@ impl Session {
             popup: dd_app::popup::PopupTracker::default(),
             last_slot_live_ms: None,
             popup_view: false,
+            popup_badge_since: None,
         })
     }
 
@@ -971,15 +974,24 @@ impl Session {
             other_slots_quiet: self.slot_root.as_deref().is_some_and(|root| {
                 dd_app::slot_quiet::other_slots_quiet(root, "profile_1", self.started_ms)
             }),
+            badge_shown_ms: self
+                .popup_badge_since
+                .filter(|_| self.visible && self.popup_view && screen == "popup")
+                .map(|t| t.elapsed().as_millis()),
         });
+        let popup_badge_ms = self
+            .popup_badge_since
+            .filter(|_| self.visible && self.popup_view && screen == "popup")
+            .map(|t| t.elapsed().as_millis());
         let popup_fields = format!(
-            ",\"popup_dismiss_ok\":{},\"popup_blockers\":[{}],\"popup_streak\":{},\"popup_since_ms\":{},\"popup_button\":{}",
+            ",\"popup_dismiss_ok\":{},\"popup_blockers\":[{}],\"popup_badge_ms\":{},\"popup_streak\":{},\"popup_since_ms\":{},\"popup_button\":{}",
             pblock.is_empty(),
             pblock
                 .iter()
                 .map(|b| format!("\"{b}\""))
                 .collect::<Vec<_>>()
                 .join(","),
+            popup_badge_ms.map_or("null".into(), |v| v.to_string()),
             self.popup.streak(),
             self.popup
                 .since_ms()
@@ -1225,6 +1237,25 @@ impl Session {
             self.model = dd_app::advice::popup_model(r.popup_button);
             self.popup_view = true;
             self.visible = true;
+            // The badge is drawn only for a verified position (anchors
+            // flagged unverified are never drawn).
+            let drawn = r.popup_button.is_some_and(|b| {
+                dd_ui::clickables::popup_dismiss_targets().iter().any(|k| {
+                    k.verified
+                        && k.id
+                            == match b {
+                                screen::PopupButton::Close => dd_ui::AnchorId::PopupDismissClose,
+                                screen::PopupButton::BottomCentre => {
+                                    dd_ui::AnchorId::PopupDismissContinue
+                                }
+                            }
+                })
+            });
+            if drawn {
+                self.popup_badge_since.get_or_insert_with(Instant::now);
+            } else {
+                self.popup_badge_since = None;
+            }
             let line = format!(
                 "{{\"kind\":\"popup\",\"unix_ms\":{},\"button\":{}}}",
                 unix_ms(),
@@ -1235,6 +1266,7 @@ impl Session {
             return true;
         }
         self.popup_view = false;
+        self.popup_badge_since = None;
         // Only HP bars moved (animations, hit flashes): re-advise at most
         // once a second; a new actor, selected skill or context is
         // advised at once (log volume and CPU, play-test).
@@ -1773,6 +1805,9 @@ fn read_png(files: impl Iterator<Item = String>) -> ExitCode {
                 };
                 let t = Instant::now();
                 let r = screen::read(&frame);
+                if let Some(m) = screen::popup_measures(&frame) {
+                    println!("{f}: popup probes {m:?} -> popup {}", m.is_popup());
+                }
                 println!(
                     "{f}: {} actor {:?} selected {:?}{} heroes {:?} enemies {:?} ({:.2} ms)",
                     r.context.name(),

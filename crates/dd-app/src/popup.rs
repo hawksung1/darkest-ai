@@ -11,6 +11,8 @@ pub const POPUP_IDENTITY_WINDOW_MS: u128 = 10 * 60 * 1000;
 pub const POPUP_EXPIRES_MS: u128 = 1_798_210_800_000;
 /// Advisor uptime before any popup click.
 pub const POPUP_MIN_UPTIME_MS: u128 = 30_000;
+/// The popup badge must have been on screen this long before a click.
+pub const POPUP_BADGE_MIN_MS: u128 = 1_000;
 
 /// Consecutive popup readings and the popup episode they belong to. An
 /// episode ends only when a fresh reading positively shows another screen
@@ -59,6 +61,9 @@ pub struct PopupGate {
     pub last_slot_live_ms: Option<u128>,
     pub slot_root_detected: bool,
     pub other_slots_quiet: bool,
+    /// How long the dismiss button's badge has been drawn (`None`: not
+    /// shown). Every click must have its badge shown before it is sent.
+    pub badge_shown_ms: Option<u128>,
 }
 
 /// Every failed condition by name (empty = open). Reporting only.
@@ -83,6 +88,10 @@ pub fn popup_dismiss_blockers(g: &PopupGate) -> Vec<&'static str> {
     );
     need(g.slot_root_detected, "save_folder_not_detected");
     need(g.other_slots_quiet, "other_slots_not_quiet");
+    need(
+        g.badge_shown_ms.is_some_and(|m| m >= POPUP_BADGE_MIN_MS),
+        "badge_not_shown",
+    );
     out
 }
 
@@ -102,6 +111,7 @@ mod tests {
             last_slot_live_ms: Some(1_000_000_000_000 - 60_000),
             slot_root_detected: true,
             other_slots_quiet: true,
+            badge_shown_ms: Some(1_000),
         }
     }
 
@@ -110,7 +120,13 @@ mod tests {
         assert!(popup_dismiss_blockers(&open()).is_empty());
         type Mutation = (&'static str, Box<dyn Fn(&mut PopupGate)>);
         let cases: Vec<Mutation> = vec![
-            ("expired", Box::new(|g| g.now_ms = POPUP_EXPIRES_MS)),
+            (
+                "expired",
+                Box::new(|g| {
+                    g.now_ms = POPUP_EXPIRES_MS;
+                    g.last_slot_live_ms = Some(g.now_ms - 1);
+                }),
+            ),
             ("not_profile_1", Box::new(|g| g.profile = Some(0))),
             ("not_profile_1", Box::new(|g| g.profile = None)),
             ("uptime", Box::new(|g| g.uptime_ms = 29_999)),
