@@ -319,9 +319,8 @@ mod tests {
     #[test]
     fn korean_labels_read_as_win_rate() {
         let ko = Catalog::for_locale("ko");
-        assert_eq!(ko.tr(&"scope-fight".into()), "전투 승률");
-        assert_eq!(ko.tr(&"hud-actions-hint-win".into()), "선택 시 승률 %");
-        assert_eq!(ko.tr(&"hud-actions-hint-hp".into()), "선택 시 파티 HP 손실");
+        assert_eq!(ko.tr(&"headline-expedition".into()), "원정 승률");
+        assert_eq!(ko.tr(&"hud-actions-hint-best".into()), "지금 누를 확률");
         assert!(ko.needs_hangul());
         assert!(!Catalog::english().needs_hangul());
     }
@@ -344,11 +343,26 @@ mod tests {
     fn fallback_chain_locale_then_english_then_key() {
         let ko = Catalog::for_locale("ko-KR");
         assert_eq!(ko.locale(), "ko");
-        assert_eq!(ko.tr(&"scope-fight".into()), "전투 승률");
+        assert_eq!(ko.tr(&"headline-campaign".into()), "캠페인 승률");
         assert_eq!(ko.tr(&"action-pass".into()), "턴 넘기기");
         // Unknown everywhere: the key.
         assert_eq!(ko.tr(&"no-such-key".into()), "no-such-key");
         assert!(!ko.has("no-such-key"));
         assert_eq!(Catalog::for_locale("xx").locale(), "en");
+    }
+
+    /// D-068: no catalog value says "fight" (en) or "전투" (ko), except the
+    /// keys in `ALLOWED` ("combat-level value" is a source line, not a score
+    /// label). Every other key is scanned, so new strings are covered.
+    #[test]
+    fn score_labels_never_say_fight() {
+        for (src, bad) in [(EN_FTL, "fight"), (KO_FTL, "전투")] {
+            for (k, v) in messages(src) {
+                const ALLOWED: &[&str] = &["source-combat-value"];
+                if !ALLOWED.contains(&k.as_str()) {
+                    assert!(!v.to_lowercase().contains(bad), "{k} = {v}");
+                }
+            }
+        }
     }
 }

@@ -5,32 +5,34 @@
 # see docs/design/dd-hud.md section 7.
 
 hud-title = DD-Advisor
-hud-section-win = 승리 확률
+hud-section-headline = 클리어 승률
+headline-expedition = 원정 승률
+headline-campaign = 캠페인 승률
 hud-section-actions = 추천 행동
 hud-actions-hint = 정책 확률 %
 hud-actions-hint-rule = 규칙 점수
 hud-actions-hint-rank = 순위만 표시
-hud-actions-hint-win = 선택 시 승률 %
-hud-actions-hint-hp = 선택 시 파티 HP 손실
-hud-hp-lost = -{ $value }% HP
-hud-pct-neg = -{ $value }%
+hud-actions-hint-best = 지금 누를 확률
 hud-actions-empty = 가능한 행동 없음
 hud-pct = { $value }%
 hud-pct-above = >{ $value }%
 hud-pct-below = <{ $value }%
+hud-pct-other = 기타: { $value }%
 hud-score = { $value }
 
-scope-fight = 전투 승률
 scope-expedition = 원정 승률
 scope-campaign = 캠페인 승률
 
 win-na = 알 수 없음
+headline-na-expedition = 해당 없음: 원정 시뮬레이션 없음
+headline-na-campaign = 해당 없음: 캠페인 시뮬레이션 없음
 badge-uncalibrated = 미보정
 source-value-head = 가치 헤드
 source-sim-rollout = 시뮬레이션 { $n }회, { $policy } 정책
 source-sim-rollout-invalid = 시뮬레이션 { $n }회 중 { $invalid }회 무효(정지 또는 실패), { $policy } 정책
 source-ci = 95% 신뢰구간 { $low }–{ $high }%
 source-sample = 샘플 데이터
+source-combat-value = 전투 단위 평가, 시뮬레이션 { $n }회
 
 action-skill = { $skill }
 action-skill-target = { $skill } → { $rank }번 위치
@@ -55,16 +57,20 @@ mode-auto = 자동 플레이
 mode-stopped = 정지됨
 
 note-save-only = 세이브 기반 조언만 제공 (화면 인식 없음)
-note-demo = 데모: 가상 전투, 규칙형 AI
+note-demo = 데모: 가상 장면, 규칙형 AI
 note-demo-anchors = 데모 강조 위치 (보정되지 않음)
 live-actor = 현재 턴: { $class } ({ $rank }번 위치)
-live-not-in-battle = 전투 중 아님: 전투를 기다리는 중
+live-not-in-battle = 교전 중 아님: 교전을 기다리는 중
 live-waiting = 몬스터 턴: 다음 세이브를 기다리는 중
 live-hero-stunned = 행동 영웅이 기절함: 이번 턴은 선택 불가
 live-unreadable = 세이브 상태를 읽을 수 없어 조언 불가 (로그 확인)
 live-plan-two = 계획: { $first } → { $second }
 live-plan-one = 계획: { $first }
-live-saturated = 승률이 모두 비슷함: 대신 파티 HP 손실을 표시
+live-plan-two-pct = 계획: { $first } → { $second } ({ $pct }%)
+live-plan-one-pct = 계획: { $first } ({ $pct }%)
+live-near-tie = 선택지가 거의 비슷함
+live-estimate-invalid = 일부 행동은 시뮬레이션할 수 없어 n/a로 표시됨
+live-switch-sums = 다른 스킬은 해당 스킬의 전체 확률을 표시
 live-badge-unconfirmed = 최선의 클릭({ $clickable })을 표시하지 않음: 위치 미확인
 live-simplified-short = 단순화된 시뮬레이션: 버프, 쿨다운, 지속 피해 미반영
 note-emergency-stop = 긴급 정지: 모든 자동화 중단
@@ -91,3 +97,8 @@ hotkey-assist-mode = 자동 플레이 켜기/끄기 (F10, 켜려면 F9 필요)
 hotkey-move-overlay = HUD 패널 이동 (F7)
 hotkey-confirm = 한 단계씩: 추천 행동을 한 번 확인하고 실행 (F9)
 hotkey-emergency-stop = 긴급 정지
+
+setting-headline = 상단 수치
+setting-headline-both = 둘 다
+setting-headline-expedition = 원정만
+setting-headline-campaign = 캠페인만

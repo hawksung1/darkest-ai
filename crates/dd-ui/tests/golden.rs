@@ -178,8 +178,10 @@ fn small_content_changes_fail_the_golden_comparison() {
     use dd_ui::AssistMode;
     type Mutation = (&'static str, fn(&mut HudModel));
     let mutations: &[Mutation] = &[
-        ("top action 46% -> 47%", |m| m.actions[0].prob = Some(0.47)),
-        ("fight 83% -> 84%", |m| m.win[0].p = Some(0.84)),
+        ("top action 46% -> 47%", |m| m.actions[0].pct = Some(47)),
+        ("headline expedition n/a -> 84%", |m| {
+            m.win[0].p = Some(0.84)
+        }),
         ("rows 6 and 7 swapped", |m| m.actions.swap(5, 6)),
         ("mode pill Advice -> Auto-play", |m| {
             m.mode = AssistMode::Auto
@@ -333,9 +335,10 @@ fn ko_sample_hud_texts_match_golden() {
         .replace("\r\n", "\n");
     assert_eq!(got, want);
     for s in [
-        "전투 승률",
+        "클리어 승률",
         "원정 승률",
         "캠페인 승률",
+        "해당 없음: 원정 시뮬레이션 없음",
         "추천 행동",
         "미보정",
     ] {
@@ -354,8 +357,7 @@ fn ko_hints_for_every_score_kind() {
         (ScoreKind::Probability, "정책 확률 %"),
         (ScoreKind::RuleScore, "규칙 점수"),
         (ScoreKind::RankOnly, "순위만 표시"),
-        (ScoreKind::WinIfChosen, "선택 시 승률 %"),
-        (ScoreKind::HpLostIfChosen, "선택 시 파티 HP 손실"),
+        (ScoreKind::BestPress, "지금 누를 확률"),
     ];
     for (kind, label) in want {
         let mut m = HudModel::sample();
@@ -373,8 +375,8 @@ fn ko_hints_for_every_score_kind() {
 fn ko_scope_labels_fit_the_label_column() {
     let cat = Catalog::for_locale("ko");
     let px = (14.0f32 * 0.85).round();
-    let label_w = 92.0 * 0.85 - 4.0 * 0.85;
-    for key in ["scope-fight", "scope-expedition", "scope-campaign"] {
+    let label_w = 112.0 * 0.85 - 4.0 * 0.85;
+    for key in ["headline-expedition", "headline-campaign"] {
         let s = cat.tr(&key.into());
         let em = s.chars().filter(|c| *c != ' ').count() as f32 * px + 0.4 * px;
         assert!(em <= label_w, "{key}: {s} needs ~{em}px of {label_w}px");
@@ -402,7 +404,7 @@ fn ko_hud_uses_a_system_hangul_font_when_present() {
     assert_eq!(fonts.pick('전', dd_ui::text::Weight::Regular), 2);
     let sc = ko_scene(&HudModel::sample(), &fonts, 1280, 720);
     let t = texts(&sc);
-    assert!(t.contains("전투 승률"), "{t}");
+    assert!(t.contains("원정 승률"), "{t}");
     assert!(!t.lines().any(|l| l.ends_with("승률…")), "{t}");
     let pm = Renderer::new(fonts).render(&sc).expect("pixmap");
     assert!(pm.pixels().iter().any(|p| p.alpha() > 128));

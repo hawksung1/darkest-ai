@@ -17,6 +17,7 @@ pub mod i18n;
 pub mod layout;
 pub mod model;
 pub mod render;
+pub mod settings;
 pub mod text;
 #[cfg(any(windows, feature = "win32-typecheck"))]
 pub mod win32;
@@ -28,8 +29,11 @@ pub use control::{
 };
 pub use i18n::{Catalog, Message};
 pub use layout::{Corner, LayoutOptions, Scene, layout};
-pub use model::{EstimateSource, HudAction, HudModel, Scope, ScoreKind, ValueKind, WinEstimate};
+pub use model::{
+    EstimateSource, HeadlineScopes, HudAction, HudModel, Scope, ScoreKind, ValueKind, WinEstimate,
+};
 pub use render::{Renderer, to_bgra_premultiplied};
+pub use settings::Settings;
 pub use text::FontSet;
 
 /// Lays out and renders `model` in one call (premultiplied RGBA pixmap of
