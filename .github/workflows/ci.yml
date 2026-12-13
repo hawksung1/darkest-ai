@@ -134,6 +134,21 @@ jobs:
       - if: matrix.os == 'windows-latest'
         shell: pwsh
         run: Get-FileHash target/release/*.exe -Algorithm SHA256 | Format-Table -AutoSize Hash, Path | Out-String -Width 300
+      # Dry run of the release packaging (scripts/package-windows.ps1): same
+      # zip layout as a release, SHA-256 printed into this log.
+      - if: matrix.os == 'windows-latest'
+        name: Package release zip (dry run)
+        shell: pwsh
+        run: ./scripts/package-windows.ps1 -Version 0.0.0-ci
+      - if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-zip
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
       - if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v4
         with:

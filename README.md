@@ -1,147 +1,167 @@
 # DD-Advisor
 
-An AI that reads Darkest Dungeon 1 (DD1), gives advice, and can play the whole game on its own (town management, dungeons and combat), with the long-term goal of finishing the game.
-The overall idea is inspired by [spire-advisor](https://github.com/YuuLuo/spire-advisor).
+A read-only advisor for Darkest Dungeon 1 (DD1) on Windows. While you fight on a spare save slot, it shows a small click-through panel over the game with ranked suggestions for the current turn and an estimated chance to win the fight. The overall idea is inspired by [spire-advisor](https://github.com/YuuLuo/spire-advisor).
 
-> **Status: design phase (Phase 0).** There is no usable release yet. The user guide below describes the **planned** behavior. Every item marked **(planned)** is not implemented. Do not expect any of it to work today.
+The long-term goal is a program that plays the whole game (`docs/roadmap.md`). **That is not what you get today.** This guide describes what the shipped `dd-advisor.exe` really does now.
 
-Design docs: `docs/design.md`, `docs/roadmap.md`, `docs/adr/0001-language-and-architecture.md`, `docs/phase0-recon.md`.
+## Status (read this first)
 
-## How it works (planned)
+Every statement below comes from the code in this repository or from the live play-test notes in `docs/research/advice-mode-playtest.md`. Nothing here has been checked on more than one PC.
 
-```
-DD1 (unmodified) --save files (read-only copies)--> StateSource --> Observation
-                 --screen capture------------------>                  |
-                                                                       v
-             Overlay (advice) <-- RankedActions <-- legal-action filter <-- Brain (rules / local model)
-             Actuator (auto-play, mouse/keyboard input) <-- safety gate <--'
-```
-
-Design commitments (planned, not yet implemented):
-- One Windows program (`dd-advisor.exe`, written in Rust). Nothing is injected into the game, and no game file is changed (the optional memory reader only reads).
-- All decisions run locally on your CPU. No internet connection or API key is needed. An LLM is an optional extra that is off by default; the tool never stores an API key.
-- An on-screen HUD like spire-advisor's: a box with the top suggested actions and their percentages, a win-probability readout, and highlights on the game screen showing what to click.
-
----
-
-## User guide
-
-### 1. Requirements (planned)
-- Windows 10 version 1903 (build 18362) or later, or Windows 11, 64-bit. Screen capture uses the Windows Graphics Capture API, which needs 1903+ for capturing a single window. On Windows 10 a yellow border around the captured game window is shown while capture runs; Windows 10 does not let the tool turn it off.
-- Darkest Dungeon (DD1) **installed through Steam**. Other stores and other platforms are not supported. DD1 is single-player; the tool does not touch any online feature.
-- Graphics settings: the goal is to support windowed, borderless windowed and fullscreen, resolutions from 720p up to 4K, aspect ratios 4:3, 16:9, 16:10 and 21:9, Windows display scaling, and multiple monitors. **None of these is tested with DD1 yet.** Advice from save files works with any graphics setting. In-game highlights and auto-play need screen capture and the overlay; if they do not work in your setup (most likely in exclusive fullscreen), the tool shows its advice in a separate window instead. Borderless windowed is the recommended setting.
-- No Python, Java, .NET or Rust installation is needed. The tool ships as a single exe (plus model files).
-- Any game language should work. The tool identifies game content by internal IDs, not by on-screen text. The tool's own interface is in English for now; more languages can be added later.
-
-### 2. Before you start: back up your saves (do this now)
-DD1 has permadeath and autosaves, so a mistake by the auto-player cannot be undone in game (dead heroes stay dead). Before you use auto-play, **copy your whole save folder somewhere safe**, and **try auto-play on a spare save slot (a new campaign) first**, not on your main campaign:
-
-```
-<Steam folder>\userdata\<your Steam ID>\262060\remote\
-```
-(`262060` is DD1's Steam app ID. Each `profile_N` folder is one save slot.)
-
-The tool will also make its own timestamped backups when auto-play starts and after each expedition (planned). These backups go into the tool's own data folder, never into the game folder. Keep your manual backup anyway.
-
-Steam Cloud syncs this folder. If you ever restore a backup, close the game and Steam first, and when Steam asks which copy to keep (local or cloud), choose the local files; or turn off Steam Cloud for Darkest Dungeon before restoring (Steam: right-click the game, Properties, General). Otherwise Steam may overwrite the restored files. Copy a backup only while the game is closed, so the copy is not taken in the middle of a save.
-
-### 3. Install (planned)
-1. Download the latest release zip from the project's Releases page (none exists yet).
-2. Extract it to any folder you can write to, for example `C:\Tools\dd-advisor\`. No installer and no admin rights are needed.
-3. Run `dd-advisor.exe`. If Windows SmartScreen warns about an unknown publisher, check that you downloaded the file from the official Releases page before you continue.
-
-To uninstall, delete the folder and the data folder from section 5.
-
-Live-state sources (planned, `docs/research/memory-reading.md`): the tool reads the game's state in the fastest way that currently checks out and shows which one is active: (1) a **read-only** memory reader (`dd-memscan.exe` in the same zip; it only reads the game's memory, never writes, injects or hooks anything), (2) the screen, (3) the save files. Only the current Steam build of DD1 is guaranteed for (1); (2) and (3) work on every build.
-Antivirus note: a program that reads another program's memory can be flagged by antivirus software as a false positive. The source code is open, every release file's SHA-256 is published with the release and in the CI log, and you can delete `dd-memscan.exe` to run without it (screen and saves still work). Report false positives to your antivirus vendor.
-
-### 4. Finding the game and saves (planned)
-On first start, the tool looks for the game automatically:
-1. It reads the Steam install path from the Windows registry.
-2. It reads Steam's library list (`steamapps\libraryfolders.vdf`) to find the library that contains app `262060`. This covers games installed on another drive, for example `D:\SteamLibrary\steamapps\common\DarkestDungeon`.
-3. It finds your save folder under `<Steam folder>\userdata\<ID>\262060\remote\`. If there is more than one Steam account or save slot, it asks which one to use.
-
-If detection fails, or picks the wrong folder, set the paths by hand in the config file:
-
-```toml
-# config.toml  (planned format, keys may change)
-[paths]
-game_dir = 'D:\SteamLibrary\steamapps\common\DarkestDungeon'
-save_dir = 'C:\Program Files (x86)\Steam\userdata\12345678\262060\remote\profile_1'   # a spare slot; profile_0 is always refused
-```
-
-### 5. Config and data locations (planned)
-| What | Where |
+| Area | State |
 |---|---|
-| Config file | `%APPDATA%\dd-advisor\config.toml` |
-| Logs, save backups, collected play logs | `%LOCALAPPDATA%\dd-advisor\` |
-| Portable mode | If a `config.toml` exists next to `dd-advisor.exe`, that one is used instead |
+| Advice in a battle | Works in the live tests: the panel shows ranked skill/target suggestions for the acting hero. Tested only with DD1 build 28385, windowed, 1280x720 client area, Korean UI, spare slot `profile_1`, on the developers' PC. |
+| Advice outside a battle | None. The panel hides when the battle screen is not on screen (town, dungeon corridors, loot window, popups). |
+| Speed | Measured in the live tests: from the start of a hero's turn to the advice on screen, median 73 ms, maximum 0.50 s, 9 turns. The target for milestone M1 (3 s at p95 over at least 20 turns) is **not yet met by evidence**: the 20-turn sample was not reached. Details: `docs/research/advice-mode-playtest.md`. |
+| Win probabilities | **Uncalibrated.** They come from a simplified fight simulator (200 random playouts per action by default) that does not read buffs, cooldowns or damage over time. The HUD says "uncalibrated" and labels the Brain as "rule Brain" / "heuristic". Treat the numbers as a ranking aid, not as odds. Values the tool cannot read are shown as "n/a". |
+| Auto-play | **Not part of `dd-advisor.exe`.** The shipped program never sends a click or a key press. The hotkeys listed in the source (F7 to F11, emergency stop) are not registered by it. A set of PowerShell helper scripts in `tools/pc-helpers/` has sent single mouse clicks during developer play-tests; they are not in the release zip, are not needed by you, and some of their permissions expire on 2026-12-26 (`docs/decision-log.md`, D-061 to D-067). |
+| Other screen setups | Borderless windowed, exclusive fullscreen, other resolutions and other aspect ratios are **untested**. A client area that is not 16:9 is not read at all. Other 16:9 sizes are read, but no highlight boxes are drawn on them. |
+| Releases | No release or git tag exists yet. The zip described below is built by `.github/workflows/release.yml` when a tag `vX.Y.Z` is pushed, and CI uploads a dry-run zip of every build (artifact `windows-release-zip`). |
 
-The tool only writes inside these folders. It never writes to the game folder or the Steam save folder.
+## What you need
 
-### 6. Running it (planned)
-1. Start Darkest Dungeon from Steam and load your save.
-2. Start `dd-advisor.exe`. A tray icon appears and the overlay attaches to the game window.
-3. Advice mode is on by default. Auto-play is always **off** at start.
+- Windows, 64-bit. Only the developers' own PC has been used so far; other Windows versions are untested.
+- Darkest Dungeon (DD1) installed through Steam. Steam installs are found automatically (registry plus `libraryfolders.vdf`); if that fails, pass `--game-dir "<folder>"` or set the environment variable `DD_GAME_DIR`.
+- The game in **windowed mode with a 1280x720 client area** (set the game's resolution to 1280x720 and turn fullscreen off). This is the only setup that has been tested.
+- A **spare save slot**: a new campaign in a slot that is not your real one (see "Which save slot is read").
+- No Python, Java, .NET, Rust or administrator rights are needed. Nothing is installed; there is no installer.
+- No internet connection or account is needed. Everything runs locally.
 
-What you see (planned): a box over the game listing the top suggested actions (up to 8) with a percentage each, a small always-visible panel with the estimated chance to win the current fight or expedition, and highlights on the game screen (skill, target, room, item or town action). Numbers marked "uncalibrated" have not yet been checked against real games; do not rely on them. If the overlay cannot be shown in your graphics setup, the same advice appears in a separate window (put it on a second monitor or next to the game).
+## Quick start (5 steps)
 
-Optional: play-log collection. If you agree, the tool records (state, your action, result) from advice mode to your local data folder to help improve the model. It is off until you opt in, and nothing is uploaded.
+1. Download `dd-advisor-X.Y.Z-windows-x64.zip` and `SHA256SUMS.txt` from the project's Releases page. Compare the hash: in PowerShell, `Get-FileHash .\dd-advisor-X.Y.Z-windows-x64.zip -Algorithm SHA256` must print the same value as the zip's line in `SHA256SUMS.txt` (the CI log of the release run prints it too).
+2. Extract the zip to a folder you can write to, for example `C:\Tools\dd-advisor\`. The advisor writes its logs next to the exe (`logs\advice\`), so do not put it in `Program Files`, the Steam folder or the game folder. Windows SmartScreen may warn about an unknown publisher because the exe is not signed.
+3. In DD1: set windowed 1280x720, load your **spare** slot and enter a battle. (Start the game first: the overlay needs a running game window.)
+4. Open PowerShell in the extracted folder (the one that holds `dd-advisor.exe`) and run:
+   ```
+   .\dd-advisor.exe advise --save-dir "C:\Program Files (x86)\Steam\userdata\<your Steam ID>\262060\remote\profile_1" --overlay
+   ```
+   Replace the path with your own Steam library and your spare slot's `profile_N` folder. Double-clicking `dd-advisor.exe` only prints the usage text and exits.
+5. The panel appears over the game window while a battle is on screen. It follows the window and does not take clicks or keyboard focus. Stop the advisor with Ctrl+C in its window, or let it end after `--seconds` (default 900, that is 15 minutes; use `--seconds 5400` for a longer session).
 
-### 7. Hotkeys: advice, auto-play and emergency stop (planned, default keys may change)
-| Action | Default key |
+To uninstall, delete the extracted folder. Nothing else was installed or written anywhere (see "What it writes").
+
+### Files in the zip
+
+| File | What it is |
 |---|---|
-| HUD (advice overlay) on/off | `Ctrl+Shift+H` |
-| Single-step: run exactly one suggested action | `Ctrl+Shift+S` |
-| Auto-play on/off | `Ctrl+Shift+A` |
-| Confirm an action that cannot be undone | `Ctrl+Shift+Enter` |
-| Settings | `Ctrl+Shift+O` (or the tray icon) |
-| **Emergency stop** (stops all input immediately and releases any held key or mouse button) | `Pause/Break`, or `Ctrl+Shift+Backspace` on laptops without a Pause key |
+| `dd-advisor.exe` | The advisor. This is the one you run (`dd-advisor.exe advise ...`). |
+| `dd-hud-demo.exe` | Shows a sample panel on made-up data for 10 seconds and writes `dd-hud-demo.png`. Reads nothing from your game or saves, sends no input. Useful to see whether an overlay shows on your PC at all. |
+| `dd-data-check.exe`, `dd-save-dump.exe` | Developer check tools (`docs/windows-verification.md`). Not needed for play. |
+| `README.md`, `CHANGELOG.md`, `docs/windows-verification.md` | Documentation. |
+| `LICENSE*`, `THIRD-PARTY-NOTICES.txt`, `licenses\` | License texts and the third-party notices (Inter font under the SIL OFL 1.1, the vendored save decoder, the list of Rust dependencies and their licenses). |
 
-Auto-play modes (planned):
-- **Single-step mode**: the tool does one action each time you press the step key. Use this first.
-- **Continuous mode**: the tool plays on its own until you stop it.
+`dd-memscan.exe` (below) is **not** in the release zip. No game files or game assets are in the zip.
 
-Safety rules that are always active in auto-play (planned):
-- Moving your mouse or pressing a key pauses auto-play at once.
-- If the game window loses focus, or the screen does not look like what the tool expects, it stops instead of guessing.
-- Actions that cannot be undone (dismissing a hero, selling items, large spending, permanent upgrades, retreating from an expedition, entering a boss or final dungeon, risky curio interactions) ask you to confirm first. This is the default setting, and it is active from the first version that can play on its own.
-- There is a limit on how fast it clicks, and on how much gold it can spend per session.
+## Command line
 
-### 8. Troubleshooting (planned)
+```
+dd-advisor.exe advise (--save-dir DIR | --once DIR) [options]
+dd-advisor.exe read-png FILE...      (developer: run the screen reader on screenshots)
+dd-advisor.exe --version
+```
+
+Exactly one of `--save-dir` and `--once` is required. These options are the ones the program accepts (checked against `crates/dd-app/src/main.rs`):
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--save-dir DIR` | Spare save slot to watch (a `profile_N` folder). Read-only. `profile_0` is refused. | none |
+| `--once DIR` | Advise the save files in DIR once and exit (for a copy of a slot; offline testing). | none |
+| `--game-dir DIR` | Game install folder (read-only). | `DD_GAME_DIR`, else Steam detection |
+| `--out-dir DIR` | Where `advice.jsonl` and `frames\` are written. Refused if it is inside the save or game folders, contains `..`, or is inside a git working tree outside a `logs` folder. | `logs\advice` next to the exe |
+| `--seconds N` | How long to watch, then exit. | 900 |
+| `--rollouts N` | Simulator playouts per action for the win probability. | 200 |
+| `--size WxH` | Size of the PNG frames (64 to 16384 each). | 1280x720 |
+| `--no-png` | Do not write PNG frames. | PNGs on |
+| `--settle-ms N` | Wait until the save files have been unchanged this long before reading. | 250 |
+| `--overlay` | Windows: show the panel over the game window (click-through). Needs the game running. Without it you get only the log and PNG frames. | off |
+| `--hide-in-background` | Hide the overlay while another window is in front of the game. | off (the panel stays over the game; it hides only when the game is minimized or closed) |
+| `--show-in-background` | Accepted by the program but missing from its `--help` text: keep the overlay visible while another window is in front. Only matters together with `--capture-in-background`. | |
+| `--no-screen` | With `--overlay`: do not read the game screen; advice comes from the save files only (slower, shows a "saves only" note). | screen is read |
+| `--capture-in-background` | **Experiment (D-063).** Also read the game's own window while another window is in front of it (uses `PrintWindow` on the game window; never falls back to copying the screen area). Implies `--hide-in-background` unless you also pass `--show-in-background`. Without this flag the screen is read only while the game is the active window. | off |
+| `--dump-frames N` | Calibration: save every Nth captured **game** frame as a PNG under `OUT\capture`. These contain game graphics and stay on your PC. Limited to 300 frames per run. | off |
+| `--locale TAG` | Language of the panel text. Only `en` is complete; `ko` is a stub that falls back to English per missing entry. | `en` |
+| `-h`, `--help` | Print the usage text. | |
+
+A bad argument prints an error plus the usage text and exits with code 2.
+
+### `dd-memscan` (research tool, optional)
+
+`dd-memscan.exe locate --save-dir DIR [--cap-mb N] [--seconds N] [--out FILE] [--use-locator yes]` is a separate research program that looks for where the running game keeps the party's hit points in memory, to measure whether memory would show HP earlier than the save file. It only **reads** the memory of the one process whose image is DD1's exe in the detected Steam install; it never writes, injects or hooks anything. `dd-advisor.exe` does not use it and works fully without it. Do not run it for normal play. It is built by CI and is in the CI artifact `windows-tools`, not in the release zip. Because it reads another program's memory, some antivirus programs may flag it; the source is in `crates/dd-memscan/`, and CI prints the SHA-256 of every exe it builds.
+
+## Which save slot is read
+
+- You choose it with `--save-dir`. It must be a spare slot: a `profile_N` folder inside `<Steam>\userdata\<your Steam ID>\262060\remote\`, where `262060` is DD1's Steam app ID. Create the spare slot by starting a new campaign in an empty slot in the game.
+- `profile_0` is always refused, by folder name and by where the folder really points (links, junctions and similar are checked). It is treated as your real campaign. Only `profile_1` has been used in live tests.
+- Three files of that slot are read, read-only: `persist.raid.json` (the battle), `persist.roster.json` (heroes) and `persist.game.json` (campaign mode, used for monster HP scaling). The game writes these only at certain moments, so a fresh save may take a moment to appear; the advisor waits until the files have been quiet for `--settle-ms`.
+- Back up your save folder anyway before you try any new tool. Copy it while the game is closed. Steam Cloud syncs this folder, so if you ever restore a backup, close the game and Steam first, and choose the local files if Steam asks which copy to keep.
+
+## What it never touches
+
+- It never writes to the game folder or to any save folder, and it refuses an `--out-dir` inside them.
+- It never opens or reads the contents of `profile_0`. For a safety check it does look at the **names and modification times** of the files in the other slot folders (including `profile_0`), never their contents (`crates/dd-app/src/slot_quiet.rs`).
+- It sends no mouse or keyboard input, injects nothing into the game and does not change the window focus, size or position. The overlay is its own transparent window that takes no clicks and no focus.
+- It does not use the internet and uploads nothing. The game's data files are read from the install folder (read-only) to know skills, monsters and rules.
+- By default the overlay is visible in screenshots and recordings (capture exclusion is off).
+
+## What it writes
+
+Everything goes to `--out-dir` (default `logs\advice` next to the exe): `advice.jsonl` (one line per decision plus a status line every 2 seconds), `frames\` (rendered advice frames as PNG, unless `--no-png`), and `capture\` only if you pass `--dump-frames`. The files contain no save files, but the log lines contain your heroes' classes and HP, so look at them before you post them anywhere. Delete the `logs` folder at any time.
+
+## The STOP file
+
+`%USERPROFILE%\dd-watch\STOP` (a file named `STOP` in a folder `dd-watch` in your user profile) is the kill switch of the **developer PowerShell helper scripts** in `tools/pc-helpers/`: while it exists, every one of those helpers refuses to send input. `dd-advisor.exe` does not read it, because `dd-advisor.exe` has no input to stop. If you ever run those helper scripts (you do not need to), create the file to halt them and delete it to allow input again. Stopping the advisor itself: Ctrl+C in its window, or close the window.
+
+## First-run checklist
+
+1. The zip hash equals the line in `SHA256SUMS.txt`.
+2. The game runs windowed, client area 1280x720.
+3. You loaded a spare slot (not `profile_0`) and the path in `--save-dir` ends in that slot's `profile_N`.
+4. You started the game before the advisor, and only one DD1 is running.
+5. `dd-advisor.exe advise ...` prints `watching <folder> for 900 s (read-only); log ...` and no error.
+6. Enter a battle. Within a second or two of a hero's turn starting you should see the panel with "Recommended actions". Between battles, in the loot window and under popups it is hidden by design.
+7. Still nothing? Run `.\dd-hud-demo.exe`. If that panel shows over your desktop, the overlay works on your PC and the problem is the game state; if not, tell us (see below).
+
+## Troubleshooting
+
 | Problem | What to try |
 |---|---|
-| "Game not found" | Set `game_dir` in `config.toml` (section 4). |
-| "Save folder not found" or wrong slot | Set `save_dir` to the right `profile_N` folder. |
-| Overlay does not show (often in fullscreen) | Switch the game to borderless windowed (recommended) or windowed. Or use the separate advice window on a second monitor or next to the game; advice from save files still works. Turn off other overlays to test. |
-| Highlights are in the wrong place, or the tool says "calibration needed" | Happens after you change resolution, aspect ratio, Windows display scaling or monitor. Let the tool recalibrate (settings, "Calibrate"), keep the whole game window on one monitor, and do not move or resize it during auto-play. Please report your resolution, aspect ratio, scaling and display mode if it keeps failing. |
-| Auto-play is greyed out in my graphics setup | Auto-play is enabled only for setups that have been tested. Use borderless windowed, or use advice mode. |
-| Auto-play clicks do nothing | The game may be running as administrator. Run both the game and the tool normally, **not** as administrator. This is not tested with DD1 yet. |
-| Clicks land in the wrong place | Do not resize or move the game window while auto-play is on. Check that Windows display scaling is the same as when you started, then recalibrate. |
-| Tool stops often in auto-play | This is the safety system: it stops when it is unsure. Look at the latest log in `%LOCALAPPDATA%\dd-advisor\logs\` for the reason. |
-| Something went wrong with a save | Close the game **and Steam**, then restore your manual backup (section 2) or a tool backup from `%LOCALAPPDATA%\dd-advisor\backups\`. Handle the Steam Cloud prompt as described in section 2, or Steam may overwrite the restored files. |
-| Yellow border around the game | Windows 10 shows it while a window is captured. It cannot be turned off on Windows 10. |
+| Nothing happens and usage text appears | `advise` and one of `--save-dir` / `--once` are required. Run it from PowerShell, not by double-click. |
+| `error: Darkest Dungeon was not found; pass --game-dir or set DD_GAME_DIR` | Steam detection failed. Add `--game-dir "<Steam library>\steamapps\common\DarkestDungeon"`. |
+| `error: no single running Darkest Dungeon process with a window under ...` or `Steam detection did not find Darkest Dungeon; the overlay needs it` | Start the game first, close a second copy if there is one. The overlay finds the window through the game process in the Steam install found by detection; `--game-dir` is not used for that. |
+| The save folder is refused | You pointed at `profile_0` or at a folder that is not a `profile_N` slot of a save. Use a spare slot. |
+| `--out-dir ... is inside the save or game folders` | Choose an output folder elsewhere, or leave the default. |
+| HUD not shown | (a) Not in a battle: it is hidden on purpose. (b) The game client area is not 16:9, for example a resolution change or a different window size: the screen reader returns "unknown" and the panel stays hidden. Use windowed 1280x720. (c) The game window is minimized, or another window is in front: by default the screen is only read while the game is the active window, so click the game window. (d) A popup, tip or the loot window covers the battle: the panel hides until the battle screen is back. (e) The overlay is on another monitor or the game was moved after start: it follows the window; restart the advisor if it does not. (f) The game was restarted: restart the advisor. (g) `--hide-in-background` was given. |
+| "screen unknown" / the panel says it advises from saves only | The screen could not be read (not 16:9, or not the battle screen). Advice then comes from the save files and can lag by seconds. `--no-screen` does the same on purpose. |
+| Panel is in the way of a popup button | It does not take clicks, so clicks go through to the game. If it covers something you need to read, press Alt+Tab to another window with `--hide-in-background` set, or stop the advisor. There is no key to move or hide it yet. |
+| Highlight boxes on the game are missing | They are drawn only at exactly 1280x720, and only for positions that were measured. |
+| Percentages look wrong | They are uncalibrated and come from a simplified simulator (see Status). The ranking is what to look at. |
 
-### 9. Disclaimer (planned design commitments; the tool does not exist yet)
-- This tool **will not modify** any game file, game install folder, or save file. It will read saves only through copies and read the game's data files read-only. It will not inject code into the game or read its memory.
-- It will control the game only through normal mouse and keyboard input, like a person would.
-- DD1 is single-player; the tool does not interact with any online feature.
-- Auto-play can make bad decisions, and DD1 has permadeath. Use auto-play at your own risk and keep backups.
-- This is an unofficial fan project. It is not affiliated with or endorsed by Red Hook Studios or Valve. "Darkest Dungeon" is a trademark of its owner.
+When you report a problem, send the last lines the advisor printed, your Windows version, the game's display mode and resolution, and `dd-hud-demo`'s PASTE-BACK SUMMARY (`docs/windows-verification.md`). Do not send save files or your Steam ID.
+
+## Known limits
+
+- One tested setup (see Status). Everything else is a guess until someone measures it.
+- Combat only. No town, dungeon or campaign advice.
+- The win percentage is a heuristic ranking aid (see Status).
+- Exclusive fullscreen is likely to hide the overlay (a normal desktop overlay cannot draw over exclusive fullscreen); untested.
+- Heroes' trinkets are not resolved in the simulator, and some mechanics are simplified; what is omitted is listed in the log line of the decision (`omitted`).
+- Not affiliated with or endorsed by Red Hook Studios or Valve. "Darkest Dungeon" is a trademark of its owner.
 
 ---
 
 ## Developer guide
 
-### Build and checks
-The repository is a Rust cargo workspace (ADR 0001; crates under `crates/`, layout in `CLAUDE.md`). Only placeholders and the core types exist so far. Toolchain: Rust stable via `rust-toolchain.toml` (MSRV 1.97); on Windows use the MSVC toolchain.
+The repository is a Rust cargo workspace (ADR 0001; crates under `crates/`, layout in `CLAUDE.md`). Toolchain: Rust stable via `rust-toolchain.toml` (MSRV 1.97); on Windows use the MSVC toolchain.
 
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --release -p dd-app          # shipped exe: target/release/dd-advisor.exe
-cargo run --release -p dd-train          # training tool (not shipped)
+cargo test --workspace --locked
+cargo build --release --locked -p dd-app -p dd-data -p dd-save    # target/release/dd-advisor.exe and the other tools
+cargo run --release -p dd-train                                    # training tool (not shipped)
 ```
 
-Rules that apply to all contributions (see `CLAUDE.md`): read-only access to the game and saves, every Brain output goes through the legal-action filter, unknown values stay unknown (`None`), auto-input only with emergency stop and single-step mode, and every user-visible string goes through the i18n message catalog.
+Release zip: `scripts/package-windows.ps1` (called by `.github/workflows/release.yml` on a `v*` tag, and by a dry run in `.github/workflows/ci.yml`) builds `dd-advisor-<version>-windows-x64.zip`, prints its SHA-256 and every exe's SHA-256 into the log and writes `SHA256SUMS.txt`. Release steps: `docs/releasing.md`. Demo bar: `docs/demo-readiness.md`.
+
+Rules for all contributions (see `CLAUDE.md`): read-only access to the game and saves, every Brain output goes through the legal-action filter, unknown values stay unknown (`None`), automatic input only with an emergency stop and single-step mode, and every user-visible string goes through the message catalog.
