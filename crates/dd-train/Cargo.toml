@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 dd-core.workspace = true
 dd-sim.workspace = true
+dd-plan.workspace = true
 dd-brain = { workspace = true, features = ["model"] }
 burn = { workspace = true, features = ["std", "flex", "autodiff", "optim", "rayon", "simd"] }
 rayon.workspace = true
