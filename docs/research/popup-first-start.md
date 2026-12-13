@@ -205,3 +205,10 @@ the value of N, and whether the user runs the profile-switch experiment first
   switch inside one game process that writes nothing before the popup).
   Experiment E7 in `docs/phase0-recon.md` decides whether the path may be
   enabled.
+
+## 8. Candidate: slot string in game memory (UNVERIFIED, relayed 2026-12-13)
+
+- Source: the test engineer, read-only look at the running game, relayed through the head; not reproduced by the docs team. Exe hash prefix F9D914CA1D7D9AD3.
+- Observation: the exe's `.data` holds a 15-byte slot string containing `profile_1` at module+0x2A6CF71, and the campaign-name buffer (the spare campaign name) at module+0x2A6E038. Both were stable over about 8 minutes.
+- Limits: the offsets are specific to this build. It is NOT shown that these locations change when another slot is loaded, so they are not proof of which slot is active. Heap copies of other profile names exist and prove nothing.
+- Use: this could in principle address residual risk R1 (a profile switch inside one game process that writes nothing) by giving a slot-identity signal, but only after an E7-style run shows the string follows the loaded slot after every load (first load, load after another slot, repeats). Candidate listed in E7 in `docs/phase0-recon.md`. Until then it is not used by any gate, and `POPUP_FIRST_START_LATCH` stays false.
