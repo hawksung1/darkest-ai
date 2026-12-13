@@ -27,3 +27,7 @@ Related design doc (not research): [`../design/dd-brain.md`](../design/dd-brain.
 | [dungeon-walk-measurements.md](dungeon-walk-measurements.md) | 2026-12-13 | Read-only live procedure M2-M5 for dungeon walking (map transform, knowledge, save timing, panel probe) | procedure only, not run |
 | [outofcombat-formats.md](outofcombat-formats.md) | 2026-12-13 | What `dd-data` reads from curios, traps, dungeons, campaign, loot, upgrades, inventory (generic tables; schemas unmeasured) | done (format unverified) |
 | [supply-effect-records.md](supply-effect-records.md) | 2026-12-13 | Record keys of the combat supplies' `effect:` records (relayed, format only, not run on the install) and what dd-sim does with them | done (format relayed; semantics unverified) |
+| [popup-first-start.md](popup-first-start.md) | 2026-12-13 | Popup already up when the advisor starts: why the gate stays closed, the `process_save` anchor (D-076, as built), unverified memory slot-string candidate (section 8) | done (E7 open; candidate unverified) |
+| [live-run-checklist.md](live-run-checklist.md) | 2026-12-12 | Checklist for a live run on a spare slot | done |
+
+Related design docs added 2026-12-13 (not research): [`../design/hud-scoring.md`](../design/hud-scoring.md) (D-068 HUD percent and utility), [`../design/planner.md`](../design/planner.md) (D-072 out-of-combat planner), [`../design/dungeon-walk.md`](../design/dungeon-walk.md) (D-074), [`../design/startup-slot-binding.md`](../design/startup-slot-binding.md) (D-069, proposed).
