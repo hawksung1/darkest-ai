@@ -93,7 +93,9 @@ pub enum ActionError {
     Illegal(u8),
 }
 
-/// Applies a hero action and ends the hero's turn (does not advance).
+/// Applies a hero action and ends the hero's turn (does not advance); an
+/// item use ends it only with `SimRules::item_ends_turn` [unverified]; the
+/// acting hero stays `s.actor` after a turn-keeping item use.
 pub fn apply(c: &Content, s: &mut BattleState, a: u8) -> Result<(), ActionError> {
     if s.actor == NO_SLOT || s.outcome != Outcome::Ongoing {
         return Err(ActionError::NotHeroTurn);
@@ -114,7 +116,16 @@ pub fn apply(c: &Content, s: &mut BattleState, a: u8) -> Result<(), ActionError>
         SimAction::Pass => {
             sim::add_stress(c, s, actor, c.rules.passed_turn_stress);
         }
-        SimAction::UseItem { item } => items::use_item(s, item),
+        SimAction::UseItem { item } => {
+            items::use_item(s, item);
+            if !c.rules.item_ends_turn {
+                // User-stated, not measured: the item is a separate action
+                // and the same hero acts again. The actor stays set (the
+                // caller must not advance; `env::step` checks), and the use
+                // consumed an item, so this cannot repeat forever.
+                return Ok(());
+            }
+        }
         SimAction::Retreat => {
             s.retreat_attempts = s.retreat_attempts.saturating_add(1);
             if s.rng.combat.chance(c.rules.retreat_chance) {
@@ -192,9 +203,13 @@ pub fn to_core_action(c: &Content, s: &BattleState, a: u8) -> Action {
         Some(SimAction::Pass) => Action::new("pass"),
         Some(SimAction::Retreat) => Action::new("retreat"),
         Some(SimAction::UseItem { item }) => {
-            // The slot the click goes to: the first useful stack of the kind.
-            let slot = items::first_slot(s, item).unwrap_or(0);
-            Action::use_item(items::id_of_kind(item), slot as u8)
+            // The slot the click goes to: the first useful stack of the
+            // kind. No useful stack means the action is not legal, so there
+            // is no click to describe (an invalid action, never slot 0).
+            match items::first_slot(s, item) {
+                Some(slot) => Action::use_item(items::id_of_kind(item), slot as u8),
+                None => Action::new("invalid").with("index", i64::from(a)),
+            }
         }
         None => Action::new("invalid").with("index", i64::from(a)),
     }

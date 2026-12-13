@@ -162,6 +162,9 @@ pub struct LiveState {
     /// Simulator fidelity notes from compiling the fight (non-strict).
     pub unsupported: Vec<String>,
     pub approximated: Vec<String>,
+    /// Inventory entries excluded from the action space, one line each (full
+    /// detail for the log; the HUD only gets the labels in `omitted`).
+    pub omitted_items: Vec<String>,
 }
 
 /// A hero's maximum HP from the class/armour `base`: the max HP
@@ -231,23 +234,56 @@ fn is_corpse_class(id: &str) -> bool {
     id.starts_with("corpse")
 }
 
+/// The party inventory read for combat items.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InventoryRead {
+    /// Stacks that could be combat items.
+    pub entries: Vec<dd_sim::items::InventoryEntry>,
+    /// Stacks that could not be read (no id, no or negative amount, slot
+    /// out of range), described for the log. They are never dropped
+    /// silently (rule 3).
+    pub unreadable: Vec<String>,
+}
+
 /// The party inventory stacks that could be combat items: everything but
-/// gold, heirlooms and trinkets (which are never items to use). A stack
-/// without an id or a readable amount is skipped (nothing to use).
-pub fn inventory_entries(snap: &BattleSnapshot) -> Vec<dd_sim::items::InventoryEntry> {
-    snap.inventory
-        .iter()
-        .filter(|i| !matches!(i.kind.as_deref(), Some("gold" | "heirloom" | "trinket")))
-        .filter_map(|i| {
-            let id = i.id.clone().filter(|id| !id.is_empty())?;
-            let count = u32::try_from(i.amount?).ok()?;
-            Some(dd_sim::items::InventoryEntry {
-                slot: u32::try_from(i.slot).ok()?,
-                id,
-                count,
-            })
-        })
-        .collect()
+/// gold, heirlooms, trinkets and provisions (food; none of them is an item
+/// to use in combat). `None` when the save has no inventory block: the
+/// inventory is unreadable, which is not the same as empty. An unreadable
+/// stack is listed in [`InventoryRead::unreadable`].
+pub fn inventory_entries(snap: &BattleSnapshot) -> Option<InventoryRead> {
+    let stacks = snap.inventory.as_ref()?;
+    let mut read = InventoryRead::default();
+    for i in stacks {
+        if matches!(
+            i.kind.as_deref(),
+            Some("gold" | "heirloom" | "trinket" | "provision")
+        ) {
+            continue;
+        }
+        let slot = u32::try_from(i.slot).ok();
+        let id = i.id.clone().filter(|id| !id.is_empty());
+        let count = i.amount.and_then(|a| u32::try_from(a).ok());
+        match (slot, id, count) {
+            (Some(slot), Some(id), Some(count)) => {
+                read.entries
+                    .push(dd_sim::items::InventoryEntry { slot, id, count });
+            }
+            (slot, id, count) => {
+                let why = if id.is_none() {
+                    "no item id"
+                } else if count.is_none() {
+                    "amount missing or negative"
+                } else if slot.is_none() {
+                    "slot key out of range"
+                } else {
+                    "unreadable"
+                };
+                read.unreadable
+                    .push(format!("inventory stack (key {}): {why}, excluded", i.slot));
+            }
+        }
+    }
+    Some(read)
 }
 
 /// Builds the decision state for the hero at `party_index` (who must be the
@@ -356,8 +392,13 @@ pub fn battle_state_with(
     let mut s = compiled.template;
     // Combat items (D-071): the party inventory from the save; only items
     // whose effect is verified enter the action space, the rest is
-    // excluded and reported (never approximated).
-    let item_report = dd_sim::items::install(&mut s, &inventory_entries(snap));
+    // excluded and reported in `omitted` (never approximated). A missing
+    // inventory block is "unreadable", not "empty".
+    let inventory = inventory_entries(snap);
+    let item_report = match &inventory {
+        Some(r) => dd_sim::items::install(&mut s, &r.entries, &c.rules),
+        None => dd_sim::items::ItemReport::default(),
+    };
     for (h, spec_slot) in snap.heroes.iter().zip(0usize..) {
         if h.stunned.is_some_and(|v| v > 0) {
             s.flags[spec_slot] |= flag::STUNNED;
@@ -543,9 +584,24 @@ pub fn battle_state_with(
     }
     let mut approximated = compiled.report.approximated;
     approximated.extend(item_report.approximated);
-    if !item_report.omitted.is_empty() {
+    let mut omitted_items = item_report.omitted;
+    match &inventory {
+        None => {
+            omitted.push("inventory unreadable");
+            omitted_items.push("inventory block missing from the save: no item advice".into());
+        }
+        Some(r) => {
+            if !r.unreadable.is_empty() {
+                omitted.push("combat items (inventory stack unreadable)");
+                omitted_items.extend(r.unreadable.iter().cloned());
+            }
+        }
+    }
+    // The HUD label only when an excluded entry could have been a combat
+    // item; the shovel, key and firewood are not worth a note (they stay
+    // in `omitted_items` for the log).
+    if item_report.combat_item_excluded {
         omitted.push("combat items (rules not verified)");
-        approximated.extend(item_report.omitted);
     }
     if heroes_have_level {
         approximated.push(
@@ -557,6 +613,7 @@ pub fn battle_state_with(
         omitted,
         unsupported: compiled.report.unsupported,
         approximated,
+        omitted_items,
     })
 }
 
@@ -706,9 +763,12 @@ pub fn state_hash(snap: &BattleSnapshot) -> u64 {
         eat(&g.to_le_bytes());
         eat(&opt_f(i.value));
     }
-    // Items change the legal actions (D-071); an empty inventory adds
-    // nothing, so earlier hashes are unchanged.
-    for it in &snap.inventory {
+    // Items change the legal actions (D-071). The hash of a real save
+    // changes with this build (the inventory is always part of it now); an
+    // empty or missing inventory adds nothing. Hashes are only compared
+    // within one run (change detection, log correlation), never across
+    // builds.
+    for it in snap.inventory.iter().flatten() {
         eat(&it.slot.to_le_bytes());
         eat(it.id.as_deref().unwrap_or("").as_bytes());
         eat(&opt_i(it.amount));
@@ -797,6 +857,9 @@ pub struct AdviceRecord {
     /// Snapshot -> advice total time.
     pub advise_ms: f32,
     pub omitted: Vec<&'static str>,
+    /// Inventory entries excluded from the action space, full detail
+    /// (`LiveState::omitted_items`).
+    pub omitted_items: Vec<String>,
     pub unsupported: usize,
     pub approximated: usize,
     pub observation: Option<Observation>,
@@ -913,6 +976,7 @@ impl AdviceRecord {
             None => "null".into(),
         };
         let omitted: Vec<String> = self.omitted.iter().map(|o| json_str(o)).collect();
+        let omitted_items: Vec<String> = self.omitted_items.iter().map(|o| json_str(o)).collect();
         let units = |v: &[Unit]| -> String {
             let items: Vec<String> = v
                 .iter()
@@ -1005,7 +1069,7 @@ impl AdviceRecord {
             lat.join(",")
         );
         let base = format!(
-            "{{\"decision_id\":{},\"unix_ms\":{},\"raid_mtime_ms\":{},\"state_hash\":\"{:016x}\",\"status\":{},\"reason\":{},\"round\":{},\"current_turn\":{},\"before_turn_save\":{},\"actor\":{},\"ranked\":[{}],\"win_p\":{},\"win_ci95\":{},\"rollouts\":{},\"rollouts_valid\":{},\"brain_ms\":{},\"advise_ms\":{},\"omitted\":[{}],\"sim_unsupported\":{},\"sim_approximated\":{},\"observation\":{}}}",
+            "{{\"decision_id\":{},\"unix_ms\":{},\"raid_mtime_ms\":{},\"state_hash\":\"{:016x}\",\"status\":{},\"reason\":{},\"round\":{},\"current_turn\":{},\"before_turn_save\":{},\"actor\":{},\"ranked\":[{}],\"win_p\":{},\"win_ci95\":{},\"rollouts\":{},\"rollouts_valid\":{},\"brain_ms\":{},\"advise_ms\":{},\"omitted\":[{}],\"omitted_items\":[{}],\"sim_unsupported\":{},\"sim_approximated\":{},\"observation\":{}}}",
             self.decision_id,
             self.unix_ms,
             json_opt(self.raid_mtime_ms),
@@ -1024,6 +1088,7 @@ impl AdviceRecord {
             json_f32(self.brain_ms),
             json_f32(Some(self.advise_ms)),
             omitted.join(","),
+            omitted_items.join(","),
             self.unsupported,
             self.approximated,
             obs,
@@ -1088,6 +1153,7 @@ pub fn advise_live<B: Brain + ?Sized>(
         brain_ms: None,
         advise_ms: 0.0,
         omitted: Vec::new(),
+        omitted_items: Vec::new(),
         unsupported: 0,
         approximated: 0,
         observation: None,
@@ -1179,6 +1245,7 @@ pub fn advise_live<B: Brain + ?Sized>(
     }
     rec.observation = Some(observation(c, &live.state));
     rec.omitted = live.omitted.clone();
+    rec.omitted_items = live.omitted_items.clone();
     rec.unsupported = live.unsupported.len();
     rec.approximated = live.approximated.len();
     let (mut model, details) = combat_model_ordered(brain, c, &live.state, opts);
@@ -1332,6 +1399,15 @@ pub fn advise_live<B: Brain + ?Sized>(
     if live.omitted.contains(&"combat items (rules not verified)") {
         // Items whose effect is not confirmed are not ranked (D-071).
         model.notes.push(Message::new("live-items-excluded"));
+    }
+    if live.omitted.contains(&"inventory unreadable") {
+        model.notes.push(Message::new("live-inventory-unreadable"));
+    }
+    if dd_sim::items::mask_bits(&live.state, 0) != 0 {
+        // An item is a legal choice: its advice rests on the unverified
+        // turn cost (`SimRules::item_ends_turn`), so it is never shown as
+        // confident (review A1).
+        model.notes.push(Message::new("live-item-turn-unverified"));
     }
     if let Some(b) = rec.badges.first()
         && clickables::all()

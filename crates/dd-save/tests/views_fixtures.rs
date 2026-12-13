@@ -298,7 +298,8 @@ fn wrong_file_kind_gives_none_not_garbage() {
     let raid = RaidView::new(&doc).unwrap();
     assert_eq!(raid.in_battle(), None);
     assert!(raid.battle().is_none());
-    assert!(raid.inventory().is_empty());
+    // No inventory block: unreadable, not an empty inventory.
+    assert!(raid.inventory().is_none());
     let roster = RosterView::new(&doc).unwrap();
     assert!(roster.heroes().is_empty());
 }
@@ -310,10 +311,11 @@ fn raid_inventory_stacks_keep_their_slot_key_and_reach_the_snapshot() {
     for dir in ["skillCooldownValues", "backgroundNames"] {
         let doc = common::fixture(dir, "persist.raid.json");
         let raid = RaidView::new(&doc).unwrap();
-        let stacks = raid.inventory();
+        let stacks = raid.inventory().expect("fixture has an inventory block");
         let snap = BattleSnapshot::new(&raid, None);
-        assert_eq!(snap.inventory.len(), stacks.len(), "{dir}");
-        for (a, b) in stacks.iter().zip(&snap.inventory) {
+        let snap_inv = snap.inventory.as_ref().expect("snapshot inventory");
+        assert_eq!(snap_inv.len(), stacks.len(), "{dir}");
+        for (a, b) in stacks.iter().zip(snap_inv) {
             assert_eq!(a.slot, b.slot);
             assert_eq!(a.id.map(str::to_owned), b.id);
             assert_eq!(a.kind.map(str::to_owned), b.kind);

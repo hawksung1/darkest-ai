@@ -302,8 +302,9 @@ pub struct BattleSnapshot {
     pub torchlight: Option<f32>,
     /// `party.inventory.items` as stored: every stack with its key, id,
     /// type and amount. Gold, heirlooms and trinkets are included; callers
-    /// pick what they model. Empty when the save lists none.
-    pub inventory: Vec<SnapshotItem>,
+    /// pick what they model. `None` when the save has no inventory block
+    /// (unreadable); `Some(empty)` when it lists no stack.
+    pub inventory: Option<Vec<SnapshotItem>>,
     /// The party, in `party.heroes` order.
     pub heroes: Vec<SnapshotHero>,
     /// The monsters, in `battle.enemies` order.
@@ -467,16 +468,16 @@ impl BattleSnapshot {
             retreat_attempts: battle.as_ref().and_then(BattleView::retreat_attempts),
             round_stall_count: battle.as_ref().and_then(BattleView::round_stall_count),
             torchlight: raid.torchlight(),
-            inventory: raid
-                .inventory()
-                .into_iter()
-                .map(|i| SnapshotItem {
-                    slot: i.slot,
-                    id: i.id.map(str::to_owned),
-                    kind: i.kind.map(str::to_owned),
-                    amount: i.amount,
-                })
-                .collect(),
+            inventory: raid.inventory().map(|v| {
+                v.into_iter()
+                    .map(|i| SnapshotItem {
+                        slot: i.slot,
+                        id: i.id.map(str::to_owned),
+                        kind: i.kind.map(str::to_owned),
+                        amount: i.amount,
+                    })
+                    .collect()
+            }),
             heroes,
             enemies,
             initiative,

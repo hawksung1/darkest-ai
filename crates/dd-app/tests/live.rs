@@ -128,7 +128,7 @@ fn snapshot() -> BattleSnapshot {
         retreat_attempts: Some(0),
         round_stall_count: Some(0),
         torchlight: Some(80.0),
-        inventory: Vec::new(),
+        inventory: Some(Vec::new()),
         heroes,
         enemies,
         initiative,
@@ -1441,11 +1441,11 @@ fn stack(slot: u64, id: &str, kind: &str, amount: i32) -> dd_save::views::Snapsh
 fn item_snapshot() -> BattleSnapshot {
     let mut snap = snapshot();
     snap.torchlight = Some(30.0);
-    snap.inventory = vec![
+    snap.inventory = Some(vec![
         stack(0, "holy_water", "supply", 2),
         stack(2, "torch", "supply", 4),
         stack(5, "", "gold", 900),
-    ];
+    ]);
     snap
 }
 
@@ -1457,9 +1457,16 @@ fn a_torch_in_the_inventory_is_a_ranked_item_action_with_a_percent() {
     // The unverified item is excluded and reported, never ranked.
     assert!(live.omitted.contains(&"combat items (rules not verified)"));
     assert!(
-        live.approximated
+        live.omitted_items
             .iter()
             .any(|a| a.contains("holy_water") && a.contains("not verified"))
+    );
+    assert!(live.approximated.iter().all(|a| !a.contains("holy_water")));
+    // The turn cost of an item is unverified and the HUD says so.
+    assert!(
+        live.approximated
+            .iter()
+            .any(|a| a.contains("does not end the hero's turn") && a.contains("[unverified]"))
     );
     let (model, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
     assert_eq!(rec.status, AdviceStatus::Advised);
@@ -1479,6 +1486,12 @@ fn a_torch_in_the_inventory_is_a_ranked_item_action_with_a_percent() {
             .all(|a| a.skill.as_deref() != Some("holy_water"))
     );
     assert!(model.notes.iter().any(|n| n.key == "live-items-excluded"));
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.key == "live-item-turn-unverified")
+    );
     let v: serde_json::Value = serde_json::from_str(&rec.to_json()).unwrap();
     assert!(
         v["ranked"]
@@ -1495,9 +1508,43 @@ fn item_slots_beyond_the_verified_anchors_get_a_row_but_never_a_drawn_badge() {
     let c = synthetic::content();
     let mut snap = item_snapshot();
     // The torch stack sits in HUD slot 6: its anchor is `verified: false`.
-    snap.inventory = vec![stack(5, "torch", "supply", 3)];
+    snap.inventory = Some(vec![stack(5, "torch", "supply", 3)]);
     let (_, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
     assert!(rec.ranked.iter().any(|a| a.short() == "item:torch@slot6"));
+    // The model carries the item's badge on the unverified anchor, the
+    // click flow says so, and the render never draws it.
+    let (model, rec) = advise_live(
+        &RuleBrain::default(),
+        &c,
+        &snap,
+        Some(&screen_read(2, None)),
+        opts(),
+    );
+    let badges = model.badges.as_ref().expect("click flow badges");
+    let item_badge = badges
+        .iter()
+        .find(|h| h.anchor == dd_ui::AnchorId::InventorySlot(6))
+        .expect("the torch is among the badged actions of this fight");
+    assert!(item_badge.badge);
+    let label = format!("{} · {}%", item_badge.rank, item_badge.pct.unwrap());
+    let drawn = scene_snapshot(&model);
+    assert!(
+        !drawn.contains(&format!("\"{label}\"")),
+        "an unverified slot is never drawn: {label}\n{drawn}"
+    );
+    // The log still has the row, and the other badges are drawn.
+    assert!(rec.badges.iter().any(|b| b.0 == "inventory_6"));
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.key == "live-item-turn-unverified")
+    );
+    let other = badges
+        .iter()
+        .find(|h| h.anchor != dd_ui::AnchorId::InventorySlot(6))
+        .unwrap();
+    assert!(drawn.contains(&format!("\"{} · {}%\"", other.rank, other.pct.unwrap())));
     let set = AnchorSet::dd1_16x9();
     assert!(!set.is_verified(dd_ui::AnchorId::InventorySlot(6)));
     assert!(set.is_verified(dd_ui::AnchorId::InventorySlot(1)));
@@ -1510,12 +1557,123 @@ fn item_slots_beyond_the_verified_anchors_get_a_row_but_never_a_drawn_badge() {
 }
 
 #[test]
-fn no_inventory_means_no_item_rows_and_the_same_hash() {
+fn no_inventory_means_no_item_rows_and_an_inventory_changes_the_hash() {
     let c = synthetic::content();
     let plain = snapshot();
     let (_, rec) = advise(&RuleBrain::default(), &c, &plain, opts());
     assert!(rec.ranked.iter().all(|a| a.kind != "use_item"));
     let mut with = plain.clone();
-    with.inventory = vec![stack(0, "torch", "supply", 1)];
+    with.inventory = Some(vec![stack(0, "torch", "supply", 1)]);
     assert_ne!(state_hash(&plain), state_hash(&with));
+    // An empty and a missing inventory hash alike (no item either way).
+    let mut missing = plain.clone();
+    missing.inventory = None;
+    assert_eq!(state_hash(&plain), state_hash(&missing));
+}
+
+#[test]
+fn a_missing_inventory_block_is_unreadable_and_a_bad_stack_is_listed() {
+    let c = synthetic::content();
+    let mut snap = item_snapshot();
+    snap.inventory = None;
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert!(live.omitted.contains(&"inventory unreadable"));
+    assert!(live.omitted_items.iter().any(|l| l.contains("missing")));
+    assert_eq!(dd_sim::items::mask_bits(&live.state, 0), 0);
+    let (model, _) = advise(&RuleBrain::default(), &c, &snap, opts());
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.key == "live-inventory-unreadable")
+    );
+    // Stacks without an id, with no amount or a negative one: listed, never
+    // silently dropped; the readable torch still works.
+    let bad = |amount: Option<i32>, id: Option<&str>| dd_save::views::SnapshotItem {
+        slot: 7,
+        id: id.map(Into::into),
+        kind: Some("supply".into()),
+        amount,
+    };
+    snap.inventory = Some(vec![
+        stack(0, "torch", "supply", 2),
+        bad(None, Some("bandage")),
+        bad(Some(-3), Some("antivenom")),
+        bad(Some(1), None),
+    ]);
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    let listed = live
+        .omitted_items
+        .iter()
+        .filter(|l| l.starts_with("inventory stack"))
+        .count();
+    assert_eq!(listed, 3, "{:?}", live.omitted_items);
+    assert!(
+        live.omitted
+            .contains(&"combat items (inventory stack unreadable)")
+    );
+    assert!(dd_sim::items::mask_bits(&live.state, 0) != 0);
+}
+
+#[test]
+fn excluded_non_combat_supplies_get_a_log_line_but_no_hud_note() {
+    let c = synthetic::content();
+    let mut snap = item_snapshot();
+    snap.inventory = Some(vec![
+        stack(0, "torch", "supply", 2),
+        stack(1, "shovel", "supply", 1),
+        stack(2, "skeleton_key", "supply", 1),
+        stack(3, "", "provision", 12),
+    ]);
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert!(!live.omitted.contains(&"combat items (rules not verified)"));
+    assert!(live.omitted_items.iter().any(|l| l.contains("shovel")));
+    // Excluded items are not "approximated" any more.
+    assert!(live.approximated.iter().all(|a| !a.contains("shovel")));
+    let (model, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
+    assert!(model.notes.iter().all(|n| n.key != "live-items-excluded"));
+    let v: serde_json::Value = serde_json::from_str(&rec.to_json()).unwrap();
+    assert!(
+        v["omitted_items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l.as_str().unwrap().contains("shovel"))
+    );
+}
+
+/// The item does not end the hero's turn (user-stated, unmeasured): the
+/// save after the click (light up, one torch fewer) has a different hash,
+/// so the advice is recomputed for the same hero, whose percents now rest
+/// on the new light, and the item stays a choice while torches are left.
+#[test]
+fn advice_is_recomputed_for_the_same_hero_after_an_item_use() {
+    let c = synthetic::content();
+    let before = item_snapshot();
+    let mut after = before.clone();
+    after.torchlight = Some(55.0);
+    after.inventory = Some(vec![
+        stack(0, "holy_water", "supply", 2),
+        stack(2, "torch", "supply", 3),
+        stack(5, "", "gold", 900),
+    ]);
+    assert_ne!(state_hash(&before), state_hash(&after));
+    let (_, a) = advise(&RuleBrain::default(), &c, &before, opts());
+    let (_, b) = advise(&RuleBrain::default(), &c, &after, opts());
+    assert_eq!(a.actor, b.actor, "same hero decides again");
+    assert_eq!(b.status, AdviceStatus::Advised);
+    let total: u32 = b.ranked.iter().filter_map(|r| r.pct).map(u32::from).sum();
+    assert_eq!(total, 100);
+    let torch = |r: &dd_app::live::AdviceRecord| {
+        r.ranked
+            .iter()
+            .find(|x| x.kind == "use_item")
+            .and_then(|x| x.pct)
+    };
+    assert!(torch(&a).is_some() && torch(&b).is_some());
+    // Percents are not copied from the earlier decision.
+    assert_ne!(
+        a.ranked.iter().map(|r| r.pct).collect::<Vec<_>>(),
+        b.ranked.iter().map(|r| r.pct).collect::<Vec<_>>()
+    );
 }

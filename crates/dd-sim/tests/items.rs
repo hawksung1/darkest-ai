@@ -22,7 +22,7 @@ fn fight(torch: Option<u8>, inv: &[InventoryEntry]) -> (Content, BattleState) {
     sc.torch = torch;
     let compiled = compile(&c, &sc, false).expect("compile");
     let mut s = compiled.template;
-    items::install(&mut s, inv);
+    items::install(&mut s, inv, &c.rules);
     s.rng = dd_sim::rng::Streams::from_seed(Seed::single(11));
     sim::advance(&c, &mut s);
     assert!(s.actor < 4, "a hero acts first");
@@ -64,8 +64,62 @@ fn torch_is_legal_with_a_known_light_and_raises_it_by_25() {
     assert_eq!(s.items[1].count, 2);
     // Kinds that are not in the catalog have no action.
     assert_eq!(mask(&c, &s) >> (ITEM_BASE + 1), 0);
-    // The item ended the hero's turn (sim choice).
-    assert_eq!(s.actor, dd_sim::state::NO_SLOT);
+    // The item is a separate action: the same hero still acts (user-stated,
+    // not measured; the default of `SimRules::item_ends_turn`).
+    assert_ne!(s.actor, dd_sim::state::NO_SLOT);
+    let mut c2 = c.clone();
+    c2.rules.item_ends_turn = true;
+    let (_, mut s2) = fight(Some(40), &[entry(1, "torch", 3)]);
+    action::apply(&c2, &mut s2, a).unwrap();
+    assert_eq!(
+        s2.actor,
+        dd_sim::state::NO_SLOT,
+        "switch on: the item ends the turn"
+    );
+}
+
+/// A turn-keeping item: `env::step` does not advance past the hero, the
+/// light applies immediately, and the hero then attacks in the same turn
+/// (torch then attack versus attack alone).
+#[test]
+fn the_hero_acts_again_after_an_item_with_the_new_light_in_effect() {
+    let r = dd_sim::DefaultReward::default();
+    let (c, s0) = fight(Some(0), &[entry(0, "torch", 2)]);
+    let hero = s0.actor;
+    let round = s0.round;
+    let mut s = s0;
+    step(&c, &mut s, ITEM_BASE, &r).unwrap();
+    assert_eq!(s.actor, hero, "same hero decides again");
+    assert_eq!(s.round, round);
+    assert_eq!(s.torch, 25);
+    assert_eq!(s.items[0].count, 1);
+    // The light is in effect for the attack that follows: the band of the
+    // new level, not of the old one.
+    let band_now = *sim::light(&c, &s).expect("band");
+    let band_before = *sim::light(&c, &s0).expect("band");
+    assert!(band_now.monster_acc < band_before.monster_acc);
+    let attack = (0..16u8).find(|a| mask(&c, &s) & (1 << a) != 0).unwrap();
+    step(&c, &mut s, attack, &r).unwrap();
+    assert_ne!(s.actor, hero, "the attack ended the turn");
+    // Attack alone: the item is still in the stack.
+    let mut alone = s0;
+    step(&c, &mut alone, attack, &r).unwrap();
+    assert_eq!(items::consumed(&s0, &alone), 0);
+    assert_eq!(items::consumed(&s0, &s), 1);
+}
+
+/// Item uses are limited by the stack: a stack of 2 allows two uses in one
+/// turn (light permitting) and then the action is gone.
+#[test]
+fn item_uses_in_one_turn_are_limited_by_the_stack_and_the_light() {
+    let r = dd_sim::DefaultReward::default();
+    let (c, mut s) = fight(Some(0), &[entry(0, "torch", 2)]);
+    let hero = s.actor;
+    step(&c, &mut s, ITEM_BASE, &r).unwrap();
+    step(&c, &mut s, ITEM_BASE, &r).unwrap();
+    assert_eq!((s.actor, s.torch), (hero, 50));
+    assert_eq!(mask(&c, &s) >> ITEM_BASE, 0, "stack used up");
+    assert_ne!(mask(&c, &s) & (1 << dd_sim::action::PASS), 0);
 }
 
 #[test]
@@ -151,12 +205,19 @@ fn unverified_and_out_of_range_entries_are_excluded_and_reported() {
             entry(16, "torch", 1),
             entry(4, "torch", 0),
         ],
+        &c.rules,
     );
     assert_eq!(rep.omitted.len(), 3, "{:?}", rep.omitted);
     assert!(rep.omitted[0].contains("holy_water") && rep.omitted[0].contains("not verified"));
     assert!(rep.omitted[2].contains("beyond"));
     assert!(!s.items[0].is_some() && !s.items[1].is_some() && s.items[2].is_some());
     assert!(!rep.approximated.is_empty(), "turn-cost note present");
+    assert!(rep.approximated[0].contains("[unverified]"));
+    assert!(rep.combat_item_excluded);
+    // A shovel is excluded but is not a combat candidate (no HUD note).
+    let rep = items::install(&mut s, &[entry(0, "shovel", 1)], &c.rules);
+    assert_eq!(rep.omitted.len(), 1);
+    assert!(!rep.combat_item_excluded && rep.approximated.is_empty());
 }
 
 #[test]
@@ -166,7 +227,7 @@ fn an_empty_inventory_changes_nothing() {
     let compiled = compile(&c, &sc, false).unwrap();
     let s = compiled.spawn(&c, Seed::single(5));
     assert_eq!(mask(&c, &s) >> ITEM_BASE, 0);
-    let rep = items::install(&mut compiled.template.clone(), &[]);
+    let rep = items::install(&mut compiled.template.clone(), &[], &c.rules);
     assert!(rep.omitted.is_empty() && rep.approximated.is_empty());
 }
 
@@ -184,4 +245,29 @@ fn consumed_counts_what_was_used() {
 fn an_illegal_item_action_is_rejected() {
     let (c, mut s) = fight(Some(10), &[]);
     assert!(action::apply(&c, &mut s, ITEM_BASE).is_err());
+}
+
+/// Light gain at the ends of the meter with the real-format band table
+/// (`darkness.range_table`, bands `(-inf, 0]`, `(0, 50]`, `(50, inf)`): the
+/// level 0 is the lowest band, 100 has nothing to gain.
+#[test]
+fn light_gain_at_torch_0_and_100_uses_the_real_format_bands() {
+    // 0 -> 25: band 0 to band 1: acc .15 -> .10, dmg .30 -> .20, crit .06
+    // -> .04, hero crit .03 -> .02, stress .40 -> .25 (hero dodge 0 both).
+    let (c, s) = fight(Some(0), &[entry(0, "torch", 1)]);
+    assert_eq!(c.rules.n_light_bands, 3);
+    let g = items::light_gain(&c, &s, 0);
+    assert!((g - 0.31).abs() < 1e-4, "{g}");
+    assert_ne!(mask(&c, &s) & (1 << ITEM_BASE), 0);
+    // 40 -> 65 crosses into the top band.
+    let (c, s) = fight(Some(40), &[entry(0, "torch", 1)]);
+    let g = items::light_gain(&c, &s, 0);
+    assert!((g - 0.60).abs() < 1e-4, "{g}");
+    // 90 -> 100 stays in the top band: no gain, but legal (torch < 100).
+    let (c, s) = fight(Some(90), &[entry(0, "torch", 1)]);
+    assert_eq!(items::light_gain(&c, &s, 0), 0.0);
+    // 100: nothing to gain, the action is not legal and the gain is 0.
+    let (c, s) = fight(Some(100), &[entry(0, "torch", 1)]);
+    assert_eq!(items::light_gain(&c, &s, 0), 0.0);
+    assert_eq!(mask(&c, &s) & (1 << ITEM_BASE), 0);
 }

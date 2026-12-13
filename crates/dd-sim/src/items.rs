@@ -17,8 +17,11 @@
 //! (wiki.gg Torch page, as recorded in `docs/research/rules-coverage.md`,
 //! row "Torch item"). Everything else about items in combat is
 //! **[unverified]** and stated as such where it matters:
-//! - using an item ends the hero's turn (the sim's choice: the item
-//!   replaces the action; no free actions, so the rollout loop cannot spin);
+//! - an item use does **not** end the hero's turn (`SimRules::item_ends_turn`,
+//!   default `false`; user-stated 2026-12-13, not yet measured): the same
+//!   hero acts again after it, in the same turn, with the new light level
+//!   already in effect. Item uses are bounded by the stack counts. With
+//!   `true` the item replaces the action;
 //! - the item inventory sits in numbered slots and the save's slot key is
 //!   the grid position of the stack (the HUD mapping relies on it).
 //!
@@ -29,6 +32,7 @@
 //! item has no modelled effect (rule 3: the level is never guessed), so it
 //! is not legal.
 
+use crate::rules::SimRules;
 use crate::state::{BattleState, TORCH_MAX, TORCH_UNKNOWN};
 
 /// Inventory slots of the game's grid (8 x 2).
@@ -115,18 +119,30 @@ pub struct InventoryEntry {
     pub count: u32,
 }
 
+/// Supplies that are used outside combat (obstacles, doors, camp), so
+/// leaving them out of the combat action space says nothing worth a HUD
+/// note: the shovel and the key from the provisioning rows of
+/// `docs/research/rules-coverage.md` / `docs/design/planner.md`, firewood
+/// (camp fuel; not cited in the repo, only decides whether a note shows).
+pub const NON_COMBAT_SUPPLIES: &[&str] = &["shovel", "skeleton_key", "firewood"];
+
 /// What [`install`] did not model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemReport {
-    /// Entries excluded from the action space, with the reason.
+    /// Entries excluded from the action space, with the reason (full
+    /// detail, for the log). Not an approximation: the excluded item simply
+    /// is not an action.
     pub omitted: Vec<String>,
+    /// True if an excluded entry could have been a combat item (anything
+    /// but [`NON_COMBAT_SUPPLIES`]); the HUD note is shown only then.
+    pub combat_item_excluded: bool,
     /// Modelling choices that apply when at least one item is usable.
     pub approximated: Vec<String>,
 }
 
 /// Puts the modelled items of `entries` into the state's inventory (all
 /// slots are cleared first). Unmodelled entries are excluded and listed.
-pub fn install(s: &mut BattleState, entries: &[InventoryEntry]) -> ItemReport {
+pub fn install(s: &mut BattleState, entries: &[InventoryEntry], rules: &SimRules) -> ItemReport {
     s.items = [ItemStack::EMPTY; MAX_ITEM_SLOTS];
     let mut rep = ItemReport::default();
     for e in entries {
@@ -134,11 +150,12 @@ pub fn install(s: &mut BattleState, entries: &[InventoryEntry]) -> ItemReport {
             continue;
         }
         let Some((def, _)) = rule_of(&e.id) else {
+            rep.combat_item_excluded |= !NON_COMBAT_SUPPLIES.contains(&e.id.as_str());
             rep.omitted.push(format!(
                 "item {} x{} (slot {}): rule not verified, excluded",
                 e.id,
                 e.count,
-                e.slot + 1
+                e.slot.saturating_add(1)
             ));
             continue;
         };
@@ -147,16 +164,17 @@ pub fn install(s: &mut BattleState, entries: &[InventoryEntry]) -> ItemReport {
                 "item {} x{} (slot {}): beyond the {MAX_ITEM_SLOTS} inventory slots, excluded",
                 e.id,
                 e.count,
-                e.slot + 1
+                e.slot.saturating_add(1)
             ));
             continue;
         };
         if s.items[slot].is_some() {
+            rep.combat_item_excluded = true;
             rep.omitted.push(format!(
                 "item {} x{} (slot {}): slot listed twice, excluded",
                 e.id,
                 e.count,
-                e.slot + 1
+                e.slot.saturating_add(1)
             ));
             continue;
         }
@@ -165,20 +183,24 @@ pub fn install(s: &mut BattleState, entries: &[InventoryEntry]) -> ItemReport {
             count: u8::try_from(e.count).unwrap_or(u8::MAX),
         };
         if e.count > u32::from(u8::MAX) {
+            rep.combat_item_excluded = true;
             rep.omitted.push(format!(
                 "item {} (slot {}): stack of {} capped at {}",
                 e.id,
-                e.slot + 1,
+                e.slot.saturating_add(1),
                 e.count,
                 u8::MAX
             ));
         }
     }
     if s.items.iter().any(|i| i.is_some()) {
-        rep.approximated.push(
-            "item use ends the hero's turn (sim choice, in-game turn cost not confirmed) [unverified]"
-                .into(),
-        );
+        rep.approximated.push(if rules.item_ends_turn {
+            "item use ends the hero's turn (SimRules::item_ends_turn on; turn cost not measured) [unverified]"
+                .into()
+        } else {
+            "item use does not end the hero's turn, the hero acts again (SimRules::item_ends_turn off; user-stated 2026-12-13, not measured) [unverified]"
+                .into()
+        });
         rep.approximated.push(
             "inventory slot = the save's slot key (grid position not confirmed) [unverified]"
                 .into(),

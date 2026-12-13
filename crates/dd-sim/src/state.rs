@@ -193,8 +193,9 @@ pub struct BattleState {
     /// level applies the light-band modifiers of `rules.json`
     /// `darkness.range_table` (design 5.1).
     pub torch: u8,
-    /// Combat inventory (modelled items only, `items` module). Slot `i`
-    /// is action `ITEM_BASE + i`.
+    /// Combat inventory (modelled items only, `items` module). Slot `i` is
+    /// the game's inventory grid slot `i`; the action is per item kind
+    /// (`ITEM_BASE + kind`), not per slot.
     pub items: [ItemStack; MAX_ITEM_SLOTS],
     /// Surprise of the fight (`surprise::Surprise::code`): 0 none, 1 party,
     /// 2 monsters. Set before the first round by `surprise::apply`.

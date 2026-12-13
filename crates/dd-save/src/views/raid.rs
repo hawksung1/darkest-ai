@@ -250,23 +250,34 @@ impl<'a> RaidView<'a> {
     }
 
     /// `party.inventory.items`: supplies, gold, heirlooms carried in the dungeon.
-    pub fn inventory(&self) -> Vec<InventoryItem<'a>> {
-        let Some(items) = self
+    /// `None` when the block is missing (unreadable, not "empty"); a stack
+    /// that is not an object is listed with every field `None` instead of
+    /// being dropped.
+    pub fn inventory(&self) -> Option<Vec<InventoryItem<'a>>> {
+        let items = self
             .root
             .object("party")
             .and_then(|p| p.object("inventory"))
-            .and_then(|i| i.object("items"))
-        else {
-            return Vec::new();
-        };
-        indexed_objects(items)
-            .map(|(slot, o)| InventoryItem {
-                slot,
-                id: o.str("id"),
-                kind: o.str("type"),
-                amount: o.i32("amount"),
-            })
-            .collect()
+            .and_then(|i| i.object("items"))?;
+        Some(
+            items
+                .indexed()
+                .map(|(slot, v)| match v.as_object() {
+                    Some(o) => InventoryItem {
+                        slot,
+                        id: o.str("id"),
+                        kind: o.str("type"),
+                        amount: o.i32("amount"),
+                    },
+                    None => InventoryItem {
+                        slot,
+                        id: None,
+                        kind: None,
+                        amount: None,
+                    },
+                })
+                .collect(),
+        )
     }
 
     /// The `battle` block, present whenever the game wrote one. Check

@@ -1,6 +1,6 @@
 //! Vectorised environments the trainer drives: the dd-sim Rayon batch
 //! ([`SimVecEnv`]) and a tiny synthetic env with a known optimum ([`ToyEnv`])
-//! for correctness tests. The action space is always the fixed 22 actions.
+//! for correctness tests. The action space is always the fixed `NUM_ACTIONS` actions (dd-sim).
 
 use std::sync::Arc;
 
@@ -29,7 +29,7 @@ pub trait VecEnv {
     fn truncated(&self, i: usize) -> bool;
     /// The ended episode was a win.
     fn won(&self, i: usize) -> bool;
-    /// Teacher action distribution for every env (`num_envs x 22`), masked.
+    /// Teacher action distribution for every env (`num_envs x NUM_ACTIONS`), masked.
     fn teacher_probs(&self, out: &mut [f32]);
 }
 

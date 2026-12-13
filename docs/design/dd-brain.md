@@ -16,8 +16,8 @@ Tags: **[design]** our choice; **[unverified]** not yet checked against the real
 
 Dependencies: `burn =0.22.1` (`default-features = false`). dd-brain `model` = `std,flex`; dd-train adds `autodiff,optim,rayon,simd`. The `cpu` (CubeCL/LLVM) backend is not used (ADR 1.1). `cargo tree -p dd-train -e normal,build` shows no `-sys`, `cc`, `cmake` or LLVM crates; `cargo tree -p dd-app` has no burn (dd-app uses dd-brain without `model`). `libc` (Unix) / `windows-sys` `Win32_System_Threading` (Windows) only for priority lowering.
 
-## 2. Observation layout (`OBS_DIM` = 464, all f32)
-- Global (8): round / max_rounds; acting hero one-hot (4); active heroes / 4; active monsters / 4; mean party stress / 200.
+## 2. Observation layout (`OBS_DIM` = 640 = 10 + 8 x 24 + `NUM_ACTIONS` (30) x 14, all f32)
+- Global (10): round / max_rounds; acting hero one-hot (4); active heroes / 4; active monsters / 4; mean party stress / 200; torch level / 100 (0 when unknown); torch-unknown bit.
 - Per slot, 8 slots (0-3 heroes, 4-7 monsters), 24 each: present, hero, corpse, rank one-hot (4), size 2, HP fraction, max HP / 100, stress / 200, Death's Door, stunned, marked, guarded, riposte, bleed total / 20, blight total / 20, acc, dodge, prot (with buffs), speed / 10, still acts this round, afflicted.
 - Per action, `NUM_ACTIONS` (30) actions, 14 each (12 plus `is item` and the light-band gain of an item use) (zero when illegal): legal, hit chance, crit chance, expected damage / target max HP (cap 2), kill chance, stun chance, mark chance, expected DoT / max HP, expected heal / max HP (capped by missing HP), stress heal / 100, target HP fraction, targets / 4.
 - Not encoded yet: class/monster identity (embedding planned), buffs other than the summed stats, skill ids, cooldowns, monster intent. [design]
@@ -44,7 +44,7 @@ Mask invariants (adversarial Brain, NaN/illegal mass, sampler, masked softmax wi
 - Real-install content and scenarios (synthetic set only); the rule Brain's weights against real fights.
 - Windows: `--nice` and the whole dd-train build were not built on Windows here (CI `windows-latest` covers the build).
 - Real activity detection for `--pause-when-active`; value heads are uncalibrated (HUD must say so).
-- Follow-up (re-review m-E, 2026-12-11): `BasicEncoder` has no torch feature. Since dd-sim applies light bands for a known torch (hit, crit, damage, stress), the policy sees only the part carried by the per-action preview features; stress outcomes stay partly hidden. Add a torch feature (level scaled 0-1 plus an "unknown" bit) with the next observation-layout change (`OBS_DIM` changes, so checkpoints must be retrained). `real_compile` fights use an unknown torch, so the 161 is unaffected.
+- Follow-up m-E (re-review 2026-12-11): done with the item work (D-075): the global block has a torch level and an unknown bit; the layout change retrains checkpoints, which D-075 already requires. `real_compile` fights use an unknown torch, so the 161 is unaffected.
 
 ## 7. Requests to the dd-sim owners (not changed by this work)
 1. `BatchEnv` overwrites the final observation on auto-reset, so PPO bootstraps truncated episodes with the value of the last observed state instead of the true final state. A `final_obs` row (or the pre-reset state) for done envs would remove the approximation.

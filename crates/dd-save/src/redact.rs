@@ -201,7 +201,12 @@ fn raid_section(out: &mut String, doc: &Document) {
         unlisted.len()
     );
     let _ = writeln!(out, "party roster guids: {:?}", raid.party_roster_guids());
-    let _ = writeln!(out, "inventory stacks: {}", raid.inventory().len());
+    let _ = writeln!(
+        out,
+        "inventory stacks: {}",
+        raid.inventory()
+            .map_or_else(|| "unreadable".to_owned(), |v| v.len().to_string())
+    );
     let Some(battle) = raid.battle() else {
         let _ = writeln!(out, "battle: none");
         return;

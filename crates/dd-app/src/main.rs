@@ -2385,6 +2385,7 @@ mod tests {
                 retreat_attempts: None,
                 round_stall_count: None,
                 torchlight: None,
+                inventory: None,
                 heroes: Vec::new(),
                 enemies: Vec::new(),
                 initiative: Vec::new(),

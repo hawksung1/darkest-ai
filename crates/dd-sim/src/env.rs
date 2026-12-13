@@ -32,7 +32,11 @@ pub fn step<R: RewardFn + ?Sized>(
 ) -> Result<StepResult, ActionError> {
     let prev = *s;
     action::apply(c, s, a)?;
-    sim::advance(c, s);
+    // A turn-keeping item use leaves the hero acting (`SimRules::
+    // item_ends_turn` off): the next decision is the same hero's.
+    if s.actor == crate::state::NO_SLOT {
+        sim::advance(c, s);
+    }
     Ok(StepResult {
         reward: reward.reward(c, &prev, s),
         done: s.outcome.is_over(),

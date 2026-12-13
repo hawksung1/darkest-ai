@@ -250,12 +250,12 @@ fn anchors_for(c: &Content, s: &BattleState, a: u8) -> Vec<AnchorId> {
         // One click on the inventory slot; its registry position is
         // verified only for slots 1-4, so no badge is drawn (and no click
         // is possible) for slots 5-16.
-        Some(SimAction::UseItem { item }) => {
-            let slot = dd_sim::items::first_slot(s, item).unwrap_or(0);
-            vec![AnchorId::InventorySlot(
-                u8::try_from(slot + 1).unwrap_or(u8::MAX),
-            )]
-        }
+        // No usable stack (or an unaddressable slot): no anchor, never a
+        // guessed slot.
+        Some(SimAction::UseItem { item }) => dd_sim::items::first_slot(s, item)
+            .and_then(|slot| u8::try_from(slot + 1).ok())
+            .map(|n| vec![AnchorId::InventorySlot(n)])
+            .unwrap_or_default(),
         None => Vec::new(),
     }
 }
