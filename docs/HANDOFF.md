@@ -21,6 +21,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Rules batch-1 research (PR #59): `docs/research/rules-batch1-*.md` (second-hand, sourced; not yet in code).
 - Validation harness (PR #61, A8): `dd-train validate --before F --after F`; synthetic content only, no dd-save adapter yet, never run on real saves.
 - Release: README and release zip (PR #39), Korean catalog (PR #40), rules coverage matrix and 20-item backlog (PR #41, `docs/research/rules-coverage.md`).
+- dd-save test flake fix (2026-12-14): `common::scratch_dir` now adds an atomic counter and uses `create_dir`; same-named scratch dirs in parallel tests (coarse Windows clock) let one test's cleanup delete another's tree (path-not-found / GameNotFound flakes). Test-only; no profile_0 behaviour change.
 
 ## Open PRs and CI (2026-12-14)
 - #60 dd-core Screen/ActionKinds/score: security GO-with-fixes; its decision is being renumbered to D-079 (not yet in the log); fixes in progress.

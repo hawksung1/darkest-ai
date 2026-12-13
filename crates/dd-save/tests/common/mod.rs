@@ -39,17 +39,24 @@ pub fn fixture(set: &str, file: &str) -> Document {
 }
 
 /// A unique scratch directory under the system temp dir (tests only; never a
-/// game or save folder).
+/// game or save folder). Unique per process (pid), per call (atomic counter)
+/// and by time; a clock with a coarse tick (Windows CI) gave two parallel
+/// tests the same name, and one test's cleanup then deleted the other's tree
+/// ("path not found", "game not found" flakes). `create_dir` (not `_all`)
+/// fails loudly if the directory already exists.
 pub fn scratch_dir(label: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
-        "dd-save-test-{label}-{}-{}",
+        "dd-save-test-{label}-{}-{n}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir(&dir).unwrap_or_else(|e| panic!("scratch dir {dir:?}: {e}"));
     dir
 }
 
