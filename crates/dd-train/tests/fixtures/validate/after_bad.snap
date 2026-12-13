@@ -1,0 +1,10 @@
+# Synthetic fixture (invented content from dd_sim::synthetic, no real save).
+unit h1 side=hero rank=1 class=syn_guard weapon=0 armour=0 level=0 skills=strike:0,bash:0,cover:0,rally:0 hp=34 max_hp=34 stress=0 status=
+unit h2 side=hero rank=2 class=syn_rogue weapon=0 armour=0 level=0 skills=cut:0,lunge:0,shove:0,hook:0 hp=25 max_hp=25 stress=60 status=
+unit h3 side=hero rank=3 class=syn_archer weapon=0 armour=0 level=0 skills=shot:0,flag:0,volley:0,parry:0 hp=26 max_hp=26 stress=0 status=
+unit h4 side=hero rank=4 class=syn_healer weapon=0 armour=0 level=0 skills=smite:0,mend:0,purge:0,zap:0 hp=24 max_hp=24 stress=0 status=
+unit m1 side=monster rank=1 class=syn_grunt hp=22 max_hp=15 status=blight
+unit m2 side=monster rank=2 class=syn_grunt hp=15 max_hp=15 status=
+unit m3 side=monster rank=3 class=syn_caster hp=12 max_hp=12 status=
+unit m4 side=monster rank=4 class=syn_caster hp=0 max_hp=12 status=dead
+action actor=h1 skill=strike target=1
