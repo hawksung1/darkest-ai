@@ -3,32 +3,34 @@
 # this file). Keys are Fluent identifiers: letters, digits, '-' and '_'.
 
 hud-title = DD-Advisor
-hud-section-win = Win probability
+hud-section-headline = Clear chance
+headline-expedition = This dungeon
+headline-campaign = Whole game
 hud-section-actions = Recommended actions
 hud-actions-hint = policy %
 hud-actions-hint-rule = rule score
 hud-actions-hint-rank = rank order only
-hud-actions-hint-win = win % if chosen
-hud-actions-hint-hp = party HP lost if chosen
-hud-hp-lost = -{ $value }% HP
-hud-pct-neg = -{ $value }%
+hud-actions-hint-best = chance this is the best press
 hud-actions-empty = No legal actions
 hud-pct = { $value }%
 hud-pct-above = >{ $value }%
 hud-pct-below = <{ $value }%
+hud-pct-other = other: { $value }%
 hud-score = { $value }
 
-scope-fight = Fight
 scope-expedition = Expedition
 scope-campaign = Campaign
 
 win-na = n/a
+headline-na-expedition = n/a: no expedition simulation yet
+headline-na-campaign = n/a: no campaign simulation yet
 badge-uncalibrated = uncalibrated
 source-value-head = value head
 source-sim-rollout = { $n } sim rollouts, { $policy } policy
 source-sim-rollout-invalid = { $invalid } of { $n } sim rollouts invalid (stalled or failed), { $policy } policy
 source-ci = 95% CI { $low }–{ $high }%
 source-sample = sample data
+source-combat-value = combat-level value, { $n } rollouts
 
 action-skill = { $skill }
 action-skill-target = { $skill } → rank { $rank }
@@ -62,7 +64,9 @@ live-hero-stunned = Acting hero is stunned: no choice this turn
 live-unreadable = Save state not readable for advice (see log)
 live-plan-two = Plan: { $first } → { $second }
 live-plan-one = Plan: { $first }
-live-saturated = Win % saturated (all similar): showing party HP lost instead
+live-near-tie = Choices are nearly equal
+live-estimate-invalid = Some simulations did not finish: percents unavailable
+live-switch-sums = Other skills show their total chance
 live-badge-unconfirmed = Best click ({ $clickable }) not shown: position not confirmed
 live-simplified-short = Simplified sim: buffs, cooldowns, DoTs not read
 note-emergency-stop = Emergency stop: all automation halted
@@ -89,3 +93,8 @@ hotkey-assist-mode = Auto-play on/off (F10; turning it on needs F9)
 hotkey-move-overlay = Move the HUD panel (F7)
 hotkey-confirm = Single step: confirm and run the suggested action once (F9)
 hotkey-emergency-stop = Emergency stop
+
+setting-headline = Headline numbers
+setting-headline-both = Both
+setting-headline-expedition = Dungeon only
+setting-headline-campaign = Whole game only

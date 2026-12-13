@@ -31,7 +31,10 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
   --out-dir DIR      advice.jsonl and frames/ go here (default logs\\advice next to
                      the exe; never inside the save or game folders)
   --seconds N        how long to watch (default 900)
-  --rollouts N       simulator rollouts for the fight win probability (default 200)
+  --rollouts N       simulator rollouts per legal action for the percents (default 200)
+  --headline WHICH   headline numbers: both (default), expedition or campaign
+  --settings FILE    settings file (`headline_scopes = both|expedition|campaign`);
+                     --headline overrides it
   --size WxH         PNG frame size (default 1280x720)
   --no-png           do not write PNG frames
   --settle-ms N      wait until the save files are unchanged this long (default 250)
@@ -65,6 +68,10 @@ struct Args {
     /// `--show-in-background` given explicitly.
     show_in_background_explicit: bool,
     locale: String,
+    /// `--headline`, overrides the settings file.
+    headline: Option<dd_ui::HeadlineScopes>,
+    /// `--settings`: a settings file (design 8).
+    settings: Option<PathBuf>,
     /// Read the game screen (overlay mode) as the fast live source.
     screen: bool,
     /// Save every Nth captured frame (calibration; local logs only).
@@ -167,6 +174,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         hide_in_background: false,
         show_in_background_explicit: false,
         locale: "auto".into(),
+        headline: None,
+        settings: None,
         screen: true,
         dump_frames: 0,
         capture_in_background: false,
@@ -203,6 +212,14 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--hide-in-background" => a.hide_in_background = true,
             "--locale" => a.locale = val("--locale")?,
+            "--headline" => {
+                let v = val("--headline")?;
+                a.headline = Some(
+                    dd_ui::HeadlineScopes::parse(&v)
+                        .ok_or("--headline wants both, expedition or campaign")?,
+                );
+            }
+            "--settings" => a.settings = Some(PathBuf::from(val("--settings")?)),
             "--no-screen" => a.screen = false,
             "--capture-in-background" => a.capture_in_background = true,
             "--dump-frames" => {
@@ -224,6 +241,19 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         return Err("give exactly one of --save-dir and --once".into());
     }
     Ok(a)
+}
+
+impl Args {
+    /// Headline scopes: the command line over the settings file over the
+    /// default (`both`).
+    fn headline_scopes(&self) -> dd_ui::HeadlineScopes {
+        self.headline.unwrap_or_else(|| {
+            self.settings
+                .as_deref()
+                .map(|p| dd_ui::Settings::load(p).headline_scopes)
+                .unwrap_or_default()
+        })
+    }
 }
 
 fn tiny_skia_from(rgba: Vec<u8>, w: u32, h: u32) -> Option<dd_ui::Pixmap> {
@@ -675,13 +705,16 @@ impl Session {
             brain: RuleBrain::default(),
             opts: AdviceOptions {
                 rollouts: args.rollouts,
-                // Badges, rows and the headline are all P(win | action).
-                win_per_action: true,
+                // Rows and badges are P(this is the best press) over all
+                // legal actions (D-068); the headline is "n/a" until the
+                // expedition and campaign simulations exist.
+                per_action: true,
                 ..AdviceOptions::default()
             },
             cat,
             renderer: Renderer::new(fonts),
             layout: LayoutOptions {
+                headline_scopes: args.headline_scopes(),
                 max_rows: 5,
                 ..LayoutOptions::default()
             },

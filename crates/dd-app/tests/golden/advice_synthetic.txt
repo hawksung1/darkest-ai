@@ -1,9 +1,11 @@
-1 skill:cut@enemy2 0.9930
-2 skill:cut@enemy1 0.0069
-3 skill:shove@enemy2 0.0001
-4 skill:hook@enemy3 0.0000
-5 skill:hook@enemy4 0.0000
-6 skill:shove@enemy1 0.0000
-7 move:1 0.0000
-8 move:3 0.0000
+1 skill:cut@enemy2 0.9930 best_p 0.3219 pct 32 utility -0.0443
+2 skill:cut@enemy1 0.0069 best_p 0.2644 pct 27 utility -0.0466
+3 skill:shove@enemy2 0.0001 best_p 0.1424 pct 14 utility -0.0519
+4 skill:hook@enemy4 0.0000 best_p 0.1418 pct 14 utility -0.0520
+5 skill:hook@enemy3 0.0000 best_p 0.0655 pct 7 utility -0.0556
+6 skill:shove@enemy1 0.0000 best_p 0.0639 pct 6 utility -0.0574
+7 move:1 0.0000 best_p 0.0000 pct 0 utility -0.0842
+8 move:3 0.0000 best_p 0.0000 pct 0 utility -0.0849
+9 pass 0.0000 best_p 0.0000 pct 0 utility -0.0772
+other None
 win 1.0000 ci Some(("0.9124", "1.0000")) rollouts 40/40

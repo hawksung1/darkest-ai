@@ -655,8 +655,16 @@ pub struct LoggedAction {
     pub side: Option<String>,
     /// The Brain's score (rule score for the rule Brain).
     pub score: f32,
-    /// P(win | this action now) from rollouts, when computed.
+    /// P(win | this action now) from rollouts, when computed (diagnostic
+    /// only: the HUD no longer shows it).
     pub win_p: Option<f32>,
+    /// Probability that this is the best press now (D-068), 0..=1.
+    pub best_p: Option<f32>,
+    /// The whole percent shown for it (all legal actions sum to 100 with
+    /// `other_pct`).
+    pub pct: Option<u8>,
+    /// Mean combat-level utility of this action's rollouts.
+    pub utility: Option<f32>,
     /// Mean share of party max hp lost / hero deaths per fight in those
     /// rollouts (the secondary signal when win rates saturate).
     pub hp_lost: Option<f32>,
@@ -698,7 +706,8 @@ pub struct AdviceRecord {
     /// Acting hero (party index, class id).
     pub actor: Option<(usize, String)>,
     pub ranked: Vec<LoggedAction>,
-    /// Fight win probability with its 95 % interval and rollout counts.
+    /// Diagnostic fight win probability (of the first row's rollouts) with
+    /// its 95 % interval and rollout counts. Not shown on the HUD.
     pub win_p: Option<f32>,
     pub win_ci95: Option<(f32, f32)>,
     pub rollouts: u32,
@@ -718,17 +727,21 @@ pub struct AdviceRecord {
     pub screen: Option<ScreenRead>,
     /// Click step of the badges (`choose_command` / `choose_target:N`).
     pub step: String,
-    /// Badges shown: (clickable, rank, value).
-    pub badges: Vec<(String, u8, Option<f32>)>,
+    /// Badges shown: (clickable, rank, value, whole percent drawn).
+    pub badges: Vec<(String, u8, Option<f32>, Option<u8>)>,
     /// Screen context and its full clickable registry: (name, scored by the
     /// advice, position verified).
     pub context: &'static str,
     pub registry: Vec<(&'static str, bool, bool)>,
     /// Screen notes where the screen and the save state disagree.
     pub screen_notes: Vec<String>,
-    /// The win estimates do not separate the actions (all intervals
-    /// overlap); rows keep the Brain's order.
-    pub saturated: bool,
+    /// All legal actions are within the indifference margin of the best.
+    pub near_tie: bool,
+    /// Whole percent of the legal actions that have no row (the "other"
+    /// line).
+    pub other_pct: Option<u8>,
+    /// Some rollout stalled or failed: no percents were computed.
+    pub estimate_invalid: bool,
     /// The advice came from the precomputed cache (computed during the
     /// previous animation).
     pub precomputed: bool,
@@ -780,7 +793,7 @@ impl AdviceRecord {
             .iter()
             .map(|a| {
                 format!(
-                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"win_p\":{},\"hp_lost\":{},\"deaths\":{},\"by_hero\":[{}]}}",
+                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"best_p\":{},\"pct\":{},\"utility\":{},\"win_p\":{},\"hp_lost\":{},\"deaths\":{},\"by_hero\":[{}]}}",
                     a.rank,
                     json_str(&a.short()),
                     json_str(&a.kind),
@@ -788,6 +801,9 @@ impl AdviceRecord {
                     json_opt(a.target),
                     a.side.as_deref().map_or("null".into(), json_str),
                     json_f32(Some(a.score)),
+                    json_f32(a.best_p),
+                    json_opt(a.pct),
+                    json_f32(a.utility),
                     json_f32(a.win_p),
                     json_f32(a.hp_lost),
                     json_f32(a.deaths),
@@ -865,11 +881,12 @@ impl AdviceRecord {
         let badges: Vec<String> = self
             .badges
             .iter()
-            .map(|(a, r, v)| {
+            .map(|(a, r, v, pct)| {
                 format!(
-                    "{{\"clickable\":{},\"rank\":{r},\"value\":{}}}",
+                    "{{\"clickable\":{},\"rank\":{r},\"value\":{},\"pct\":{}}}",
                     json_str(a),
-                    json_f32(*v)
+                    json_f32(*v),
+                    json_opt(*pct)
                 )
             })
             .collect();
@@ -890,7 +907,7 @@ impl AdviceRecord {
             .map(|(k, v)| format!("{}:{}", json_str(k), json_f32(Some(*v))))
             .collect();
         let extra = format!(
-            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"saturated\":{},\"precomputed\":{},\"actor_source\":{},\"portraits_learned\":{},\"latency_ms\":{{{}}}",
+            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"near_tie\":{},\"other_pct\":{},\"estimate_invalid\":{},\"precomputed\":{},\"actor_source\":{},\"portraits_learned\":{},\"latency_ms\":{{{}}}",
             json_str(self.source),
             screen,
             json_str(&self.step),
@@ -898,7 +915,9 @@ impl AdviceRecord {
             json_str(self.context),
             registry.join(","),
             snotes.join(","),
-            self.saturated,
+            self.near_tie,
+            json_opt(self.other_pct),
+            self.estimate_invalid,
             self.precomputed,
             json_str(self.actor_source),
             self.portraits_learned,
@@ -1006,7 +1025,9 @@ pub fn advise_live<B: Brain + ?Sized>(
         },
         registry: Vec::new(),
         screen_notes: Vec::new(),
-        saturated: false,
+        near_tie: false,
+        other_pct: None,
+        estimate_invalid: false,
         precomputed: false,
         actor_source: "save",
         portraits_learned: 0,
@@ -1113,6 +1134,9 @@ pub fn advise_live<B: Brain + ?Sized>(
                 target: n("target").or_else(|| n("rank")),
                 side,
                 score: r.score,
+                best_p: details.best_p.get(i).copied().flatten(),
+                pct: details.all_rows.get(i).and_then(|row| row.pct),
+                utility: details.utility.get(i).copied().flatten(),
                 win_p: details.stats.get(i).and_then(|st| st.win_rate()),
                 hp_lost: details.stats.get(i).and_then(|st| st.hp_lost_share()),
                 deaths: details.stats.get(i).and_then(|st| st.deaths_per_fight()),
@@ -1140,13 +1164,17 @@ pub fn advise_live<B: Brain + ?Sized>(
         })
         .collect();
     rec.brain_ms = model.latency_ms;
-    let fight = &model.win[0];
-    rec.win_p = fight.p;
-    rec.win_ci95 = fight.ci95;
-    if let Some(dd_ui::model::EstimateSource::SimRollout { n, valid, .. }) = fight.source {
-        rec.rollouts = n;
-        rec.rollouts_valid = valid;
+    if let Some(fight) = &details.fight {
+        rec.win_p = fight.p;
+        rec.win_ci95 = fight.ci95;
+        if let Some(dd_ui::model::EstimateSource::SimRollout { n, valid, .. }) = fight.source {
+            rec.rollouts = n;
+            rec.rollouts_valid = valid;
+        }
     }
+    rec.near_tie = details.near_tie;
+    rec.other_pct = model.other_pct;
+    rec.estimate_invalid = details.estimate_invalid;
     rec.status = AdviceStatus::Advised;
     // Click flow: badges for the step seen on screen (no screen: the first
     // click), at most three, the best always among them.
@@ -1163,14 +1191,16 @@ pub fn advise_live<B: Brain + ?Sized>(
         ClickStep::ChooseCommand => "choose_command".into(),
         ClickStep::ChooseTarget { slot } => format!("choose_target:{slot}"),
     };
-    let badges = clickflow::badges(&model.actions, step, 3);
+    // The click flow works on every legal action, not just the rows shown:
+    // step A sums and step B renormalization need the whole distribution.
+    let badges = clickflow::badges(&details.all_rows, step, 3);
     rec.badges = badges
         .iter()
         .filter(|h| h.badge)
-        .map(|h| (anchor_name(h.anchor), h.rank, h.prob))
+        .map(|h| (anchor_name(h.anchor), h.rank, h.prob, h.pct))
         .collect();
-    let scored: Vec<dd_ui::AnchorId> = model
-        .actions
+    let scored: Vec<dd_ui::AnchorId> = details
+        .all_rows
         .iter()
         .flat_map(|a| a.highlights.iter().copied())
         .collect();
@@ -1179,8 +1209,16 @@ pub fn advise_live<B: Brain + ?Sized>(
         .iter()
         .map(|k| (k.name, scored.contains(&k.id), k.verified))
         .collect();
+    // Step B also badges the other skill slots (switch options) with their
+    // step-A sums; the box says so.
+    let has_switch = match step {
+        ClickStep::ChooseTarget { slot } => badges
+            .iter()
+            .any(|h| h.badge && matches!(h.anchor, dd_ui::AnchorId::SkillSlot(n) if n != slot)),
+        ClickStep::ChooseCommand => false,
+    };
     model.badges = Some(badges);
-    let plan = clickflow::plan(&model.actions);
+    let plan = clickflow::plan(&details.all_rows);
     // Two short notes keep the panel low enough not to cover the back
     // enemy ranks at 720p (play-test finding); the rest is in the log.
     model.notes = vec![
@@ -1188,18 +1226,15 @@ pub fn advise_live<B: Brain + ?Sized>(
             .arg("class", hero.class_id.as_deref().unwrap_or("?"))
             .arg("rank", party_index + 1),
     ];
-    rec.saturated = details.saturated;
-    if details.saturated {
-        // Honest display (review M-4): the win numbers do not separate the
-        // actions; the order is the Brain's, and the hp lost is shown.
-        let hp = details
-            .stats
-            .first()
-            .and_then(|st| st.hp_lost_share())
-            .map_or_else(|| "n/a".to_owned(), |v| format!("{:.0}", v * 100.0));
-        model
-            .notes
-            .insert(0, Message::new("live-saturated").arg("hp", hp));
+    // An invalid estimate is said, not hidden; a near tie is said so equal
+    // percents are not read as "no opinion".
+    if details.estimate_invalid {
+        model.notes.insert(0, Message::new("live-estimate-invalid"));
+    } else if details.near_tie {
+        model.notes.insert(0, Message::new("live-near-tie"));
+    }
+    if has_switch {
+        model.notes.push(Message::new("live-switch-sums"));
     }
     if live.omitted.contains(&"active buffs present") {
         model.notes.push(Message::new("live-simplified-short"));
@@ -1213,10 +1248,13 @@ pub fn advise_live<B: Brain + ?Sized>(
             .notes
             .push(Message::new("live-badge-unconfirmed").arg("clickable", b.0.clone()));
     }
-    // Live mode shows the fight estimate only: expedition and campaign
-    // are always "n/a" today and the rows pushed the panel over the back
-    // enemy ranks (play-test).
-    model.win.truncate(1);
+    // What the percents rest on (design 2, notes line); first to be dropped
+    // when the panel runs out of room.
+    if model.score_kind == dd_ui::ScoreKind::BestPress && !details.estimate_invalid {
+        model
+            .notes
+            .push(Message::new("source-combat-value").arg("n", rec.rollouts));
+    }
     if let Some(p) = plan {
         model.notes.insert(0, p);
     }
