@@ -39,7 +39,8 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
   --hide-in-background  hide the overlay while another window is in front
                      (default: stays over the game; hidden only when the
                      game is minimized or closed)
-  --locale TAG       catalog locale (default en)
+  --locale TAG       catalog locale: en, ko or auto (default auto: $DD_ADVISOR_LOCALE,
+                     then the Windows UI language, then en)
   --no-screen        with --overlay: do not read the game screen (saves only)
   --dump-frames N    save every Nth captured game frame as PNG under OUT/capture
   --capture-in-background
@@ -165,7 +166,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         overlay: false,
         hide_in_background: false,
         show_in_background_explicit: false,
-        locale: "en".into(),
+        locale: "auto".into(),
         screen: true,
         dump_frames: 0,
         capture_in_background: false,
@@ -659,14 +660,11 @@ impl Session {
             .append(true)
             .open(args.out_dir.join("advice.jsonl"))
             .map_err(|e| format!("opening advice.jsonl: {e}"))?;
-        let cat = Catalog::for_locale(&args.locale);
-        #[allow(unused_mut)]
-        let mut fonts = FontSet::embedded();
-        #[cfg(any(windows, feature = "win32-typecheck"))]
-        if cat.locale() != "en"
-            && let Some(bytes) = dd_ui::win32::system_hangul_font()
-        {
-            let _ = fonts.add_fallback(bytes);
+        let cat = Catalog::for_locale(&dd_ui::i18n::auto_locale(&args.locale));
+        // Best effort; without the system Hangul font Hangul shows as boxes.
+        let (fonts, hangul) = FontSet::for_catalog(&cat);
+        if cat.needs_hangul() && !hangul {
+            eprintln!("warning: no Hangul font (malgun.ttf); Korean text will show as boxes");
         }
         let mut model = HudModel::empty();
         model.notes = vec!["live-not-in-battle".into()];

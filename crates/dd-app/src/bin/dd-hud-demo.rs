@@ -21,7 +21,8 @@ const USAGE: &str = "usage: dd-hud-demo [--out FILE.png] [--size WxH] [--locale 
 
   --out FILE.png        PNG to write (default: dd-hud-demo.png in the current folder)
   --size WxH            PNG size (default 1920x1080)
-  --locale TAG          catalog locale, e.g. en or ko (default en; ko is a stub)
+  --locale TAG          catalog locale: en, ko or auto (default auto: $DD_ADVISOR_LOCALE, then the
+                        Windows UI language, then en)
   --seconds N           how long the Windows overlay stays (default 10, 0 = none)
   --no-window           only write the PNG
   --follow-title TITLE  follow this window's client area instead of the primary monitor
@@ -51,7 +52,7 @@ fn parse() -> Result<Args, String> {
     let mut a = Args {
         out: PathBuf::from("dd-hud-demo.png"),
         size: (1920, 1080),
-        locale: "en".into(),
+        locale: "auto".into(),
         seconds: 10,
         window: true,
         follow: None,
@@ -142,15 +143,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let cat = Catalog::for_locale(&args.locale);
-    #[allow(unused_mut)]
-    let mut fonts = FontSet::embedded();
-    #[cfg(any(windows, feature = "win32-typecheck"))]
-    if cat.locale() != "en"
-        && let Some(bytes) = dd_ui::win32::system_hangul_font()
-    {
-        // Best effort; without it Hangul shows as boxes.
-        let _ = fonts.add_fallback(bytes);
+    let cat = Catalog::for_locale(&dd_ui::i18n::auto_locale(&args.locale));
+    // Best effort; without the system Hangul font Hangul shows as boxes.
+    let (fonts, hangul) = FontSet::for_catalog(&cat);
+    if cat.needs_hangul() && !hangul {
+        eprintln!("warning: no Hangul font (malgun.ttf); Korean text will show as boxes");
     }
     let anchors = AnchorSet::demo_placeholder();
     let opts = LayoutOptions {
