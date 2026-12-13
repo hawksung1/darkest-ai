@@ -4,6 +4,8 @@ Date: 2026-12-10 (review fixes M-1..M-8 and cheap minors applied the same day, s
 Inputs: design.md section 11, ADR 0001 4.3/4.8, reuse inventory (`docs/research/language-verification.md` 5), `docs/design/dd-brain.md`.
 Tags: **[design]** our choice; **[unverified]** needs the user's PC; **[proposed]** needs user approval.
 
+> **Update 2026-12-13 (D-068, user instruction):** the meaning of the HUD numbers is redefined in `docs/design/hud-scoring.md`. Action percents = probability that this is the button to press now (sum 100 %), judged on the whole expedition/campaign; the headline = P(clear dungeon) and P(clear game), "n/a" until those simulations exist. This supersedes "headline = best row = best badge", "every number is P(win the fight | action)" and the HP-lost saturation display in sections 5, 5.1 and 5.4 below; the text there is kept as history and describes the code as of 2026-12-13.
+
 ## 1. Pipeline
 `Brain -> ranked_actions (enforce_legal) -> HudModel -> layout (normalized anchors, scale) -> Scene -> raster (tiny-skia + fontdue) -> premultiplied RGBA -> BGRA DIB -> UpdateLayeredWindow`.
 Everything up to the RGBA bitmap is platform-neutral and tested on Linux. `HudModel` is pure data (catalog `Message`s, `Option` numbers; unknown = "n/a", CLAUDE.md rule 3). Advice from saves needs no screen access, so the panel works in every graphics setup; only highlights depend on calibrated anchors.
@@ -36,6 +38,7 @@ Everything up to the RGBA bitmap is platform-neutral and tested on Linux. `HudMo
 - Robustness [review M-4]: layout never trusts the public number fields. Probabilities, intervals and scores go through `layout::sane_unit` (finite and within 0..=1, float overshoot up to 1e-4 clamped); anything else shows "n/a" and draws no bar; bars are clamped to their tracks. Value and latency show "n/a" when not finite.
 
 ## 5. HUD content
+> Superseded in part by D-068 / `docs/design/hud-scoring.md` (2026-12-13); kept as history.
 - Title + mode pill (Advice / Single step / Auto-play / Stopped).
 - Win probability per scope (fight / expedition / campaign): bar, percent or "n/a", **"uncalibrated" badge** whenever `calibrated == false` (always today), source line (value head / N sim rollouts with the policy that played them / sample data). Kept separate from the action scores (design 11.1/11.2).
 - Sample-based estimates carry a 95 % interval (`WinEstimate::ci95`), shown on the source line ("200 sim rollouts, rule policy · 95% CI 98–100%"). A point estimate that rounds to 0 % or 100 % while the interval does not is shown as the bound (">98%", "<2%"); any value in (0, 1) never prints as a bare "0%"/"100%" ("<1%", ">99%") [review M-3].
@@ -67,6 +70,7 @@ Everything up to the RGBA bitmap is platform-neutral and tested on Linux. `HudMo
 - Latency fields per record: `capture`, `read`, `advise`, `capture_to_frame` (capture start to the finished overlay frame).
 
 ### 5.4 One semantic for every number (user requirement 2026-12-11)
+> Superseded in part by D-068 / `docs/design/hud-scoring.md` (2026-12-13); kept as history.
 - In live advice mode every number in the HUD is **P(win the fight | this action is taken now)**, from simulator rollouts (`advice::rollouts_after`: the action first, then the same Brain plays every hero turn; 200 rollouts per action, fixed seed, uncalibrated, Wilson 95 % interval). The rows are ordered by it (ties: the Brain's order); the fight headline is the best row's estimate with its interval, so **headline = best row = best badge**. Badges in step A show the best value of their command (max over its targets), in step B the value of each target. The box header says "win % if chosen" (`ScoreKind::WinIfChosen`); values near 0/100 % use the headline's bound display (">98%"). Test: `crates/dd-app/tests/live.rs` `headline_equals_the_best_row_and_the_best_badge` (every click step) plus the step A/B scene goldens.
 - Saturation (review 2026-12-12 M-4): a row moves above the Brain's top row only when its 95 % interval lies entirely above the top row's; otherwise rows keep the Brain's deterministic order, so rollout noise never reorders them. When no row is clearly different (`saturated` in the log), the HUD says "Win % saturated: no clear difference; order = Brain, top hp lost N%", and every logged row carries the mean share of party hp lost and hero deaths per fight from its rollouts. The headline is the rank-1 row's estimate and equals the gold badge.
 - The rule Brain's own softmax score stays in the log (`ranked[].score`) next to `ranked[].win_p`; the demo (`dd-hud-demo`) still shows rule scores.
