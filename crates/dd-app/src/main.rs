@@ -680,6 +680,9 @@ struct Session {
     /// D-076: the `process_save` anchor and whether `--popup-first-start`
     /// was given (off: never anchors).
     popup_first_start: bool,
+    /// F4: the compiled-in latch (`popup::POPUP_FIRST_START_LATCH`, false
+    /// until E7 is reviewed); a field only so tests can flip it.
+    first_start_latch: bool,
     first_start: dd_app::popup::FirstStartAnchor,
     /// Followed Darkest process (id, creation unix ms) and when it was read.
     game_identity: Option<(dd_app::popup::GameIdentity, Instant)>,
@@ -804,6 +807,7 @@ impl Session {
             popup: dd_app::popup::PopupTracker::default(),
             popup_chain: dd_app::popup::PopupChain::default(),
             popup_first_start: args.popup_first_start,
+            first_start_latch: dd_app::popup::POPUP_FIRST_START_LATCH,
             first_start: dd_app::popup::FirstStartAnchor::default(),
             game_identity: None,
             popup_display: dd_app::popup::PopupDisplay::default(),
@@ -988,8 +992,13 @@ impl Session {
             .as_ref()
             .filter(|(_, at)| at.elapsed() < Duration::from_secs(2))
             .and_then(|(r, _)| r.popup_button);
-        let fs_listing =
-            self.popup_first_start && screen == "popup" && self.popup_chain.anchor_ms().is_none();
+        let fs_effective = self.popup_first_start && self.first_start_latch;
+        let fs_listing = dd_app::popup::first_start_listing_allowed(
+            fs_effective,
+            screen == "popup",
+            self.popup_chain.anchor_ms().is_some(),
+            now,
+        );
         let fs_quiet = fs_listing
             && identity.is_some_and(|(_, created)| {
                 self.slot_root.as_deref().is_some_and(|root| {
@@ -997,7 +1006,7 @@ impl Session {
                 })
             });
         self.first_start.update(&dd_app::popup::FirstStartInput {
-            enabled: self.popup_first_start,
+            enabled: fs_effective,
             now_ms: now,
             screen,
             button: fs_button,
@@ -1138,7 +1147,7 @@ impl Session {
                 "{{\"name\":\"{}\",\"x\":{},\"y\":{},\"verified\":{}}}",
                 k.name, k.cx as i32, k.cy as i32, k.verified
             )),
-            self.popup_first_start,
+            fs_effective,
             self.first_start.stable(),
             fs_quiet_since.map_or("null".into(), |v| v.to_string()),
             self.first_start
@@ -2559,6 +2568,7 @@ mod tests {
         tag: &str,
         flag: bool,
         other_write_after_game_start: bool,
+        latch: bool,
     ) -> (Session, PathBuf, FirstStartWorld) {
         let extra: &[&str] = if flag { &["--popup-first-start"] } else { &[] };
         let (mut s, dir) = scratch_session_with(tag, extra);
@@ -2579,6 +2589,9 @@ mod tests {
         pause();
         let raid_ms = unix_ms();
         pause();
+        // The shipped latch is false; these tests exercise the path as it
+        // will behave once the latch is flipped.
+        s.first_start_latch = latch;
         s.slot_root = Some(root.clone());
         s.started_at = Instant::now()
             .checked_sub(Duration::from_secs(60))
@@ -2630,7 +2643,7 @@ mod tests {
 
     #[test]
     fn the_process_save_anchor_opens_the_popup_gate_after_15_stable_heartbeats() {
-        let (mut s, dir, w) = first_start_session("fsa", true, false);
+        let (mut s, dir, w) = first_start_session("fsa", true, false, true);
         assert!(w.raid_ms > u128::from(w.game.1));
         for k in 1..=15u32 {
             let hb = fs_beat(&mut s, &dir, &w, popup_read());
@@ -2658,7 +2671,7 @@ mod tests {
 
     #[test]
     fn the_flag_off_keeps_todays_closed_gate() {
-        let (mut s, dir, w) = first_start_session("fsb", false, false);
+        let (mut s, dir, w) = first_start_session("fsb", false, false, true);
         for k in 1..=25u32 {
             let hb = fs_beat(&mut s, &dir, &w, popup_read());
             assert_eq!(hb["popup_dismiss_ok"], false, "heartbeat {k}");
@@ -2675,10 +2688,33 @@ mod tests {
     }
 
     #[test]
+    fn the_flag_alone_does_nothing_while_the_compiled_in_latch_is_off() {
+        // F4: the shipped latch is false, so --popup-first-start is inert
+        // even with every other condition true.
+        assert!(!std::hint::black_box(
+            dd_app::popup::POPUP_FIRST_START_LATCH
+        ));
+        let (mut s, dir, w) = first_start_session("fsg", true, false, false);
+        assert!(s.popup_first_start && !s.first_start_latch);
+        for k in 1..=25u32 {
+            let hb = fs_beat(&mut s, &dir, &w, popup_read());
+            assert_eq!(hb["popup_dismiss_ok"], false, "heartbeat {k}");
+            assert!(hb["popup_anchor_kind"].is_null());
+            assert_eq!(hb["popup_first_start_enabled"], false);
+            assert_eq!(
+                hb["popup_first_start_blockers"],
+                serde_json::json!(["flag_off"])
+            );
+            assert!(hb["popup_first_start_quiet_since_ms"].is_null());
+        }
+        cleanup(&dir, &w);
+    }
+
+    #[test]
     fn another_slot_written_since_the_game_started_keeps_the_gate_closed() {
         // The advisor started AFTER that write, so today's "quiet since the
         // advisor started" check passes; only the game-start bound refuses.
-        let (mut s, dir, w) = first_start_session("fsc", true, true);
+        let (mut s, dir, w) = first_start_session("fsc", true, true, true);
         for _ in 0..20 {
             let hb = fs_beat(&mut s, &dir, &w, popup_read());
             assert_eq!(hb["popup_dismiss_ok"], false);
@@ -2702,7 +2738,7 @@ mod tests {
 
     #[test]
     fn a_changing_popup_never_reaches_the_anchor() {
-        let (mut s, dir, w) = first_start_session("fsd", true, false);
+        let (mut s, dir, w) = first_start_session("fsd", true, false, true);
         for k in 0..40u32 {
             let mut r = popup_read();
             // The button flips every 10th heartbeat: never 15 in a row.
@@ -2718,7 +2754,7 @@ mod tests {
 
     #[test]
     fn the_anchor_serves_one_popup_episode_per_advisor_run() {
-        let (mut s, dir, w) = first_start_session("fse", true, false);
+        let (mut s, dir, w) = first_start_session("fse", true, false, true);
         let mut hb = serde_json::Value::Null;
         for _ in 0..15 {
             hb = fs_beat(&mut s, &dir, &w, popup_read());
@@ -2747,7 +2783,7 @@ mod tests {
 
     #[test]
     fn a_lost_process_identity_breaks_the_anchor() {
-        let (mut s, dir, w) = first_start_session("fsf", true, false);
+        let (mut s, dir, w) = first_start_session("fsf", true, false, true);
         for _ in 0..15 {
             fs_beat(&mut s, &dir, &w, popup_read());
         }

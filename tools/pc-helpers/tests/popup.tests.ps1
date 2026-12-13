@@ -134,13 +134,21 @@ Check "fs: advisor gate closed still refused" (Test-PopupDismissGate $none (HbFs
 Check "fs: expired" (Test-PopupDismissGate $none (HbFs @{}) ([int64]1798210800000) 0 $pid0 $pst0 $adv0) "expired"
 # One click per advisor run on this path.
 $fsOne = @("$($now - 1900000) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=f1 reason=first start", "$($now - 1899500) POPUP_DONE popup-dismiss label=f1")
-Check "fs: a second process_save click in the same advisor run" (Test-PopupDismissGate $fsOne (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "one click"
+Check "fs: a second process_save click in the same game process" (Test-PopupDismissGate $fsOne (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "one click"
 Check "fs: an aborted process_save intent also uses the run's click" (Test-PopupDismissGate @("$($now - 1900000) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=f1 reason=first start", "$($now - 1899900) POPUP_ABORTED the game lost the foreground") (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "one click"
-$fsOld = @("$($now - 7200000) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=f0 reason=earlier run", "$($now - 7199500) POPUP_DONE popup-dismiss label=f0")
-Check "fs: a process_save click of an EARLIER advisor run does not count" (Test-PopupDismissGate $fsOld (HbFs @{}) $now 0 $pid0 $pst0 $adv0) ""
+# F2: the click budget is per GAME process: a restarted advisor in the same game process stays refused.
+$fsOld = @("$($now - 7200000) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=f0 reason=earlier advisor run", "$($now - 7199500) POPUP_DONE popup-dismiss label=f0")
+Check "fs: a process_save click of an EARLIER advisor run in the SAME game process still counts (advisor restarted)" (Test-PopupDismissGate $fsOld (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "one click"
+Check "fs: ... also with an earlier advisor that only aborted" (Test-PopupDismissGate @("$($now - 7200000) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=f0 reason=earlier advisor run", "$($now - 7199900) POPUP_ABORTED the game lost the foreground") (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "one click"
+$fsPrevGame = @("$($pst0 - 500000) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=g0 reason=an earlier game process", "$($pst0 - 499500) POPUP_DONE popup-dismiss label=g0")
+Check "fs: a click made before this game process started does not count" (Test-PopupDismissGate $fsPrevGame (HbFs @{}) $now 0 $pid0 $pst0 $adv0) ""
+Check "fs: with the advisor older than the game process the earlier start bounds the run" (Test-PopupDismissGate @("$($pst0 - 500) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=g1 reason=before the game started", "$($pst0 - 400) POPUP_DONE popup-dismiss label=g1") (HbFs @{}) $now 0 $pid0 $pst0 ([int64]($pst0 - 1000))) "one click"
+# F5: only a popup that was up before any play: any POPUP_DONE since the start refuses, whatever its anchor kind.
 $fsBattle = @("$($now - 1900000) POPUP_INTENT popup_since=11 anchor=battle x=1007 y=115 label=b1 reason=anchor=process_save", "$($now - 1899500) POPUP_DONE popup-dismiss label=b1")
-Check "fs: a battle-anchored click (even with the words in its reason) is not the run's process_save click" (Test-PopupDismissGate $fsBattle (HbFs @{}) $now 0 $pid0 $pst0 $adv0) ""
-Check "fs: a pre-D-076 log line without the anchor field is not a process_save click" (Test-PopupDismissGate @("$($now - 1900000) POPUP_INTENT popup_since=11 x=1007 y=115 label=b1 reason=old", "$($now - 1899500) POPUP_DONE popup-dismiss label=b1") (HbFs @{}) $now 0 $pid0 $pst0 $adv0) ""
+Check "fs: an earlier battle-anchored popup click in this game process closes the process_save path" (Test-PopupDismissGate $fsBattle (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "since the game process started"
+Check "fs: a pre-D-076 popup click line (no anchor field) closes it too" (Test-PopupDismissGate @("$($now - 1900000) POPUP_INTENT popup_since=11 x=1007 y=115 label=b1 reason=old", "$($now - 1899500) POPUP_DONE popup-dismiss label=b1") (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "since the game process started"
+Check "fs: a battle-anchored popup click BEFORE this game process started does not" (Test-PopupDismissGate @("$($pst0 - 500000) POPUP_INTENT popup_since=11 anchor=battle x=1007 y=115 label=b2 reason=earlier game", "$($pst0 - 499500) POPUP_DONE popup-dismiss label=b2") (HbFs @{}) $now 0 $pid0 $pst0 $adv0) ""
+Check "fs: an aborted battle popup try (no DONE) does not close it" (Test-PopupDismissGate @("$($now - 1900000) POPUP_INTENT popup_since=11 anchor=battle x=1007 y=115 label=b3 reason=aborted one", "$($now - 1899900) POPUP_ABORTED the game lost the foreground") (HbFs @{}) $now 0 $pid0 $pst0 $adv0) ""
 $fsOwn = @("$($now - 50) POPUP_INTENT popup_since=$($now - 20000) anchor=process_save x=1007 y=115 label=f2 reason=this call")
 Check "fs: the call's own INTENT does not block its own re-check" (Test-PopupDismissGate $fsOwn (HbFs @{}) $now ([int64]($now - 100)) $pid0 $pst0 $adv0) ""
 Check "fs: without the own marker the same line blocks (already clicked)" (Test-PopupDismissGate $fsOwn (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "already clicked"

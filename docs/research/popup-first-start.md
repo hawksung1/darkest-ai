@@ -175,13 +175,22 @@ the value of N, and whether the user runs the profile-switch experiment first
   and at most 30 min old (R2 bound); others quiet since the GAME process
   start (not the advisor start); no battle-chain episode needed (there was no
   battle).
-- One click per advisor run: the tracker SPENDS the anchor when it is lost for
+- Review amendments (security review of PR #52, F2-F6): the click budget is
+  per GAME process, not per advisor run (see below); the path is spent as soon
+  as a battle anchor has been seen in the run and `popup.ps1` refuses after
+  any `POPUP_DONE` since the start, so it serves only a popup that was up
+  before any play; a compiled-in latch `POPUP_FIRST_START_LATCH` (false) makes
+  the flag inert until E7 is reviewed; the extra other-slot listing runs only
+  before the trial expiry (2026-12-26 00:00 KST; the existing listing sites
+  of D-064 need the same follow-up or a renewal).
+- One click per advisor run in the tracker (it SPENDS the anchor when it is lost for
   any reason (popup gone, `none`/`unknown`, button or state change, identity
-  or file change) and never re-anchors in the run; `popup.ps1` additionally
+  or file change) and never re-anchors in the run); `popup.ps1` additionally
   refuses when the actions log holds a `POPUP_INTENT popup_since=<n>
-  anchor=process_save` line at or after the OS start time of the advisor
-  process (aborted tries count; read from the fixed prefix, so a free-text
-  reason cannot forge or hide it).
+  anchor=process_save` line at or after the EARLIER of the OS start times of
+  the game process and the advisor process (aborted tries count; read from
+  the fixed prefix, so a free-text reason cannot forge or hide it), so
+  restarting the advisor inside one game process never grants another click.
 - Heartbeat fields: `popup_anchor_kind` (`battle` | `process_save` | null),
   `popup_first_start_enabled`, `popup_first_start_stable` (heartbeats in a
   row), `popup_first_start_quiet_since_ms` (the game process creation time

@@ -33,8 +33,13 @@
 #  * popup_first_start_quiet_since_ms equals that process's creation time:
 #    the advisor verified every other slot quiet since the GAME PROCESS start
 #    (names and times only; this helper lists no save folder itself);
-#  * at most ONE click per advisor run on this path: no POPUP_INTENT line
-#    with anchor=process_save at or after the advisor process's OS start time.
+#  * at most ONE click per GAME PROCESS on this path (review F2): no
+#    POPUP_INTENT line with anchor=process_save at or after the earlier of the
+#    game process's and the advisor process's OS start times (so restarting
+#    the advisor inside the same game process does not grant another click);
+#  * the path serves only a popup that was up before any play (review F5):
+#    refused when any POPUP_DONE exists since that same start (the advisor
+#    itself spends the path once it has seen a battle anchor).
 # Log lines use their own kinds (POPUP_INTENT / POPUP_DONE / POPUP_ABORTED) so
 # no battle rule (raid-write check, first click, D-066 retry, 150 cap) counts
 # them.
@@ -95,7 +100,9 @@ function Get-PopupAnchorKind($hb) {
 #   $ownCallMs: start of the current call when its INTENT is already logged
 #   (the re-check right before the click), else 0.
 #   $advStartMs: the OS start time of the advisor process (unix ms; needed
-#   only for the process_save one-click-per-run rule, 0 = unknown = refused).
+#   only for the process_save rules, 0 = unknown = refused). With the game
+#   process start ($procStartMs) it bounds the one-click-per-game-process
+#   and no-earlier-POPUP_DONE rules of the process_save path.
 function Test-PopupDismissGate([string[]]$lines, $hb, [int64]$now, [int64]$ownCallMs, [int]$procId, [int64]$procStartMs, [int64]$advStartMs = 0) {
   if ($now -ge $PopupExpiresMs) { return "D-073 expired" }
   if ($hb.screen -ne "popup") { return "screen is '$($hb.screen)', not a popup" }
@@ -116,7 +123,7 @@ function Test-PopupDismissGate([string[]]$lines, $hb, [int64]$now, [int64]$ownCa
   if ($null -eq $hb.popup_streak -or [int]$hb.popup_streak -lt $minStreak) { return "fewer than $minStreak popup heartbeats in a row" }
   if ($anchorKind -eq "process_save") {
     # D-076: the process + save proof, mirrored from the advisor's own gate.
-    if ($hb.popup_first_start_enabled -ne $true) { return "the process_save path is off in this advisor run (--popup-first-start not given)" }
+    if ($hb.popup_first_start_enabled -ne $true) { return "the process_save path is off in this advisor run (flag not given, or the compiled-in latch is still false)" }
     if ($null -eq $hb.popup_first_start_stable -or [int]$hb.popup_first_start_stable -lt $PopupFirstStartStreak) { return "the popup has not been stable for $PopupFirstStartStreak heartbeats (same button, same state, no gap)" }
     if ($procStartMs -le 0) { return "the game process start time is unknown" }
     if ($null -eq $hb.raid_mtime_ms) { return "no profile_1 raid file time in the heartbeat" }
@@ -132,6 +139,11 @@ function Test-PopupDismissGate([string[]]$lines, $hb, [int64]$now, [int64]$ownCa
   $since = [int64]$hb.popup_since_ms
   $hour = 0
   $runFirstStart = 0
+  $doneInRun = 0
+  # process_save: the run starts at the EARLIER of the game and the advisor
+  # process (both known: checked above).
+  $runStart = [int64]0
+  if ($anchorKind -eq "process_save") { $runStart = [Math]::Min([int64]$procStartMs, [int64]$advStartMs) }
   $lastKind = ""
   $lastT = [int64]0
   $lastDone = [int64]0
@@ -142,11 +154,12 @@ function Test-PopupDismissGate([string[]]$lines, $hb, [int64]$now, [int64]$ownCa
     if ($ownCallMs -gt 0 -and $t -ge $ownCallMs) { continue }
     $lastKind = $kind; $lastT = $t
     if ($kind -eq "POPUP_DONE" -and $t -gt $lastDone) { $lastDone = $t }
+    if ($kind -eq "POPUP_DONE" -and $anchorKind -eq "process_save" -and $t -ge $runStart) { $doneInRun++ }
     if ($kind -ne "POPUP_INTENT") { continue }
-    # D-076: one click per advisor run on the process_save path. The fields
-    # before reason= are fixed by act2.ps1 (the label is restricted), so a
-    # reason cannot forge or hide this marker.
-    if ($l -match '^\d+ POPUP_INTENT popup_since=\d+ anchor=process_save ' -and $t -ge $advStartMs) { $runFirstStart++ }
+    # D-076 (review F2): one click per GAME process on the process_save path.
+    # The fields before reason= are fixed by act2.ps1 (the label is
+    # restricted), so a reason cannot forge or hide this marker.
+    if ($l -match '^\d+ POPUP_INTENT popup_since=\d+ anchor=process_save ' -and $t -ge $runStart) { $runFirstStart++ }
     if ($l -match '^\d+ POPUP_INTENT popup_since=(\d+) ' -and [int64]$Matches[1] -eq $since) { return "this popup was already clicked once" }
     if ($t -ge $now - 3600000) { $hour++ }
   }
@@ -155,6 +168,7 @@ function Test-PopupDismissGate([string[]]$lines, $hb, [int64]$now, [int64]$ownCa
   if ($lastDone -gt 0 -and [int64]$hb.popup_anchor_ms -le $lastDone) { return "no battle proven since the last popup click (popup_anchor_ms is not newer than POPUP_DONE)" }
   if ($lastKind -eq "POPUP_INTENT") { return "the previous popup click has no DONE or ABORTED line" }
   if ($hour -ge $PopupMaxPerHour) { return "$PopupMaxPerHour popup clicks in the last hour" }
-  if ($anchorKind -eq "process_save" -and $runFirstStart -gt 0) { return "the process_save path already had its one click in this advisor run" }
+  if ($anchorKind -eq "process_save" -and $runFirstStart -gt 0) { return "the process_save path already had its one click in this game process (the advisor may have been restarted)" }
+  if ($anchorKind -eq "process_save" -and $doneInRun -gt 0) { return "a popup click already happened since the game process started: the process_save path is only for a popup that was up before any play" }
   return ""
 }

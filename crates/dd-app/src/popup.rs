@@ -34,6 +34,27 @@ pub const POPUP_FIRST_START_STREAK: u32 = 15;
 /// written at most this long ago.
 pub const POPUP_FIRST_START_RAID_MAX_AGE_MS: u128 = 30 * 60 * 1000;
 
+/// D-076 security review F4: the compiled-in latch of the `process_save`
+/// path. It stays `false` in every build until experiment E7 (R1, profile
+/// switch inside one game process; `docs/phase0-recon.md`) is recorded and
+/// reviewed; while it is `false` the `--popup-first-start` flag does nothing
+/// (the heartbeat reports `popup_first_start_enabled: false`). Flipping it is
+/// a reviewed code change, never a launch option.
+pub const POPUP_FIRST_START_LATCH: bool = false;
+
+/// Whether the extra other-slot listing of the `process_save` path may run
+/// now: the path is effectively on (flag AND latch), a popup is on screen,
+/// no battle anchor owns it, and the trial rules have not expired (F6: the
+/// D-064 listing exception expires with the other trial rules).
+pub fn first_start_listing_allowed(
+    effective: bool,
+    screen_is_popup: bool,
+    battle_anchor: bool,
+    now_ms: u128,
+) -> bool {
+    effective && screen_is_popup && !battle_anchor && now_ms < POPUP_EXPIRES_MS
+}
+
 /// What proved that a popup belongs to the watched slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnchorKind {
@@ -261,8 +282,11 @@ pub struct FirstStartInput<'a> {
 ///
 /// An anchor that was established and is then lost for any reason is SPENT:
 /// the path stays closed for the rest of the advisor run (at most one
-/// episode, so at most one click, per run; act2.ps1 also counts
-/// `POPUP_INTENT anchor=process_save` lines since the advisor started).
+/// episode per run). The path is also spent as soon as a battle anchor has
+/// been seen in the run (F5: it serves only a popup that was already up
+/// before any play). Per GAME process, act2.ps1/popup.ps1 count
+/// `POPUP_INTENT anchor=process_save` lines since the game process started
+/// (F2) and refuse after any `POPUP_DONE` since then.
 #[derive(Debug, Clone, Default)]
 pub struct FirstStartAnchor {
     identity: Option<GameIdentity>,
@@ -294,9 +318,16 @@ impl FirstStartAnchor {
             self.blockers = vec!["flag_off"];
             return;
         }
+        // F5: a battle anchor, once seen, closes this path for the run.
+        if i.battle_anchor {
+            self.spent = true;
+        }
         let mut b: Vec<&'static str> = Vec::new();
         // Hard conditions: any failure drops the run (and spends an
         // established anchor).
+        if i.now_ms >= POPUP_EXPIRES_MS {
+            b.push("expired");
+        }
         if self.spent {
             b.push("run_spent");
         }
@@ -825,6 +856,13 @@ mod tests {
                 Box::new(|i| i.battle_anchor = true),
             ),
             ("not_profile_1", Box::new(|i| i.profile = Some(0))),
+            (
+                "expired",
+                Box::new(|i| {
+                    i.now_ms = POPUP_EXPIRES_MS;
+                    i.raid_mtime_ms = Some(i.now_ms - 60_000);
+                }),
+            ),
             ("not_profile_1", Box::new(|i| i.profile = None)),
             (
                 "save_folder_not_detected",
@@ -1035,7 +1073,8 @@ mod tests {
     }
 
     #[test]
-    fn the_anchor_is_not_taken_while_the_battle_chain_owns_the_popup() {
+    fn a_battle_anchor_closes_the_path_for_the_rest_of_the_run() {
+        // F5: the path serves only a popup that was up before any play.
         let mut a = FirstStartAnchor::default();
         let mut t = T0;
         for _ in 0..30 {
@@ -1045,6 +1084,56 @@ mod tests {
             t += 2_000;
         }
         assert_eq!(a.anchor_ms(), None);
-        assert!(!a.spent());
+        assert!(a.spent());
+        // The battle chain breaks later; a clean, stable popup is still
+        // refused by this path.
+        for _ in 0..40 {
+            a.update(&fsi(t));
+            t += 2_000;
+        }
+        assert_eq!(a.anchor_ms(), None);
+        assert!(a.blockers().contains(&"run_spent"));
+    }
+
+    #[test]
+    fn a_single_battle_anchor_heartbeat_between_popups_spends_the_run() {
+        let mut a = FirstStartAnchor::default();
+        let mut t = run(&mut a, 10);
+        let mut i = fsi(t);
+        i.battle_anchor = true;
+        i.screen = "combat";
+        a.update(&i);
+        assert!(a.spent());
+        t += 2_000;
+        for _ in 0..POPUP_FIRST_START_STREAK + 5 {
+            a.update(&fsi(t));
+            t += 2_000;
+        }
+        assert_eq!(a.anchor_ms(), None);
+    }
+
+    #[test]
+    fn the_latch_is_off_in_the_shipped_code_and_gates_the_listing() {
+        // Flip this assertion together with the reviewed change that sets
+        // the latch (after E7 is recorded and reviewed).
+        assert!(!std::hint::black_box(POPUP_FIRST_START_LATCH));
+        // effective = flag AND latch; the listing needs a popup, no battle
+        // anchor and an unexpired trial.
+        assert!(first_start_listing_allowed(true, true, false, T0));
+        assert!(!first_start_listing_allowed(false, true, false, T0));
+        assert!(!first_start_listing_allowed(true, false, false, T0));
+        assert!(!first_start_listing_allowed(true, true, true, T0));
+        assert!(!first_start_listing_allowed(
+            true,
+            true,
+            false,
+            POPUP_EXPIRES_MS
+        ));
+        assert!(first_start_listing_allowed(
+            true,
+            true,
+            false,
+            POPUP_EXPIRES_MS - 1
+        ));
     }
 }
