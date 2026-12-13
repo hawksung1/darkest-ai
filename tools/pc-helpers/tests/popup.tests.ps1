@@ -71,19 +71,104 @@ Check "other process id" (Test-PopupDismissGate $none (Hb @{}) $now 0 4243 $pst0
 Check "restarted game (other start time)" (Test-PopupDismissGate $none (Hb @{}) $now 0 $pid0 ([int64]999000005000)) "not the one proven"
 Check "no identity in the heartbeat" (Test-PopupDismissGate $none (Hb @{ popup_game_pid = $null }) $now 0 $pid0 $pst0) "identity"
 Check "start time within 2 s is the same process" (Test-PopupDismissGate $none (Hb @{}) $now 0 $pid0 ([int64]999000001500)) ""
-Check "re-check, other process" (Test-PopupRecheck (Hb @{}) (Get-PopupPoint (Hb @{})) ([int64](Hb @{}).popup_since_ms) 4243 $pst0) "process changed"
+Check "re-check, other process" (Test-PopupRecheck (Hb @{}) (Get-PopupPoint (Hb @{})) ([int64](Hb @{}).popup_since_ms) 4243 $pst0 "battle") "process changed"
 # M1: the re-check must see the same button and the same episode.
 $h0 = Hb @{}
 $pt0 = Get-PopupPoint $h0
-Check "re-check, nothing changed" (Test-PopupRecheck $h0 $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0) ""
+Check "re-check, nothing changed" (Test-PopupRecheck $h0 $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0 "battle") ""
 $hEp = Hb @{ popup_since_ms = [int64]($now - 1000) }
-Check "re-check, new episode" (Test-PopupRecheck $hEp $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0) "episode changed"
+Check "re-check, new episode" (Test-PopupRecheck $hEp $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0 "battle") "episode changed"
 $hBtn = Hb @{ popup_button = [pscustomobject]@{ name = "popup_dismiss_continue"; x = 640; y = 672; verified = $true } }
-Check "re-check, other button" (Test-PopupRecheck $hBtn $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0) "button changed"
+Check "re-check, other button" (Test-PopupRecheck $hBtn $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0 "battle") "button changed"
 $hGone = Hb @{ popup_button = $null }
-Check "re-check, button gone" (Test-PopupRecheck $hGone $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0) "gone"
+Check "re-check, button gone" (Test-PopupRecheck $hGone $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0 "battle") "gone"
 $PopupTargets.popup_dismiss_close.verified = $false
-Check "re-check, flag flipped back" (Test-PopupRecheck $h0 $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0) "gone"
+Check "re-check, flag flipped back" (Test-PopupRecheck $h0 $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0 "battle") "gone"
+# D-076: the process_save anchor (default off in the advisor; this is the helper's mirror of its conditions).
+# (the table flag was flipped back above for the re-check test: restore it)
+$PopupTargets.popup_dismiss_close.verified = $true
+$adv0 = [int64]($now - 3600000)
+function HbFs($over) {
+  # A copy of Hb with the D-076 fields; plain dictionary assignment so that $null values work.
+  $h = Hb @{ popup_anchor_ms = [int64]($now - 5000); popup_episode_ok = $false; popup_streak = 15 }
+  $o = [ordered]@{}
+  foreach ($p in $h.PSObject.Properties) { $o[$p.Name] = $p.Value }
+  $o["popup_anchor_kind"] = "process_save"
+  $o["popup_first_start_enabled"] = $true
+  $o["popup_first_start_stable"] = 15
+  $o["raid_mtime_ms"] = [int64]($now - 600000)
+  $o["popup_first_start_quiet_since_ms"] = $pst0
+  foreach ($k in $over.Keys) { $o[$k] = $over[$k] }
+  return [pscustomobject]$o
+}
+Check "fs: open (episode_ok is not needed on this path)" (Test-PopupDismissGate $none (HbFs @{}) $now 0 $pid0 $pst0 $adv0) ""
+Check "fs: battle kind still needs its episode" (Test-PopupDismissGate $none (HbFs @{ popup_anchor_kind = "battle" }) $now 0 $pid0 $pst0 $adv0) "right after play"
+Check "fs: a heartbeat without the kind field is the battle path" (Test-PopupDismissGate $none (Hb @{}) $now 0 $pid0 $pst0 $adv0) ""
+Check "fs: unknown kind" (Test-PopupDismissGate $none (HbFs @{ popup_anchor_kind = "x" }) $now 0 $pid0 $pst0 $adv0) "unknown popup anchor kind"
+Check "fs: null kind" (Test-PopupDismissGate $none (HbFs @{ popup_anchor_kind = $null }) $now 0 $pid0 $pst0 $adv0) "unknown popup anchor kind"
+Check "fs: flag off in the advisor run" (Test-PopupDismissGate $none (HbFs @{ popup_first_start_enabled = $false }) $now 0 $pid0 $pst0 $adv0) "off in this advisor run"
+Check "fs: flag field null" (Test-PopupDismissGate $none (HbFs @{ popup_first_start_enabled = $null }) $now 0 $pid0 $pst0 $adv0) "off in this advisor run"
+Check "fs: popup streak 14" (Test-PopupDismissGate $none (HbFs @{ popup_streak = 14 }) $now 0 $pid0 $pst0 $adv0) "fewer than 15"
+Check "fs: the 5-heartbeat streak of the battle path is not enough" (Test-PopupDismissGate $none (HbFs @{ popup_streak = 5 }) $now 0 $pid0 $pst0 $adv0) "fewer than 15"
+Check "fs: stable count 14" (Test-PopupDismissGate $none (HbFs @{ popup_first_start_stable = 14 }) $now 0 $pid0 $pst0 $adv0) "not been stable"
+Check "fs: stable count null" (Test-PopupDismissGate $none (HbFs @{ popup_first_start_stable = $null }) $now 0 $pid0 $pst0 $adv0) "not been stable"
+Check "fs: no anchor time" (Test-PopupDismissGate $none (HbFs @{ popup_anchor_ms = $null }) $now 0 $pid0 $pst0 $adv0) "anchor"
+Check "fs: anchor older than 10 min" (Test-PopupDismissGate $none (HbFs @{ popup_anchor_ms = [int64]($now - 600001) }) $now 0 $pid0 $pst0 $adv0) "anchor"
+Check "fs: other process id" (Test-PopupDismissGate $none (HbFs @{}) $now 0 4243 $pst0 $adv0) "not the one proven"
+Check "fs: restarted game" (Test-PopupDismissGate $none (HbFs @{}) $now 0 $pid0 ([int64]999000005000) $adv0) "not the one proven"
+Check "fs: no process identity recorded" (Test-PopupDismissGate $none (HbFs @{ popup_game_pid = $null; popup_game_start_ms = $null }) $now 0 $pid0 $pst0 $adv0) "identity"
+Check "fs: raid file time missing" (Test-PopupDismissGate $none (HbFs @{ raid_mtime_ms = $null }) $now 0 $pid0 $pst0 $adv0) "no profile_1 raid"
+Check "fs: raid file older than the game process" (Test-PopupDismissGate $none (HbFs @{ raid_mtime_ms = [int64]($pst0 - 1) }) $now 0 $pid0 $pst0 $adv0) "not written after the game process"
+Check "fs: raid file written at the very start instant" (Test-PopupDismissGate $none (HbFs @{ raid_mtime_ms = $pst0 }) $now 0 $pid0 $pst0 $adv0) "not written after the game process"
+Check "fs: raid file in the future" (Test-PopupDismissGate $none (HbFs @{ raid_mtime_ms = [int64]($now + 1) }) $now 0 $pid0 $pst0 $adv0) "last 30 min"
+Check "fs: raid file 30 min and 1 ms old" (Test-PopupDismissGate $none (HbFs @{ raid_mtime_ms = [int64]($now - 1800001) }) $now 0 $pid0 $pst0 $adv0) "last 30 min"
+Check "fs: raid file exactly 30 min old" (Test-PopupDismissGate $none (HbFs @{ raid_mtime_ms = [int64]($now - 1800000) }) $now 0 $pid0 $pst0 $adv0) ""
+Check "fs: other slots quiet-since missing (another slot changed or not checked)" (Test-PopupDismissGate $none (HbFs @{ popup_first_start_quiet_since_ms = $null }) $now 0 $pid0 $pst0 $adv0) "not shown quiet"
+Check "fs: other slots quiet since the advisor start only" (Test-PopupDismissGate $none (HbFs @{ popup_first_start_quiet_since_ms = [int64]($now - 60000) }) $now 0 $pid0 $pst0 $adv0) "not shown quiet"
+Check "fs: quiet-since within 2 s of the process start" (Test-PopupDismissGate $none (HbFs @{ popup_first_start_quiet_since_ms = [int64]($pst0 + 1500) }) $now 0 $pid0 $pst0 $adv0) ""
+Check "fs: advisor start time unknown" (Test-PopupDismissGate $none (HbFs @{}) $now 0 $pid0 $pst0) "advisor process start time"
+Check "fs: badge still needed" (Test-PopupDismissGate $none (HbFs @{ popup_badge_ms = [int64]999 }) $now 0 $pid0 $pst0 $adv0) "badge"
+Check "fs: unverified button still refused" (Test-PopupDismissGate $none (HbFs @{ popup_button = [pscustomobject]@{ name = "popup_dismiss_close"; x = 1007; y = 115; verified = $false } }) $now 0 $pid0 $pst0 $adv0) "known, verified"
+Check "fs: profile_0 still refused" (Test-PopupDismissGate $none (HbFs @{ profile = 0 }) $now 0 $pid0 $pst0 $adv0) "not profile_1"
+Check "fs: advisor gate closed still refused" (Test-PopupDismissGate $none (HbFs @{ popup_dismiss_ok = $false; popup_blockers = @("other_slots_not_quiet") }) $now 0 $pid0 $pst0 $adv0) "other_slots_not_quiet"
+Check "fs: expired" (Test-PopupDismissGate $none (HbFs @{}) ([int64]1798210800000) 0 $pid0 $pst0 $adv0) "expired"
+# One click per advisor run on this path.
+$fsOne = @("$($now - 1900000) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=f1 reason=first start", "$($now - 1899500) POPUP_DONE popup-dismiss label=f1")
+Check "fs: a second process_save click in the same game process" (Test-PopupDismissGate $fsOne (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "one click"
+Check "fs: an aborted process_save intent also uses the run's click" (Test-PopupDismissGate @("$($now - 1900000) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=f1 reason=first start", "$($now - 1899900) POPUP_ABORTED the game lost the foreground") (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "one click"
+# F2: the click budget is per GAME process: a restarted advisor in the same game process stays refused.
+$fsOld = @("$($now - 7200000) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=f0 reason=earlier advisor run", "$($now - 7199500) POPUP_DONE popup-dismiss label=f0")
+Check "fs: a process_save click of an EARLIER advisor run in the SAME game process still counts (advisor restarted)" (Test-PopupDismissGate $fsOld (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "one click"
+Check "fs: ... also with an earlier advisor that only aborted" (Test-PopupDismissGate @("$($now - 7200000) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=f0 reason=earlier advisor run", "$($now - 7199900) POPUP_ABORTED the game lost the foreground") (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "one click"
+$fsPrevGame = @("$($pst0 - 500000) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=g0 reason=an earlier game process", "$($pst0 - 499500) POPUP_DONE popup-dismiss label=g0")
+Check "fs: a click made before this game process started does not count" (Test-PopupDismissGate $fsPrevGame (HbFs @{}) $now 0 $pid0 $pst0 $adv0) ""
+Check "fs: with the advisor older than the game process the earlier start bounds the run" (Test-PopupDismissGate @("$($pst0 - 500) POPUP_INTENT popup_since=11 anchor=process_save x=1007 y=115 label=g1 reason=before the game started", "$($pst0 - 400) POPUP_DONE popup-dismiss label=g1") (HbFs @{}) $now 0 $pid0 $pst0 ([int64]($pst0 - 1000))) "one click"
+# F5: only a popup that was up before any play: any POPUP_DONE since the start refuses, whatever its anchor kind.
+$fsBattle = @("$($now - 1900000) POPUP_INTENT popup_since=11 anchor=battle x=1007 y=115 label=b1 reason=anchor=process_save", "$($now - 1899500) POPUP_DONE popup-dismiss label=b1")
+Check "fs: an earlier battle-anchored popup click in this game process closes the process_save path" (Test-PopupDismissGate $fsBattle (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "since the game process started"
+Check "fs: a pre-D-076 popup click line (no anchor field) closes it too" (Test-PopupDismissGate @("$($now - 1900000) POPUP_INTENT popup_since=11 x=1007 y=115 label=b1 reason=old", "$($now - 1899500) POPUP_DONE popup-dismiss label=b1") (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "since the game process started"
+Check "fs: a battle-anchored popup click BEFORE this game process started does not" (Test-PopupDismissGate @("$($pst0 - 500000) POPUP_INTENT popup_since=11 anchor=battle x=1007 y=115 label=b2 reason=earlier game", "$($pst0 - 499500) POPUP_DONE popup-dismiss label=b2") (HbFs @{}) $now 0 $pid0 $pst0 $adv0) ""
+Check "fs: an aborted battle popup try (no DONE) does not close it" (Test-PopupDismissGate @("$($now - 1900000) POPUP_INTENT popup_since=11 anchor=battle x=1007 y=115 label=b3 reason=aborted one", "$($now - 1899900) POPUP_ABORTED the game lost the foreground") (HbFs @{}) $now 0 $pid0 $pst0 $adv0) ""
+$fsOwn = @("$($now - 50) POPUP_INTENT popup_since=$($now - 20000) anchor=process_save x=1007 y=115 label=f2 reason=this call")
+Check "fs: the call's own INTENT does not block its own re-check" (Test-PopupDismissGate $fsOwn (HbFs @{}) $now ([int64]($now - 100)) $pid0 $pst0 $adv0) ""
+Check "fs: without the own marker the same line blocks (already clicked)" (Test-PopupDismissGate $fsOwn (HbFs @{}) $now 0 $pid0 $pst0 $adv0) "already clicked"
+# The battle path after the process_save click: it needs a battle anchor newer than the last POPUP_DONE.
+$fsRecent = @("$($now - 5000) POPUP_INTENT popup_since=$($now - 20000) anchor=process_save x=1007 y=115 label=f3 reason=first start", "$($now - 4500) POPUP_DONE popup-dismiss label=f3")
+Check "fs: a later battle-anchored popup after the process_save click needs a newer anchor" (Test-PopupDismissGate $fsRecent (HbFs @{ popup_anchor_kind = "battle"; popup_episode_ok = $true; popup_streak = 5; popup_anchor_ms = [int64]($now - 30000); popup_since_ms = [int64]($now - 1000) }) $now 0 $pid0 $pst0 $adv0) "since the last popup click"
+Check "fs: ... and passes with a battle proven after it" (Test-PopupDismissGate $fsRecent (HbFs @{ popup_anchor_kind = "battle"; popup_episode_ok = $true; popup_streak = 5; popup_anchor_ms = [int64]($now - 3000); popup_since_ms = [int64]($now - 1000) }) $now 0 $pid0 $pst0 $adv0) ""
+Check "fs: the process_save path cannot repeat after its click even with a newer anchor time" (Test-PopupDismissGate $fsRecent (HbFs @{ popup_anchor_ms = [int64]($now - 3000); popup_since_ms = [int64]($now - 1000) }) $now 0 $pid0 $pst0 $adv0) "one click"
+# The re-check right before the click also pins the anchor kind.
+$hf = HbFs @{}
+$ptf = Get-PopupPoint $hf
+Check "fs: re-check, same kind" (Test-PopupRecheck $hf $ptf ([int64]$hf.popup_since_ms) $pid0 $pst0 "process_save") ""
+Check "fs: re-check, kind changed to battle" (Test-PopupRecheck (HbFs @{ popup_anchor_kind = "battle" }) $ptf ([int64]$hf.popup_since_ms) $pid0 $pst0 "process_save") "anchor kind changed"
+Check "fs: re-check, kind changed to process_save" (Test-PopupRecheck $hf $ptf ([int64]$hf.popup_since_ms) $pid0 $pst0 "battle") "anchor kind changed"
+Check "fs: re-check, kind logged empty" (Test-PopupRecheck $hf $ptf ([int64]$hf.popup_since_ms) $pid0 $pst0 "") "anchor kind changed"
+# act2.ps1 wiring: the intent line carries the kind, the gate gets the OS start time of the advisor.
+$act2src = Get-Content (Join-Path (Split-Path -Parent $PSScriptRoot) "act2.ps1") -Raw
+Check "act2 logs the anchor kind right after popup_since" $(if ($act2src -match 'POPUP_INTENT popup_since=\$\(\$script:popupSince\) anchor=\$\(\$script:popupKind\) x=') { "" } else { "missing" }) ""
+Check "act2 passes the advisor's OS start time to the gate" $(if ($act2src -match 'Test-PopupDismissGate \(ActLines\) \$j \(NowMs\) \$own \(\[int\]\$gp\[0\]\.Id\) \(\[int64\]\$gpStart\) \(\[int64\]\$advStart\)') { "" } else { "missing" }) ""
+Check "act2 passes the logged kind to the re-check" $(if ($act2src -match 'Test-PopupRecheck .* \$script:popupKind') { "" } else { "missing" }) ""
 # Click always releases the button: mouse-up sits in a finally block.
 $act2 = Get-Content (Join-Path (Split-Path -Parent $PSScriptRoot) "act2.ps1") -Raw
 Check "Click releases the mouse in a finally block" $(if ($act2 -match '(?s)try \{\s*\[DdInput\]::\w+\(0x2.*?\}\s*finally \{\s*if \(\$down\) \{ \[DdInput\]::\w+\(0x4') { "" } else { "mouse-up is not in a finally block" }) ""
