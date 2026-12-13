@@ -135,7 +135,7 @@ Clarification (the D-067 row stays as written): the row names "a fresh advice re
 `INTENT` fields are read only from the fixed prefix before ` label=`. The free-text reason comes after it. `-name` (the label) must match `^[A-Za-z0-9_-]{1,32}$` in `act2.ps1` and `act_msg.ps1`. The retry's `INTENT` line logs `retry=1`. The grant holds for the whole call, so its own second click re-checks without asking again. `act_msg.ps1` (D-063 experiment) has no retry.
 
 ## First live popup click (D-073, proposed; head runs it, nobody else)
-`act2.ps1 -a popup-dismiss` may click only `popup_dismiss_close` (1007,115), verified for the tutorial/item-explanation popup that was measured. Nothing else is verified: the continue button (640,672, on Embark) never clicks.
+`act2.ps1 -a popup-dismiss` may click only `popup_dismiss_close` (1007,115); `verified` means: position measured from one frame, authorised for the first live click test, click result pending (tutorial/item-explanation popup only). Nothing else is verified: the continue button (640,672, on Embark) never clicks.
 
 Preconditions (all must hold; the advisor and `popup.ps1` refuse otherwise):
 - dd-advisor is a verified build (SHA-256 in `verified-builds.txt`), running `--save-dir` on `profile_1` only, started at least 30 s ago; no STOP file; exactly one Darkest process (its PID and start time are in the heartbeat); the game is in front at 1280x720 and the user is away (act2 rules).
@@ -144,5 +144,12 @@ Preconditions (all must hold; the advisor and `popup.ps1` refuse otherwise):
 - Command (one call, no coordinates): `act2.ps1 -a popup-dismiss -log <advice dir> -name p01 -reason "<your own words, 3+ words>"`.
 
 Expected `actions.log` lines: `POPUP_INTENT popup_since=<ms> x=1007 y=115 label=p01 reason=...` then `POPUP_DONE popup-dismiss label=p01`. Expected advice log: a heartbeat with `screen` other than `popup` within ~5 s, and a `popup` log line with `button:null` or none. Expected game: the popup closes, the dungeon screen is back, no raid-file change is required.
+
+Extra checks for this first click (head, by hand):
+- Read the last 3 heartbeats: abort if `popup_button` differs between any of them, if `profile` is not 1, or if `popup_blockers` is non-empty at the second read right before the call.
+- A `PrintWindow` screenshot does not contain the overlay, so it cannot show the badge: the badge is proven only by `popup_badge_ms` >= 1000 in the heartbeat.
+- Create the STOP file right after `POPUP_DONE` and keep it until the result is recorded. Record the evidence (`dd-advisor read-png` measures before and after, the `POPUP_*` lines, the heartbeats around the click) in `docs/research/advice-mode-playtest.md`.
+- No other agent calls `popup-dismiss` until that result is recorded (also in `docs/HANDOFF.md`). Present failures of the overlay are not counted in the heartbeat [known gap, advisory 7]; the badge clock only counts frames the renderer reports as presented.
+- A further popup click needs a battle proven after the last `POPUP_DONE` (a new `popup_anchor_ms`): a flicker or a hover reading never repeats the click.
 
 Abort / stop conditions (any of these: do not call again, STOP file, report): `POPUP_ABORTED` (the reason after it says which gate refused); the popup is still open 10 s after `POPUP_DONE` (the position or the kind is wrong: leave `verified` as is, set it to `false` in `clickables.rs` and `popup.ps1`, and record the measurement); anything else changed on screen (another window, the dungeon moved, a dialog opened); the user touched the PC; `slot` or `profile_0` anything. At most one click per popup episode and 4 per hour are enforced; there is no retry path for popups.

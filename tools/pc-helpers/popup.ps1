@@ -14,7 +14,8 @@
 #    point (the helper takes no coordinates from the caller) and verified;
 #  * the HUD has shown the button's badge for >= 1 s (popup_badge_ms): every
 #    click is badged before it is sent;
-#  * one click per popup episode (popup_since_ms), at most $PopupMaxPerHour
+#  * one click per popup episode (popup_since_ms) and a new anchor (a battle
+#    proven after the last POPUP_DONE) for every further click, at most $PopupMaxPerHour
 #    clicks per hour, no unfinished earlier popup click;
 #  * before 2026-12-26 (expiry of the trial rules).
 # Log lines use their own kinds (POPUP_INTENT / POPUP_DONE / POPUP_ABORTED) so
@@ -23,11 +24,12 @@
 $PopupMinStreak = 5
 $PopupMaxPerHour = 4
 $PopupExpiresMs = [int64]1798210800000
-# The only points popup-dismiss may click (client 1280x720). Both are
-# verified:false in crates/dd-ui/src/clickables.rs until measured live.
+# The only points popup-dismiss may click (client 1280x720).
 # `verified` mirrors crates/dd-ui/src/clickables.rs (a Rust test compares this
-# text); the head flips both together after a live click test. The helper
-# needs it true here AND in the heartbeat (M2).
+# text). For the close X it means: position measured from one frame,
+# authorised for the first live click test, click result pending. The
+# continue button is false (unmeasured). The helper needs true here AND in
+# the heartbeat (M2).
 $PopupTargets = @{
   popup_dismiss_close = @{ x = 1007; y = 115; verified = $true }
   popup_dismiss_continue = @{ x = 640; y = 672; verified = $false }
@@ -83,16 +85,21 @@ function Test-PopupDismissGate([string[]]$lines, $hb, [int64]$now, [int64]$ownCa
   $hour = 0
   $lastKind = ""
   $lastT = [int64]0
+  $lastDone = [int64]0
   foreach ($l in $lines) {
     if ($l -notmatch '^(\d+) (POPUP_INTENT|POPUP_DONE|POPUP_ABORTED)\b') { continue }
     $t = [int64]$Matches[1]
     $kind = $Matches[2]
     if ($ownCallMs -gt 0 -and $t -ge $ownCallMs) { continue }
     $lastKind = $kind; $lastT = $t
+    if ($kind -eq "POPUP_DONE" -and $t -gt $lastDone) { $lastDone = $t }
     if ($kind -ne "POPUP_INTENT") { continue }
     if ($l -match '^\d+ POPUP_INTENT popup_since=(\d+) ' -and [int64]$Matches[1] -eq $since) { return "this popup was already clicked once" }
     if ($t -ge $now - 3600000) { $hour++ }
   }
+  # No repeat click after a flicker/hover: a new click needs a fresh anchor,
+  # i.e. a battle proven AFTER the last POPUP_DONE.
+  if ($lastDone -gt 0 -and [int64]$hb.popup_anchor_ms -le $lastDone) { return "no battle proven since the last popup click (popup_anchor_ms is not newer than POPUP_DONE)" }
   if ($lastKind -eq "POPUP_INTENT") { return "the previous popup click has no DONE or ABORTED line" }
   if ($hour -ge $PopupMaxPerHour) { return "$PopupMaxPerHour popup clicks in the last hour" }
   return ""

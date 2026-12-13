@@ -143,6 +143,8 @@ function Heartbeat {
   $j = $hb | ConvertFrom-Json
   $age = (NowMs) - [int64]$j.unix_ms
   if ($age -gt 5000) { Fail "advisor heartbeat is $age ms old" }
+  # popup-dismiss reads the screen itself: a tighter bound (advisory 8).
+  if ($script:popup -and $age -gt 2500) { Fail "advisor heartbeat is $age ms old (popup-dismiss needs <= 2500)" }
   if ($null -eq $j.profile -or [int]$j.profile -eq 0) { Fail "advisor is not watching a spare slot" }
   # Battles only: the dungeon screen has no signal tied to the watched save
   # strong enough to rule out another profile (review P15), so it is refused.
@@ -326,8 +328,13 @@ if ($a -ne "shot") {
     "popup-dismiss" {
       # Fresh heartbeat and gate right before the one click (the popup may
       # have gone), then exactly one click on the known point.
-      Checks $h $false
-      Click $h ([int]$script:popupPt[0]) ([int]$script:popupPt[1])
+      # Any exception after POPUP_INTENT closes the log with POPUP_ABORTED.
+      try {
+        Checks $h $false
+        Click $h ([int]$script:popupPt[0]) ([int]$script:popupPt[1])
+      } catch {
+        Fail "popup-dismiss: exception after POPUP_INTENT: $($_.Exception.Message)"
+      }
     }
     "click" {
       Click $h $x $y

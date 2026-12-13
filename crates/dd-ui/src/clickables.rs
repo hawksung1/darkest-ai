@@ -472,7 +472,7 @@ mod tests {
         }
         assert!(!combat.iter().any(|k| k.id == AnchorId::MapPanel));
         assert!(all().iter().any(|k| k.id == AnchorId::PopupClose));
-        // D-073: both dismiss targets exist and none is claimed verified.
+        // D-073: both dismiss targets exist. `verified` on the close X means: position measured from one frame, authorised for the first live click test, click result pending; the continue button is unmeasured (false).
         let t = popup_dismiss_targets();
         assert_eq!(t.len(), 2);
         assert!(t.iter().all(|k| k.context == Popup));

@@ -42,7 +42,9 @@ Check "known name with the other button's point" (Test-PopupDismissGate $none (H
 $since = $now - 20000
 $one = @("$($now - 5000) POPUP_INTENT popup_since=$since x=1007 y=115 label=a reason=x", "$($now - 4500) POPUP_DONE popup-dismiss label=a")
 Check "second click in the same popup" (Test-PopupDismissGate $one (Hb @{}) $now 0 $pid0 $pst0) "already clicked"
-Check "a new popup episode may be clicked" (Test-PopupDismissGate $one (Hb @{ popup_since_ms = [int64]($now - 1000) }) $now 0 $pid0 $pst0) ""
+Check "a new popup episode WITHOUT a newer anchor is refused (flicker/hover)" (Test-PopupDismissGate $one (Hb @{ popup_since_ms = [int64]($now - 1000) }) $now 0 $pid0 $pst0) "since the last popup click"
+Check "anchor equal to the DONE time is refused" (Test-PopupDismissGate $one (Hb @{ popup_since_ms = [int64]($now - 1000); popup_anchor_ms = [int64]($now - 4500) }) $now 0 $pid0 $pst0) "since the last popup click"
+Check "a new popup episode after a newer battle may be clicked" (Test-PopupDismissGate $one (Hb @{ popup_anchor_ms = [int64]($now - 3000); popup_since_ms = [int64]($now - 1000) }) $now 0 $pid0 $pst0) ""
 $open = @("$($now - 5000) POPUP_INTENT popup_since=1 x=1007 y=115 label=a reason=x")
 Check "unfinished earlier click" (Test-PopupDismissGate $open (Hb @{}) $now 0 $pid0 $pst0) "no DONE"
 $aborted = $open + @("$($now - 4900) POPUP_ABORTED the game lost the foreground")
