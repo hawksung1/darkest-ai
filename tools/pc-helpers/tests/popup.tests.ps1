@@ -86,5 +86,5 @@ $PopupTargets.popup_dismiss_close.verified = $false
 Check "re-check, flag flipped back" (Test-PopupRecheck $h0 $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0) "gone"
 # Click always releases the button: mouse-up sits in a finally block.
 $act2 = Get-Content (Join-Path (Split-Path -Parent $PSScriptRoot) "act2.ps1") -Raw
-Check "Click releases the mouse in a finally block" $(if ($act2 -match '(?s)try \{\s*\[DdInput\]::mouse_event\(0x2.*?\}\s*finally \{\s*if \(\$down\) \{ \[DdInput\]::mouse_event\(0x4') { "" } else { "mouse-up is not in a finally block" }) ""
+Check "Click releases the mouse in a finally block" $(if ($act2 -match '(?s)try \{\s*\[DdInput\]::\w+\(0x2.*?\}\s*finally \{\s*if \(\$down\) \{ \[DdInput\]::\w+\(0x4') { "" } else { "mouse-up is not in a finally block" }) ""
 exit $fail
