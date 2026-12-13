@@ -385,8 +385,8 @@ mod tests {
         }];
         dd_sim::items::install(&c, &mut s, &inv);
         dd_sim::sim::advance(&c, &mut s);
-        for h in 0..8 {
-            s.bleed[h] = [Dot::default(); 4];
+        for dots in s.bleed.iter_mut() {
+            *dots = [Dot::default(); 4];
         }
         let kind = c.items.iter().position(|d| d.id == "bandage").unwrap() as u8;
         let a = dd_sim::ITEM_BASE + kind;
