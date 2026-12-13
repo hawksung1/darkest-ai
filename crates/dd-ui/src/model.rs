@@ -9,10 +9,11 @@ use crate::anchors::AnchorId;
 use crate::control::AssistMode;
 use crate::i18n::Message;
 
-/// The scope of a win probability (design 11.2).
+/// The scope of a headline clear probability (`docs/design/hud-scoring.md`
+/// 2 and 7). There is deliberately no per-fight scope: the fight win
+/// estimate is a diagnostic in the advice log and never a headline (D-068).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
-    Fight,
     Expedition,
     Campaign,
 }
@@ -20,10 +21,47 @@ pub enum Scope {
 impl Scope {
     pub fn message_key(self) -> &'static str {
         match self {
-            Scope::Fight => "scope-fight",
-            Scope::Expedition => "scope-expedition",
-            Scope::Campaign => "scope-campaign",
+            Scope::Expedition => "headline-expedition",
+            Scope::Campaign => "headline-campaign",
         }
+    }
+}
+
+/// Which headline readouts the panel shows (setting `headline_scopes`,
+/// design 8). A hidden scope is not drawn and takes no space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HeadlineScopes {
+    #[default]
+    Both,
+    Expedition,
+    Campaign,
+}
+
+impl HeadlineScopes {
+    /// Parses `both` / `expedition` / `campaign` (case-insensitive,
+    /// trimmed). Anything else is `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "both" => Some(HeadlineScopes::Both),
+            "expedition" => Some(HeadlineScopes::Expedition),
+            "campaign" => Some(HeadlineScopes::Campaign),
+            _ => None,
+        }
+    }
+
+    /// [`HeadlineScopes::parse`], an unknown value falling back to `both`
+    /// (layout sanitization, design 8).
+    pub fn parse_or_default(text: &str) -> Self {
+        Self::parse(text).unwrap_or_default()
+    }
+
+    pub fn shows(self, scope: Scope) -> bool {
+        matches!(
+            (self, scope),
+            (HeadlineScopes::Both, _)
+                | (HeadlineScopes::Expedition, Scope::Expedition)
+                | (HeadlineScopes::Campaign, Scope::Campaign)
+        )
     }
 }
 
@@ -43,6 +81,9 @@ pub enum EstimateSource {
     },
     /// Made-up numbers for demos and golden images.
     Sample,
+    /// The simulation this scope needs does not exist yet, so the readout is
+    /// "n/a" (design 6): no stand-in number may be shown under the label.
+    NotSimulated(Scope),
 }
 
 impl EstimateSource {
@@ -61,6 +102,8 @@ impl EstimateSource {
                     .arg("policy", policy)
             }
             EstimateSource::Sample => "source-sample".into(),
+            EstimateSource::NotSimulated(Scope::Expedition) => "headline-na-expedition".into(),
+            EstimateSource::NotSimulated(Scope::Campaign) => "headline-na-campaign".into(),
         }
     }
 }
@@ -95,14 +138,11 @@ pub enum ScoreKind {
     RuleScore,
     /// Scores only order the actions; no numbers are shown.
     RankOnly,
-    /// Each score is the estimated probability of winning the fight if
-    /// this action is taken now (simulator rollouts, the Brain playing on);
-    /// the fight headline is the best of them (design 5.4).
-    WinIfChosen,
-    /// Each score is the expected share of the party's maximum hp lost by
-    /// the end of the fight if this action is taken now (lower is better);
-    /// used when every win estimate saturates.
-    HpLostIfChosen,
+    /// Each score is the probability that this action is the best one to
+    /// press now (paired simulator rollouts, bootstrap, ties split; all
+    /// legal actions of the decision sum to 100 %, D-068). The integer
+    /// shown is `pct`, never recomputed from `prob`.
+    BestPress,
 }
 
 /// What the status-line number is (design 11.1: "value" means a value
@@ -128,9 +168,10 @@ pub struct HudAction {
     /// Screen elements to highlight for this action (skill button, target).
     /// Filled by the caller, which knows the game state; empty = none.
     pub highlights: Vec<AnchorId>,
-    /// 95 % interval of `prob` when it is a sample estimate
-    /// ([`ScoreKind::WinIfChosen`]); shown like the headline (">98%").
-    pub ci95: Option<(f32, f32)>,
+    /// The whole percent shown for [`ScoreKind::BestPress`] (largest
+    /// remainder over the decision, so the integers sum to 100 with the
+    /// "other" line). `Some(0)` with a nonzero `prob` shows "<1%".
+    pub pct: Option<u8>,
 }
 
 /// Everything the HUD shows.
@@ -153,6 +194,10 @@ pub struct HudModel {
     /// instead of [`HudModel::highlights`] when set. `prob` is the badge
     /// value, `rank` its order (1 = best, gold).
     pub badges: Option<Vec<Highlight>>,
+    /// Whole percent of every legal action that is not among `actions`
+    /// ([`ScoreKind::BestPress`]), shown as the "other" line so the visible
+    /// column never loses mass. `None`/`Some(0)`: no line.
+    pub other_pct: Option<u8>,
 }
 
 /// A highlight to draw: an anchor and the rank of the action it belongs to.
@@ -162,8 +207,8 @@ pub struct Highlight {
     /// 1 = best action.
     pub rank: u8,
     pub prob: Option<f32>,
-    /// 95 % interval of `prob` (win-if-chosen estimates).
-    pub ci95: Option<(f32, f32)>,
+    /// Whole percent shown on the badge ([`ScoreKind::BestPress`]).
+    pub pct: Option<u8>,
     /// Draw the "rank · score" badge here. Each highlighted action gets
     /// exactly one badge, on the last thing the player clicks for it (the
     /// target, the move rank, the pass button); its other anchors (the
@@ -236,15 +281,14 @@ impl HudAction {
             .map(|r| HudAction {
                 label: action_label(&r.action),
                 prob: match kind {
-                    ScoreKind::Probability
-                    | ScoreKind::RuleScore
-                    | ScoreKind::WinIfChosen
-                    | ScoreKind::HpLostIfChosen => clean_prob(r.score),
+                    ScoreKind::Probability | ScoreKind::RuleScore | ScoreKind::BestPress => {
+                        clean_prob(r.score)
+                    }
                     ScoreKind::RankOnly => None,
                 },
                 reason: reason_message(&r.reason),
                 highlights: Vec::new(),
-                ci95: None,
+                pct: None,
             })
             .collect()
     }
@@ -259,19 +303,25 @@ impl HudModel {
         self.mode = view.mode;
     }
 
-    /// An empty model: advice mode, all scopes "n/a", no actions.
+    /// The two headline readouts with no simulation behind them: "n/a",
+    /// uncalibrated, source "no ... simulation yet" (design 6).
+    pub fn headline_na() -> Vec<WinEstimate> {
+        [Scope::Expedition, Scope::Campaign]
+            .map(|scope| WinEstimate {
+                scope,
+                p: None,
+                ci95: None,
+                calibrated: false,
+                source: Some(EstimateSource::NotSimulated(scope)),
+            })
+            .to_vec()
+    }
+
+    /// An empty model: advice mode, headline "n/a", no actions.
     pub fn empty() -> Self {
         HudModel {
             mode: AssistMode::Advice,
-            win: [Scope::Fight, Scope::Expedition, Scope::Campaign]
-                .map(|scope| WinEstimate {
-                    scope,
-                    p: None,
-                    ci95: None,
-                    calibrated: false,
-                    source: None,
-                })
-                .to_vec(),
+            win: Self::headline_na(),
             score_kind: ScoreKind::RankOnly,
             actions: Vec::new(),
             value: None,
@@ -279,6 +329,7 @@ impl HudModel {
             latency_ms: None,
             notes: Vec::new(),
             badges: None,
+            other_pct: None,
         }
     }
 
@@ -296,7 +347,7 @@ impl HudModel {
                         anchor,
                         rank,
                         prob: a.prob,
-                        ci95: a.ci95,
+                        pct: a.pct,
                         badge: false,
                     });
                 }
@@ -341,41 +392,26 @@ impl HudModel {
             ranked(Action::new("pass"), 0.02),
             ranked(Action::new("retreat"), 0.01),
         ];
-        let mut actions = HudAction::from_ranked(&ranked, ScoreKind::Probability, 8);
+        let mut actions = HudAction::from_ranked(&ranked, ScoreKind::BestPress, 8);
+        // Made-up shares that sum to exactly 100.
+        for (a, pct) in actions.iter_mut().zip([46u8, 27, 11, 8, 5, 2, 1]) {
+            a.pct = Some(pct);
+        }
         actions[0].highlights = vec![AnchorId::SkillSlot(1), AnchorId::EnemyRank(1)];
         actions[1].highlights = vec![AnchorId::SkillSlot(2), AnchorId::EnemyRank(2)];
         HudModel {
             mode: AssistMode::Advice,
-            win: vec![
-                WinEstimate {
-                    scope: Scope::Fight,
-                    p: Some(0.83),
-                    ci95: None,
-                    calibrated: false,
-                    source: Some(EstimateSource::Sample),
-                },
-                WinEstimate {
-                    scope: Scope::Expedition,
-                    p: Some(0.61),
-                    ci95: None,
-                    calibrated: false,
-                    source: Some(EstimateSource::Sample),
-                },
-                WinEstimate {
-                    scope: Scope::Campaign,
-                    p: None,
-                    ci95: None,
-                    calibrated: false,
-                    source: None,
-                },
-            ],
-            score_kind: ScoreKind::Probability,
+            // The headline never carries a made-up number: both scopes are
+            // "n/a" until their simulations exist (design 6).
+            win: Self::headline_na(),
+            score_kind: ScoreKind::BestPress,
             actions,
             value: Some(0.42),
             value_kind: ValueKind::ValueHead,
             latency_ms: Some(3.4),
             notes: vec!["note-demo-anchors".into()],
             badges: None,
+            other_pct: None,
         }
     }
 }
@@ -504,5 +540,44 @@ mod tests {
                 .map(|h| h.rank),
             Some(1)
         );
+    }
+
+    #[test]
+    fn sample_percents_sum_to_100_and_headline_is_na() {
+        let m = HudModel::sample();
+        let total: u32 = m.actions.iter().filter_map(|a| a.pct).map(u32::from).sum();
+        assert_eq!(total + u32::from(m.other_pct.unwrap_or(0)), 100);
+        assert_eq!(m.score_kind, ScoreKind::BestPress);
+        // No scope ever carries a stand-in number (design 6).
+        for model in [m, HudModel::empty()] {
+            assert_eq!(model.win.len(), 2);
+            for w in &model.win {
+                assert_eq!(w.p, None);
+                assert!(!w.calibrated);
+                assert_eq!(w.source, Some(EstimateSource::NotSimulated(w.scope)));
+            }
+        }
+        let c = Catalog::english();
+        assert_eq!(
+            c.tr(&EstimateSource::NotSimulated(Scope::Campaign).message()),
+            "n/a: no campaign simulation yet"
+        );
+    }
+
+    #[test]
+    fn headline_scopes_parse_and_filter() {
+        assert_eq!(HeadlineScopes::parse(" Both "), Some(HeadlineScopes::Both));
+        assert_eq!(HeadlineScopes::parse("none"), None);
+        assert_eq!(
+            HeadlineScopes::parse_or_default("???"),
+            HeadlineScopes::Both
+        );
+        assert!(
+            HeadlineScopes::Both.shows(Scope::Expedition)
+                && HeadlineScopes::Both.shows(Scope::Campaign)
+        );
+        assert!(HeadlineScopes::Expedition.shows(Scope::Expedition));
+        assert!(!HeadlineScopes::Expedition.shows(Scope::Campaign));
+        assert!(!HeadlineScopes::Campaign.shows(Scope::Expedition));
     }
 }

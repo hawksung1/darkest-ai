@@ -17,6 +17,7 @@ use dd_ui::{AnchorSet, Catalog, FontSet, HudModel, LayoutOptions, Renderer, rend
 
 const USAGE: &str = "usage: dd-hud-demo [--out FILE.png] [--size WxH] [--locale TAG] \
 [--seconds N] [--no-window] [--follow-title TITLE] [--sample] [--rollouts N] \
+[--headline both|expedition|campaign] [--settings FILE] \
 [--exclude-from-capture] [--show-in-background] [--licenses]
 
   --out FILE.png        PNG to write (default: dd-hud-demo.png in the current folder)
@@ -27,7 +28,9 @@ const USAGE: &str = "usage: dd-hud-demo [--out FILE.png] [--size WxH] [--locale 
   --no-window           only write the PNG
   --follow-title TITLE  follow this window's client area instead of the primary monitor
   --sample              use the fixed sample numbers instead of the rule Brain
-  --rollouts N          simulator rollouts for the fight win probability (default 200)
+  --rollouts N          simulator rollouts per legal action for the percents (default 200)
+  --headline WHICH      headline numbers: both (default), expedition or campaign
+  --settings FILE       settings file (`headline_scopes = ...`); --headline overrides it
   --exclude-from-capture  hide the overlay from screenshots/recordings (off by default,
                         so a screenshot shows the HUD; needs Windows 10 2004+)
   --show-in-background  with --follow-title: keep the overlay visible while another
@@ -44,6 +47,8 @@ struct Args {
     follow: Option<String>,
     sample: bool,
     rollouts: u32,
+    headline: Option<dd_ui::HeadlineScopes>,
+    settings: Option<PathBuf>,
     exclude_from_capture: bool,
     show_in_background: bool,
 }
@@ -58,6 +63,8 @@ fn parse() -> Result<Args, String> {
         follow: None,
         sample: false,
         rollouts: 200,
+        headline: None,
+        settings: None,
         exclude_from_capture: false,
         show_in_background: false,
     };
@@ -84,6 +91,14 @@ fn parse() -> Result<Args, String> {
             "--rollouts" => {
                 a.rollouts = val("--rollouts")?.parse().map_err(|_| "bad --rollouts")?
             }
+            "--headline" => {
+                let v = val("--headline")?;
+                a.headline = Some(
+                    dd_ui::HeadlineScopes::parse(&v)
+                        .ok_or("--headline wants both, expedition or campaign")?,
+                );
+            }
+            "--settings" => a.settings = Some(PathBuf::from(val("--settings")?)),
             "--exclude-from-capture" => a.exclude_from_capture = true,
             "--show-in-background" => a.show_in_background = true,
             "--licenses" => {
@@ -118,11 +133,21 @@ fn build_model(args: &Args) -> Result<HudModel, String> {
         &s,
         AdviceOptions {
             rollouts: args.rollouts,
+            per_action: true,
             ..AdviceOptions::default()
         },
     );
     m.notes.push("note-demo-anchors".into());
     Ok(m)
+}
+
+/// The headline readout of `scope` as text ("n/a" without a simulation).
+fn headline_text(model: &HudModel, cat: &Catalog, scope: dd_ui::Scope) -> String {
+    let w = model.win.iter().find(|w| w.scope == scope);
+    match w.and_then(|w| w.p.map(|p| (p, w.ci95))) {
+        Some((p, ci)) => cat.tr(&dd_ui::layout::estimate_message(p, ci)),
+        None => "n/a".into(),
+    }
 }
 
 fn main() -> ExitCode {
@@ -151,6 +176,12 @@ fn main() -> ExitCode {
     }
     let anchors = AnchorSet::demo_placeholder();
     let opts = LayoutOptions {
+        headline_scopes: args.headline.unwrap_or_else(|| {
+            args.settings
+                .as_deref()
+                .map(|p| dd_ui::Settings::load(p).headline_scopes)
+                .unwrap_or_default()
+        }),
         draw_untrusted_anchors: true,
         ..LayoutOptions::default()
     };
@@ -165,27 +196,14 @@ fn main() -> ExitCode {
         eprintln!("error: writing {}: {e}", args.out.display());
         return ExitCode::FAILURE;
     }
-    let fight = &model.win[0];
-    let fight_text = match fight.p.and_then(dd_ui::layout::sane_unit) {
-        Some(p) => {
-            let mut t = cat.tr(&dd_ui::layout::estimate_message(p, fight.ci95));
-            if let Some((lo, hi)) = fight.ci95 {
-                t = format!("{t} ({})", cat.tr(&dd_ui::layout::ci_message(lo, hi)));
-            }
-            format!("{t}, uncalibrated")
-        }
-        None => "n/a".into(),
-    };
-    let source = fight
-        .source
-        .map(|s| cat.tr(&s.message()))
-        .unwrap_or_else(|| "none".into());
     println!(
-        "dd-hud-demo {}: wrote {} ({w}x{h}, locale {}, {} action rows, fight win {fight_text}; {source})",
+        "dd-hud-demo {}: wrote {} ({w}x{h}, locale {}, {} action rows, headline {} / {}, uncalibrated)",
         env!("CARGO_PKG_VERSION"),
         args.out.display(),
         cat.locale(),
         model.actions.len(),
+        headline_text(&model, &cat, dd_ui::Scope::Expedition),
+        headline_text(&model, &cat, dd_ui::Scope::Campaign),
     );
 
     if args.window && args.seconds > 0 {

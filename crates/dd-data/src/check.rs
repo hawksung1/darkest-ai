@@ -80,6 +80,11 @@ impl GameData {
                 buff(format!("trait {}", t.id), b);
             }
         }
+        for t in self.trinkets.values() {
+            for b in &t.buffs {
+                buff(format!("trinket {}", t.id), b);
+            }
+        }
         for h in self.heroes.values() {
             if let Some(dd) = &h.deaths_door {
                 let lists = [

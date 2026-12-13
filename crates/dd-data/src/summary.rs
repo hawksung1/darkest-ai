@@ -61,6 +61,7 @@ impl GameData {
         );
         let _ = writeln!(s, "  effects        {}", self.effects.len());
         let _ = writeln!(s, "  buffs          {}", self.buffs.len());
+        let _ = writeln!(s, "  trinkets       {}", self.trinkets.len());
         let _ = writeln!(
             s,
             "  quirks         {} ({diseases} diseases)",

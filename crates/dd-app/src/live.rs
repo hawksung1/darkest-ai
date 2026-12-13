@@ -167,9 +167,11 @@ pub struct LiveState {
 /// A hero's maximum HP from the class/armour `base`: the max HP
 /// multipliers of its quirks and diseases (rule `always`, and rules the
 /// save can decide: `no_trinkets`), of its affliction or virtue (trait
-/// library) and of the save's own `max_hp` buffs (see
-/// [`dd_save::views::SnapshotHero::effective_max_hp`]). Trinkets are not
-/// resolved (the data loader skips `trinkets/`); see `LiveState::omitted`.
+/// library), of the save's own `max_hp` buffs (see
+/// [`dd_save::views::SnapshotHero::effective_max_hp`]) and of its equipped
+/// trinkets. A trinket the data does not resolve (unknown id, class
+/// restriction, unmodelled buff) adds nothing and is reported in
+/// `LiveState::omitted`.
 pub fn effective_max_hp(c: &Content, h: &dd_save::views::SnapshotHero, base: f32) -> i16 {
     let quirks = h.quirks.iter().map(String::as_str);
     let facts = HeroRuleFacts {
@@ -177,8 +179,18 @@ pub fn effective_max_hp(c: &Content, h: &dd_save::views::SnapshotHero, base: f32
     };
     let (ruled, _) = c.quirks_ruled_max_hp(quirks.clone(), facts);
     let traits: f32 = hero_traits(c, h).map(|t| t.max_hp).sum();
-    let mult = c.quirks_max_hp_multiplier(quirks) + ruled + traits;
+    let trinkets = hero_trinkets(c, h).max_hp;
+    let mult = c.quirks_max_hp_multiplier(quirks) + ruled + traits + trinkets;
     h.effective_max_hp(base, mult).min(f32::from(i16::MAX)) as i16
+}
+
+/// What the hero's equipped trinkets do (unknown ids and class
+/// restrictions are in `unresolved`).
+fn hero_trinkets(c: &Content, h: &dd_save::views::SnapshotHero) -> dd_sim::content::TrinketEffects {
+    c.trinket_effects(
+        h.class_id.as_deref().unwrap_or(""),
+        h.trinkets.iter().map(String::as_str),
+    )
 }
 
 /// The hero's affliction and virtue as compiled traits (unknown ids are
@@ -242,6 +254,7 @@ pub fn battle_state_with(
         return Err(format!("{} heroes in the party", snap.heroes.len()));
     }
     let mut heroes = Vec::new();
+    let mut heroes_have_level = false;
     for h in &snap.heroes {
         let class = h
             .class_id
@@ -276,6 +289,8 @@ pub fn battle_state_with(
             let lvl = u8::try_from(lvl).map_err(|_| format!("skill {id} level {lvl}"))?;
             skills.push((id.clone(), lvl));
         }
+        let level = dd_sim::rules::resolve_level_from_xp(h.resolve_xp, snap.game_mode.as_deref());
+        heroes_have_level |= level.is_some();
         heroes.push(HeroSpec {
             class,
             weapon_level,
@@ -283,6 +298,8 @@ pub fn battle_state_with(
             skills,
             hp: Some(hp_i16(hp)),
             stress: stress.round().clamp(0.0, f32::from(i16::MAX)) as i16,
+            trinkets: h.trinkets.clone(),
+            level,
         });
     }
     // Enemies still in the fight (positive hp), list order = rank order.
@@ -331,7 +348,15 @@ pub fn battle_state_with(
         // as present only, so the simulator does not catch and apply them a
         // second time; their non-HP effects (damage, resistances, ...) are
         // not applied in the simulation.
-        let base = f32::from(s.max_hp[spec_slot]);
+        // The compiled maximum already includes the trinkets' share, so the
+        // base is the armour value (`effective_max_hp` adds it again).
+        let base = h
+            .class_id
+            .as_deref()
+            .zip(h.armour_rank)
+            .and_then(|(cl, a)| c.hero_armour_hp(cl, u8::try_from(a).ok()?))
+            .map(f32::from)
+            .ok_or_else(|| format!("hero {} armour hit points unreadable", h.index))?;
         let max = effective_max_hp(c, h, base);
         s.max_hp[spec_slot] = max;
         if let Some(hp) = h.hp {
@@ -437,8 +462,13 @@ pub fn battle_state_with(
     {
         omitted.insert(0, "active buffs present");
     }
-    if snap.heroes.iter().any(|h| !h.trinkets.is_empty()) {
-        // Trinket stats (max HP included) are not in the loaded data.
+    if snap
+        .heroes
+        .iter()
+        .any(|h| !hero_trinkets(c, h).unresolved.is_empty())
+    {
+        // A trinket the data does not resolve (not loaded, unknown id,
+        // class restriction, buff the simulator cannot model).
         omitted.push("trinkets");
     }
     let facts = |h: &dd_save::views::SnapshotHero| HeroRuleFacts {
@@ -484,11 +514,21 @@ pub fn battle_state_with(
         // Affliction act-outs (refusing orders, stress to others, ...).
         omitted.push("affliction act-outs");
     }
+    if s.buffs_dropped > 0 {
+        // A full buff list dropped some whole-battle buffs.
+        omitted.push("buffs dropped (full buff slots)");
+    }
+    let mut approximated = compiled.report.approximated;
+    if heroes_have_level {
+        approximated.push(
+            "hero level from the wiki XP table (Bloodmoon read as Stygian) [unverified]".into(),
+        );
+    }
     Ok(LiveState {
         state: s,
         omitted,
         unsupported: compiled.report.unsupported,
-        approximated: compiled.report.approximated,
+        approximated,
     })
 }
 
@@ -655,8 +695,19 @@ pub struct LoggedAction {
     pub side: Option<String>,
     /// The Brain's score (rule score for the rule Brain).
     pub score: f32,
-    /// P(win | this action now) from rollouts, when computed.
+    /// P(win | this action now) from rollouts, when computed (diagnostic
+    /// only: the HUD no longer shows it).
     pub win_p: Option<f32>,
+    /// Probability that this is the best press now (D-068), 0..=1.
+    pub best_p: Option<f32>,
+    /// The whole percent shown for it (all legal actions sum to 100 with
+    /// `other_pct`).
+    pub pct: Option<u8>,
+    /// Mean combat-level utility of this action's rollouts.
+    pub utility: Option<f32>,
+    /// Some rollout of this action stalled or failed: it is excluded from
+    /// the percents (`estimate_invalid` for this action).
+    pub estimate_invalid: bool,
     /// Mean share of party max hp lost / hero deaths per fight in those
     /// rollouts (the secondary signal when win rates saturate).
     pub hp_lost: Option<f32>,
@@ -698,7 +749,8 @@ pub struct AdviceRecord {
     /// Acting hero (party index, class id).
     pub actor: Option<(usize, String)>,
     pub ranked: Vec<LoggedAction>,
-    /// Fight win probability with its 95 % interval and rollout counts.
+    /// Diagnostic fight win probability (of the first row's rollouts) with
+    /// its 95 % interval and rollout counts. Not shown on the HUD.
     pub win_p: Option<f32>,
     pub win_ci95: Option<(f32, f32)>,
     pub rollouts: u32,
@@ -718,17 +770,21 @@ pub struct AdviceRecord {
     pub screen: Option<ScreenRead>,
     /// Click step of the badges (`choose_command` / `choose_target:N`).
     pub step: String,
-    /// Badges shown: (clickable, rank, value).
-    pub badges: Vec<(String, u8, Option<f32>)>,
+    /// Badges shown: (clickable, rank, value, whole percent drawn).
+    pub badges: Vec<(String, u8, Option<f32>, Option<u8>)>,
     /// Screen context and its full clickable registry: (name, scored by the
     /// advice, position verified).
     pub context: &'static str,
     pub registry: Vec<(&'static str, bool, bool)>,
     /// Screen notes where the screen and the save state disagree.
     pub screen_notes: Vec<String>,
-    /// The win estimates do not separate the actions (all intervals
-    /// overlap); rows keep the Brain's order.
-    pub saturated: bool,
+    /// All legal actions are within the indifference margin of the best.
+    pub near_tie: bool,
+    /// Whole percent of the legal actions that have no row (the "other"
+    /// line).
+    pub other_pct: Option<u8>,
+    /// Some rollout stalled or failed: no percents were computed.
+    pub estimate_invalid: bool,
     /// The advice came from the precomputed cache (computed during the
     /// previous animation).
     pub precomputed: bool,
@@ -780,7 +836,7 @@ impl AdviceRecord {
             .iter()
             .map(|a| {
                 format!(
-                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"win_p\":{},\"hp_lost\":{},\"deaths\":{},\"by_hero\":[{}]}}",
+                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"best_p\":{},\"pct\":{},\"utility\":{},\"estimate_invalid\":{},\"win_p\":{},\"hp_lost\":{},\"deaths\":{},\"by_hero\":[{}]}}",
                     a.rank,
                     json_str(&a.short()),
                     json_str(&a.kind),
@@ -788,6 +844,10 @@ impl AdviceRecord {
                     json_opt(a.target),
                     a.side.as_deref().map_or("null".into(), json_str),
                     json_f32(Some(a.score)),
+                    json_f32(a.best_p),
+                    json_opt(a.pct),
+                    json_f32(a.utility),
+                    a.estimate_invalid,
                     json_f32(a.win_p),
                     json_f32(a.hp_lost),
                     json_f32(a.deaths),
@@ -865,11 +925,12 @@ impl AdviceRecord {
         let badges: Vec<String> = self
             .badges
             .iter()
-            .map(|(a, r, v)| {
+            .map(|(a, r, v, pct)| {
                 format!(
-                    "{{\"clickable\":{},\"rank\":{r},\"value\":{}}}",
+                    "{{\"clickable\":{},\"rank\":{r},\"value\":{},\"pct\":{}}}",
                     json_str(a),
-                    json_f32(*v)
+                    json_f32(*v),
+                    json_opt(*pct)
                 )
             })
             .collect();
@@ -890,7 +951,7 @@ impl AdviceRecord {
             .map(|(k, v)| format!("{}:{}", json_str(k), json_f32(Some(*v))))
             .collect();
         let extra = format!(
-            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"saturated\":{},\"precomputed\":{},\"actor_source\":{},\"portraits_learned\":{},\"latency_ms\":{{{}}}",
+            ",\"kind\":\"advice\",\"source\":{},\"screen\":{},\"step\":{},\"badges\":[{}],\"context\":{},\"registry\":[{}],\"screen_notes\":[{}],\"near_tie\":{},\"other_pct\":{},\"estimate_invalid\":{},\"precomputed\":{},\"actor_source\":{},\"portraits_learned\":{},\"latency_ms\":{{{}}}",
             json_str(self.source),
             screen,
             json_str(&self.step),
@@ -898,7 +959,9 @@ impl AdviceRecord {
             json_str(self.context),
             registry.join(","),
             snotes.join(","),
-            self.saturated,
+            self.near_tie,
+            json_opt(self.other_pct),
+            self.estimate_invalid,
             self.precomputed,
             json_str(self.actor_source),
             self.portraits_learned,
@@ -1006,7 +1069,9 @@ pub fn advise_live<B: Brain + ?Sized>(
         },
         registry: Vec::new(),
         screen_notes: Vec::new(),
-        saturated: false,
+        near_tie: false,
+        other_pct: None,
+        estimate_invalid: false,
         precomputed: false,
         actor_source: "save",
         portraits_learned: 0,
@@ -1113,6 +1178,10 @@ pub fn advise_live<B: Brain + ?Sized>(
                 target: n("target").or_else(|| n("rank")),
                 side,
                 score: r.score,
+                best_p: details.best_p.get(i).copied().flatten(),
+                pct: details.all_rows.get(i).and_then(|row| row.pct),
+                utility: details.utility.get(i).copied().flatten(),
+                estimate_invalid: details.invalid.get(i).copied().unwrap_or(false),
                 win_p: details.stats.get(i).and_then(|st| st.win_rate()),
                 hp_lost: details.stats.get(i).and_then(|st| st.hp_lost_share()),
                 deaths: details.stats.get(i).and_then(|st| st.deaths_per_fight()),
@@ -1140,13 +1209,17 @@ pub fn advise_live<B: Brain + ?Sized>(
         })
         .collect();
     rec.brain_ms = model.latency_ms;
-    let fight = &model.win[0];
-    rec.win_p = fight.p;
-    rec.win_ci95 = fight.ci95;
-    if let Some(dd_ui::model::EstimateSource::SimRollout { n, valid, .. }) = fight.source {
-        rec.rollouts = n;
-        rec.rollouts_valid = valid;
+    if let Some(fight) = &details.fight {
+        rec.win_p = fight.p;
+        rec.win_ci95 = fight.ci95;
+        if let Some(dd_ui::model::EstimateSource::SimRollout { n, valid, .. }) = fight.source {
+            rec.rollouts = n;
+            rec.rollouts_valid = valid;
+        }
     }
+    rec.near_tie = details.near_tie;
+    rec.other_pct = model.other_pct;
+    rec.estimate_invalid = details.estimate_invalid;
     rec.status = AdviceStatus::Advised;
     // Click flow: badges for the step seen on screen (no screen: the first
     // click), at most three, the best always among them.
@@ -1163,14 +1236,22 @@ pub fn advise_live<B: Brain + ?Sized>(
         ClickStep::ChooseCommand => "choose_command".into(),
         ClickStep::ChooseTarget { slot } => format!("choose_target:{slot}"),
     };
-    let badges = clickflow::badges(&model.actions, step, 3);
+    // The click flow works on every legal action, not just the rows shown:
+    // step A sums and step B renormalization need the whole distribution.
+    // A selected skill the decision rules out (all probabilities 0) gets a
+    // bootstrap restricted to its own actions so every target is numbered.
+    let flow_rows = match step {
+        ClickStep::ChooseTarget { slot } => details.rows_for_selected_skill(slot),
+        ClickStep::ChooseCommand => details.all_rows.clone(),
+    };
+    let badges = clickflow::badges(&flow_rows, step, 3);
     rec.badges = badges
         .iter()
         .filter(|h| h.badge)
-        .map(|h| (anchor_name(h.anchor), h.rank, h.prob))
+        .map(|h| (anchor_name(h.anchor), h.rank, h.prob, h.pct))
         .collect();
-    let scored: Vec<dd_ui::AnchorId> = model
-        .actions
+    let scored: Vec<dd_ui::AnchorId> = details
+        .all_rows
         .iter()
         .flat_map(|a| a.highlights.iter().copied())
         .collect();
@@ -1179,8 +1260,16 @@ pub fn advise_live<B: Brain + ?Sized>(
         .iter()
         .map(|k| (k.name, scored.contains(&k.id), k.verified))
         .collect();
+    // Step B also badges the other skill slots (switch options) with their
+    // step-A sums; the box says so.
+    let has_switch = match step {
+        ClickStep::ChooseTarget { slot } => badges
+            .iter()
+            .any(|h| h.badge && matches!(h.anchor, dd_ui::AnchorId::SkillSlot(n) if n != slot)),
+        ClickStep::ChooseCommand => false,
+    };
     model.badges = Some(badges);
-    let plan = clickflow::plan(&model.actions);
+    let plan = clickflow::plan(&details.all_rows);
     // Two short notes keep the panel low enough not to cover the back
     // enemy ranks at 720p (play-test finding); the rest is in the log.
     model.notes = vec![
@@ -1188,18 +1277,15 @@ pub fn advise_live<B: Brain + ?Sized>(
             .arg("class", hero.class_id.as_deref().unwrap_or("?"))
             .arg("rank", party_index + 1),
     ];
-    rec.saturated = details.saturated;
-    if details.saturated {
-        // Honest display (review M-4): the win numbers do not separate the
-        // actions; the order is the Brain's, and the hp lost is shown.
-        let hp = details
-            .stats
-            .first()
-            .and_then(|st| st.hp_lost_share())
-            .map_or_else(|| "n/a".to_owned(), |v| format!("{:.0}", v * 100.0));
-        model
-            .notes
-            .insert(0, Message::new("live-saturated").arg("hp", hp));
+    // An invalid estimate is said, not hidden; a near tie is said so equal
+    // percents are not read as "no opinion".
+    if details.estimate_invalid {
+        model.notes.insert(0, Message::new("live-estimate-invalid"));
+    } else if details.near_tie {
+        model.notes.insert(0, Message::new("live-near-tie"));
+    }
+    if has_switch {
+        model.notes.push(Message::new("live-switch-sums"));
     }
     if live.omitted.contains(&"active buffs present") {
         model.notes.push(Message::new("live-simplified-short"));
@@ -1213,10 +1299,13 @@ pub fn advise_live<B: Brain + ?Sized>(
             .notes
             .push(Message::new("live-badge-unconfirmed").arg("clickable", b.0.clone()));
     }
-    // Live mode shows the fight estimate only: expedition and campaign
-    // are always "n/a" today and the rows pushed the panel over the back
-    // enemy ranks (play-test).
-    model.win.truncate(1);
+    // What the percents rest on (design 2, notes line); first to be dropped
+    // when the panel runs out of room.
+    if model.score_kind == dd_ui::ScoreKind::BestPress && !details.estimate_invalid {
+        model
+            .notes
+            .push(Message::new("source-combat-value").arg("n", rec.rollouts));
+    }
     if let Some(p) = plan {
         model.notes.insert(0, p);
     }
@@ -1329,7 +1418,30 @@ pub struct ScreenCheck {
 /// rounds hp for display.
 pub const HP_TOLERANCE: f32 = 0.08;
 
+/// The hero's maximum HP for the screen/save agreement check (which feeds
+/// the click gate). `None` when anything that changes the maximum cannot be
+/// resolved: an unresolved trinket, a quirk max HP buff under a rule the
+/// save cannot decide, or an unknown affliction/virtue id. The check then
+/// has no value for the hero and fails closed (party mismatch).
 fn hero_max_hp(c: &Content, h: &dd_save::views::SnapshotHero) -> Option<f32> {
+    if !hero_trinkets(c, h).unresolved.is_empty() {
+        return None;
+    }
+    let facts = HeroRuleFacts {
+        has_trinkets: !h.trinkets.is_empty(),
+    };
+    if c.quirks_ruled_max_hp(h.quirks.iter().map(String::as_str), facts)
+        .1
+    {
+        return None;
+    }
+    if h.affliction
+        .iter()
+        .chain(h.virtue.iter())
+        .any(|id| !c.traits.contains_key(id))
+    {
+        return None;
+    }
     let class = c.hero(h.class_id.as_deref()?)?;
     let lvl = usize::try_from(h.armour_rank?).ok()?;
     let a = c.heroes[class as usize]
@@ -1353,7 +1465,9 @@ pub fn screen_vs_save(c: &Content, snap: &BattleSnapshot, r: &ScreenRead) -> Scr
     };
     for (i, h) in snap.heroes.iter().enumerate().take(4) {
         if let (Some(fill), Some(hp), Some(max)) = (r.hero_hp[i], h.hp, hero_max_hp(c, h)) {
-            let save = (hp / max).clamp(0.0, 1.0);
+            // No upper clamp: a save HP above the computed maximum is a
+            // mismatch against any bar (fill is at most 1).
+            let save = (hp / max).max(0.0);
             out.hp.push((format!("hero_{}", i + 1), fill, save));
         }
     }
@@ -1365,7 +1479,7 @@ pub fn screen_vs_save(c: &Content, snap: &BattleSnapshot, r: &ScreenRead) -> Scr
             .and_then(|m| c.monsters[m as usize].hp)
             .map(|b| enemy_max_hp(b, c.monster_max_hp_modifier(snap.game_mode.as_deref())));
         if let (Some(fill), Some(hp), Some(max)) = (r.enemy_hp[i], e.hp, max) {
-            let save = (hp / f32::from(max)).clamp(0.0, 1.0);
+            let save = (hp / f32::from(max)).max(0.0);
             out.hp.push((format!("enemy_{}", i + 1), fill, save));
         }
     }

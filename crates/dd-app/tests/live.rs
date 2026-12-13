@@ -35,6 +35,7 @@ fn hero(index: usize, guid: i32, class: &str, skills: &[&str], hp: f32, init: f3
         armour_rank: Some(0),
         quirks: Vec::new(),
         trinkets: Vec::new(),
+        resolve_xp: None,
         affliction: None,
         virtue: None,
         combat_skills: skills.iter().map(|s| ((*s).to_owned(), Some(0))).collect(),
@@ -140,7 +141,10 @@ fn snapshot() -> BattleSnapshot {
 fn opts() -> AdviceOptions {
     AdviceOptions {
         rollouts: 40,
-        win_per_action: true,
+        per_action: true,
+        // Every legal action gets a row, so the tests see the whole
+        // distribution (the live panel shows at most 5).
+        top_n: 64,
         ..AdviceOptions::default()
     }
 }
@@ -318,10 +322,20 @@ fn same_state_same_hash_and_same_advice() {
 fn golden_advice_for_the_synthetic_fight() {
     let c = synthetic::content();
     let (_, rec) = advise(&RuleBrain::default(), &c, &snapshot(), opts());
+    let other_pct = rec.other_pct;
     let mut text = String::new();
     for a in &rec.ranked {
-        text.push_str(&format!("{} {} {:.4}\n", a.rank, a.short(), a.score));
+        text.push_str(&format!(
+            "{} {} {:.4} best_p {:.4} pct {} utility {:.4}\n",
+            a.rank,
+            a.short(),
+            a.score,
+            a.best_p.unwrap_or(f32::NAN),
+            a.pct.map_or("-".to_owned(), |p| p.to_string()),
+            a.utility.unwrap_or(f32::NAN)
+        ));
     }
+    text.push_str(&format!("other {:?}\n", other_pct));
     text.push_str(&format!(
         "win {:.4} ci {:?} rollouts {}/{}\n",
         rec.win_p.unwrap_or(f32::NAN),
@@ -458,12 +472,10 @@ fn screen_actor_and_hp_override_the_lagging_save() {
     // Step A: badges on commands only, at most three, the best first.
     assert_eq!(rec.step, "choose_command");
     assert!(!rec.badges.is_empty() && rec.badges.len() <= 3);
-    assert!(
-        rec.badges.iter().all(|(n, _, _)| n.starts_with("skill_")
-            || n == "move"
-            || n == "pass"
-            || n == "retreat")
-    );
+    assert!(rec.badges.iter().all(|(n, _, _, _)| n.starts_with("skill_")
+        || n == "move"
+        || n == "pass"
+        || n == "retreat"));
     assert_eq!(rec.badges[0].1, 1);
     assert!(model.badges.is_some());
     // The registry of the combat screen is logged in full.
@@ -506,19 +518,18 @@ fn step_b_badges_targets_of_the_selected_skill() {
     );
     assert_eq!(b.step, format!("choose_target:{best_slot}"));
     assert!(b.badges.len() <= 3);
-    // The best badge is now a target (enemy or hero), and matches the
-    // best ranked action's target.
-    let top = &b.ranked[0];
-    let want = format!(
-        "{}_{}",
-        if top.side.as_deref() == Some("ally") {
-            "hero"
-        } else {
-            "enemy"
-        },
-        top.target.unwrap()
+    // Badges are ordered by the number they show, and at least one is a
+    // target (enemy or hero) of the selected skill.
+    assert!(
+        b.badges.windows(2).all(|w| w[0].3 >= w[1].3),
+        "{:?}",
+        b.badges
     );
-    assert_eq!(b.badges[0].0, want);
+    assert!(
+        b.badges
+            .iter()
+            .any(|(n, _, _, _)| n.starts_with("enemy_") || n.starts_with("hero_"))
+    );
 }
 
 #[test]
@@ -599,14 +610,30 @@ fn golden_click_steps_a_and_b() {
     }
 }
 
-/// User requirement (2026-12-11): one semantic for every number. When win
-/// estimates separate the actions, rows, badges and the headline are
-/// P(win | action) and the headline equals the gold badge. When they
-/// saturate (2026-12-12), rows and badges switch to the expected share of
-/// party hp lost, the legend says so, the gold badge is still row 1, and
-/// the headline is row 1's win estimate (logged as `win_p`).
+/// Visible text of the HUD scene as lines.
+fn scene_snapshot(model: &dd_ui::HudModel) -> String {
+    dd_ui::layout(
+        model,
+        &dd_ui::Catalog::english(),
+        &dd_ui::FontSet::embedded(),
+        &dd_ui::AnchorSet::dd1_for_client(1280, 720),
+        1280,
+        720,
+        &dd_ui::LayoutOptions {
+            max_rows: 5,
+            ..Default::default()
+        },
+    )
+    .snapshot()
+}
+
+/// D-068: the number on every row is the probability that the action is
+/// the best press now. Over all legal actions the whole percents sum to
+/// 100 (rows plus the "other" line), rows are ordered by it, nothing is
+/// negative, the headline is "n/a" for both scopes and never takes a value
+/// from the fight estimate, and no label says "fight".
 #[test]
-fn headline_badges_and_rows_share_one_semantic() {
+fn percents_sum_to_100_and_the_headline_is_na() {
     let c = synthetic::content();
     let snap = snapshot();
     for sel in [None, Some(1u8), Some(2), Some(3)] {
@@ -617,41 +644,62 @@ fn headline_badges_and_rows_share_one_semantic() {
             Some(&screen_read(2, sel)),
             opts(),
         );
-        let head = model.win[0].p.expect("headline");
-        assert_eq!(rec.ranked[0].win_p, Some(head), "{sel:?}");
-        let badges = model.badges.as_ref().unwrap();
-        let gold = badges.iter().find(|h| h.badge && h.rank == 1).unwrap();
-        let sc = dd_ui::layout(
-            &model,
-            &dd_ui::Catalog::english(),
-            &dd_ui::FontSet::embedded(),
-            &dd_ui::AnchorSet::dd1_for_client(1280, 720),
-            1280,
-            720,
-            &dd_ui::LayoutOptions::default(),
+        assert_eq!(model.score_kind, dd_ui::ScoreKind::BestPress);
+        assert!(!rec.estimate_invalid);
+        let pcts: Vec<u32> = model
+            .actions
+            .iter()
+            .map(|a| u32::from(a.pct.expect("pct")))
+            .collect();
+        let other = u32::from(model.other_pct.unwrap_or(0));
+        assert_eq!(pcts.iter().sum::<u32>() + other, 100, "{sel:?}");
+        let probs: Vec<f32> = model.actions.iter().map(|a| a.prob.unwrap()).collect();
+        assert!(probs.windows(2).all(|w| w[0] >= w[1]), "{probs:?}");
+        assert!((probs.iter().sum::<f32>() - 1.0).abs() < 1e-3);
+        // The log carries the same numbers.
+        assert_eq!(
+            rec.ranked.iter().map(|a| a.pct).collect::<Vec<_>>(),
+            model.actions.iter().map(|a| a.pct).collect::<Vec<_>>()
         );
-        match model.score_kind {
-            dd_ui::ScoreKind::WinIfChosen => {
-                assert!(!rec.saturated);
-                assert_eq!(gold.prob, Some(head));
-                assert!(sc.snapshot().contains("\"win % if chosen\""));
-            }
-            dd_ui::ScoreKind::HpLostIfChosen => {
-                assert!(rec.saturated);
-                assert!(sc.snapshot().contains("\"party HP lost if chosen\""));
-                // Gold badge = the value of row 1 for its clickable.
-                assert_eq!(gold.prob, model.actions[0].prob.or(gold.prob));
-                assert!(model.notes.iter().any(|n| n.key == "live-saturated"));
-            }
-            other => panic!("unexpected score kind {other:?}"),
+        assert!(
+            rec.ranked
+                .iter()
+                .all(|a| a.best_p.is_some() && a.utility.is_some())
+        );
+        assert!(rec.win_p.is_some(), "fight estimate stays a diagnostic");
+        // Headline: n/a, uncalibrated, no value from the fight estimate.
+        assert_eq!(model.win.len(), 2);
+        for w in &model.win {
+            assert_eq!(w.p, None);
+            assert_eq!(w.ci95, None);
+            assert!(!w.calibrated);
+            assert!(matches!(
+                w.source,
+                Some(dd_ui::EstimateSource::NotSimulated(_))
+            ));
+        }
+        let text = scene_snapshot(&model);
+        assert!(text.contains("\"chance this is the best press\""), "{text}");
+        assert!(text.contains("\"uncalibrated\""));
+        assert!(text.contains("\"n/a: no expedition simulation yet\""));
+        assert!(text.contains("\"n/a: no campaign simulation yet\""));
+        let lower = text.to_lowercase();
+        assert!(!lower.contains("fight"), "{text}");
+        assert!(!lower.contains("hp lost"), "{text}");
+        // No negative numbers anywhere in the visible text.
+        for l in text.lines().filter(|l| l.starts_with("text")) {
+            let quoted = l.split('"').nth(1).unwrap_or("");
+            assert!(!quoted.starts_with('-') || quoted.contains("hero"), "{l}");
+            assert!(!quoted.contains("-1") || !quoted.contains('%'), "{l}");
         }
     }
 }
 
-/// Review 2026-12-12 M-4: when the win estimates saturate, rows keep the
-/// Brain's (deterministic) order, the record says so, and the HUD shows it.
+/// Click flow (D-068, design 4 step 7): in step A each badge is the sum of
+/// the rows of its command; in step B the targets of the selected skill
+/// are renormalized to 100.
 #[test]
-fn saturated_estimates_keep_the_brain_order_and_say_so() {
+fn badges_are_sums_in_step_a_and_renormalized_in_step_b() {
     let c = synthetic::content();
     let snap = snapshot();
     let (model, rec) = advise_live(
@@ -661,26 +709,170 @@ fn saturated_estimates_keep_the_brain_order_and_say_so() {
         Some(&screen_read(2, None)),
         opts(),
     );
-    assert!(rec.saturated);
-    assert!(
-        rec.ranked.windows(2).all(|w| w[0].score >= w[1].score),
-        "Brain order kept"
-    );
-    assert!(
-        rec.ranked
+    assert_eq!(rec.step, "choose_command");
+    let badges = model.badges.as_ref().unwrap();
+    assert!(!badges.is_empty());
+    for h in badges.iter().filter(|h| h.badge) {
+        let want: u32 = model
+            .actions
             .iter()
-            .all(|a| a.hp_lost.is_some() && a.deaths.is_some())
+            .filter(|a| a.highlights.first() == Some(&h.anchor))
+            .map(|a| u32::from(a.pct.unwrap()))
+            .sum();
+        assert_eq!(h.pct.map(u32::from), Some(want), "{:?}", h.anchor);
+    }
+    let best_slot: u8 = rec.badges[0]
+        .0
+        .trim_start_matches("skill_")
+        .parse()
+        .unwrap();
+    let (model, rec) = advise_live(
+        &RuleBrain::default(),
+        &c,
+        &snap,
+        Some(&screen_read(2, Some(best_slot))),
+        opts(),
     );
-    assert!(model.notes.iter().any(|n| n.key == "live-saturated"));
-    // Same input, same order (no rollout-noise reordering between runs).
-    let (_, again) = advise_live(
+    assert_eq!(rec.step, format!("choose_target:{best_slot}"));
+    let badges = model.badges.as_ref().unwrap();
+    let targets: u32 = badges
+        .iter()
+        .filter(|h| {
+            h.badge
+                && matches!(
+                    h.anchor,
+                    dd_ui::AnchorId::EnemyRank(_) | dd_ui::AnchorId::HeroRank(_)
+                )
+        })
+        .map(|h| u32::from(h.pct.unwrap()))
+        .sum();
+    let n_targets = model
+        .actions
+        .iter()
+        .filter(|a| a.highlights.first() == Some(&dd_ui::AnchorId::SkillSlot(best_slot)))
+        .count();
+    // With at most three badges the shown targets sum to 100 only when all
+    // targets fit; otherwise to at most 100.
+    if n_targets <= 3 {
+        assert_eq!(targets, 100);
+    } else {
+        assert!(targets <= 100);
+    }
+}
+
+/// D-070 invariant, where the code exists today: the badge with its number
+/// is in the rendered frame for every click the advice proposes (the
+/// logged value is the drawn value). A badge on an unverified anchor is
+/// not drawn, and then the HUD says so (fail closed: no number, no click).
+#[test]
+fn the_badge_with_its_number_is_rendered_for_every_proposed_click() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    let anchors = dd_ui::AnchorSet::dd1_for_client(1280, 720);
+    for sel in [None, Some(1u8), Some(2), Some(3)] {
+        let (model, rec) = advise_live(
+            &RuleBrain::default(),
+            &c,
+            &snap,
+            Some(&screen_read(2, sel)),
+            opts(),
+        );
+        let text = scene_snapshot(&model);
+        let badges = model.badges.as_ref().unwrap();
+        for h in badges.iter().filter(|h| h.badge) {
+            let pct = h.pct.expect("a badge in a valid estimate has a number");
+            let label = if pct == 0 && h.prob.is_some_and(|p| p > 0.0) {
+                format!("{} · <1%", h.rank)
+            } else {
+                format!("{} · {pct}%", h.rank)
+            };
+            if anchors.unverified.contains(&h.anchor) || anchors.get(h.anchor).is_none() {
+                continue;
+            }
+            assert!(
+                text.contains(&format!("\"{label}\"")),
+                "{sel:?}: {label}\n{text}"
+            );
+        }
+        // The number in the log is the number drawn.
+        let logged: Vec<_> = rec.badges.iter().map(|b| (b.1, b.3)).collect();
+        let shown: Vec<_> = badges
+            .iter()
+            .filter(|h| h.badge)
+            .map(|h| (h.rank, h.pct))
+            .collect();
+        assert_eq!(logged, shown);
+    }
+}
+
+/// Design 4 saturation: when every action is within the indifference
+/// margin, the percents are (nearly) equal and the HUD says so.
+#[test]
+fn a_huge_margin_makes_a_near_tie_and_the_hud_says_so() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    let mut o = opts();
+    o.weights.eps = 1000.0;
+    let (model, rec) = advise_live(
         &RuleBrain::default(),
         &c,
         &snap,
         Some(&screen_read(2, None)),
-        opts(),
+        o,
     );
-    assert_eq!(rec.ranked, again.ranked);
+    assert!(rec.near_tie);
+    assert!(model.notes.iter().any(|n| n.key == "live-near-tie"));
+    let pcts: Vec<u8> = model.actions.iter().filter_map(|a| a.pct).collect();
+    let (lo, hi) = (pcts.iter().min().unwrap(), pcts.iter().max().unwrap());
+    assert!(hi - lo <= 1, "{pcts:?}");
+    assert_eq!(pcts.iter().map(|p| u32::from(*p)).sum::<u32>(), 100);
+}
+
+/// An estimate with stalled rollouts is "n/a", reported, never guessed.
+#[test]
+fn stalled_rollouts_give_no_percents() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    let mut o = opts();
+    o.max_rollout_steps = 1;
+    let (model, rec) = advise_live(
+        &RuleBrain::default(),
+        &c,
+        &snap,
+        Some(&screen_read(2, None)),
+        o,
+    );
+    assert!(rec.estimate_invalid);
+    assert!(
+        model
+            .actions
+            .iter()
+            .all(|a| a.pct.is_none() && a.prob.is_none())
+    );
+    assert!(model.notes.iter().any(|n| n.key == "live-estimate-invalid"));
+    assert!(rec.badges.iter().all(|b| b.3.is_none()));
+    let v: serde_json::Value = serde_json::from_str(&rec.to_json()).unwrap();
+    assert_eq!(v["estimate_invalid"], true);
+}
+
+/// The percents are identical between runs (same state, seed, rollouts).
+#[test]
+fn percents_are_deterministic() {
+    let c = synthetic::content();
+    let snap = snapshot();
+    let go = || {
+        advise_live(
+            &RuleBrain::default(),
+            &c,
+            &snap,
+            Some(&screen_read(2, None)),
+            opts(),
+        )
+        .0
+    };
+    let (a, b) = (go(), go());
+    assert_eq!(a.actions, b.actions);
+    assert_eq!(a.other_pct, b.other_pct);
 }
 
 // ------------------------------------------------------------- max HP ----
@@ -706,7 +898,10 @@ fn hp_content() -> Content {
      {"id": "syn_def_up", "stat_type": "combat_stat_add", "stat_sub_type": "defense_rating", "amount": 0.1, "rule_type": "always"},
      {"id": "syn_poison_chance", "stat_type": "poison_chance", "stat_sub_type": "", "amount": 0.1, "rule_type": "always"},
      {"id": "syn_stun_up", "stat_type": "resistance", "stat_sub_type": "stun", "amount": 0.25, "rule_type": "always"},
-     {"id": "syn_prot_virtued", "stat_type": "combat_stat_add", "stat_sub_type": "protection_rating", "amount": 0.15, "rule_type": "virtued"}
+     {"id": "syn_prot_virtued", "stat_type": "combat_stat_add", "stat_sub_type": "protection_rating", "amount": 0.15, "rule_type": "virtued"},
+     {"id": "syn_ring_hp", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.1, "rule_type": "always"},
+     {"id": "syn_ring_acc", "stat_type": "combat_stat_add", "stat_sub_type": "attack_rating", "amount": 0.05, "rule_type": "always"},
+     {"id": "syn_locket_odd", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.3, "rule_type": "lightabove", "rule_data": {"float": 75, "string": ""}}
     ]}"#;
     for b in dd_data::buffs::parse_buffs(buffs, &mut d) {
         g.buffs.insert(b.id.clone(), b);
@@ -721,6 +916,16 @@ fn hp_content() -> Content {
     ]}"#;
     for q in dd_data::quirks::parse_quirks(quirks, &mut d) {
         g.quirks.insert(q.id.clone(), q);
+    }
+    // Invented trinkets: `syn_ring` (guard class only) +10 % max HP and +5
+    // accuracy; `syn_locket` has only a buff under a rule the simulator
+    // cannot evaluate.
+    let trinkets = r#"{"entries": [
+     {"id": "syn_ring", "buffs": ["syn_ring_hp", "syn_ring_acc"], "hero_class_requirements": ["syn_guard"], "rarity": "rare"},
+     {"id": "syn_locket", "buffs": ["syn_locket_odd"], "hero_class_requirements": [], "rarity": "common"}
+    ]}"#;
+    for t in dd_data::trinkets::parse_trinkets(trinkets, &mut d) {
+        g.trinkets.insert(t.id.clone(), t);
     }
     // Shaped like the data's `fearful` (affliction: -10 % max HP, -15 %
     // stun and trap resistance, +10 % dodge) and `stalwart` (virtue: +25 %
@@ -813,7 +1018,10 @@ fn hero_max_hp_includes_quirks_and_save_buffs_like_the_game() {
         popup_button: None,
     };
     let chk = screen_vs_save(&c, &snap, &r);
-    assert_eq!(chk.hp.len(), 4);
+    // Hero 1 has `syn_lit` (max HP buff under a rule the save cannot
+    // decide): no comparison value, so the party gate fails closed for it.
+    assert_eq!(chk.hp.len(), 3);
+    assert!(chk.hp.iter().all(|(u, _, _)| u != "hero_1"));
     for (u, screen, save) in &chk.hp {
         assert!((screen - save).abs() <= 0.02, "{u}: {screen} vs {save}");
     }
@@ -847,6 +1055,115 @@ fn a_disease_the_hero_has_counts_once_and_trinkets_are_reported() {
     plain.heroes[0].quirks = vec!["syn_tough".into()];
     let omitted = battle_state(&c, &plain, 1).unwrap().omitted;
     assert!(!omitted.contains(&"quirk max HP conditions"));
+}
+
+#[test]
+fn a_known_trinket_adds_its_max_hp_and_stats_and_fails_safe_otherwise() {
+    use dd_sim::content::StatKind;
+    let c = hp_content();
+    let mut snap = profile_1_shaped();
+    // The ring on the guard class (base 33, `natural` +20 % only without
+    // trinkets): 33 x 1.1 = 36.3 -> 36; the accuracy buff is in the state.
+    snap.heroes[0].trinkets = vec!["syn_ring".into()];
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[0], 36);
+    assert!(!live.omitted.contains(&"trinkets"), "{:?}", live.omitted);
+    assert!(
+        live.state.buffs[0]
+            .iter()
+            .flatten()
+            .any(|b| b.stat == StatKind::Acc
+                && (b.amount - 0.05).abs() < 1e-6
+                && b.rounds == dd_sim::state::PERMANENT)
+    );
+    // The same ring on another class: class restriction, not applied,
+    // reported.
+    let mut snap = profile_1_shaped();
+    snap.heroes[1].trinkets = vec!["syn_ring".into()];
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[1], 21);
+    assert!(live.omitted.contains(&"trinkets"));
+    // A trinket whose only buff is under an unevaluable rule: unresolved.
+    let mut snap = profile_1_shaped();
+    snap.heroes[2].trinkets = vec!["syn_locket".into()];
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[2], 20);
+    assert!(live.omitted.contains(&"trinkets"));
+    assert!(live.unsupported.iter().any(|u| u.contains("syn_locket")));
+}
+
+fn full_hp_read() -> ScreenRead {
+    ScreenRead {
+        context: Context::Combat,
+        hero_hp: [Some(1.0); 4],
+        enemy_hp: [None; 4],
+        acting_hero_rank: Some(2),
+        selected_slot: None,
+        selection_unknown: false,
+        portrait: None,
+        popup_button: None,
+    }
+}
+
+#[test]
+fn an_unresolved_trinket_has_no_screen_value_even_at_full_hp() {
+    let c = hp_content();
+    let r = full_hp_read();
+    // Resolved trinket (guard 33 x 1.1 -> 36), everyone at full HP: agrees.
+    let mut snap = profile_1_shaped();
+    snap.heroes[0].trinkets = vec!["syn_ring".into()];
+    for (h, hp) in snap.heroes.iter_mut().zip([36.0, 20.7, 19.8, 24.0]) {
+        h.hp = Some(hp);
+    }
+    let chk = screen_vs_save(&c, &snap, &r);
+    assert_eq!(chk.hp.len(), 4);
+    assert_eq!(chk.hp_mismatches, 0);
+    // The same party, one hero wearing a trinket the data cannot resolve:
+    // that hero is missing from the comparison, which the gate treats as a
+    // party mismatch (`hero_hp.len() != heroes`).
+    for id in ["syn_locket", "syn_unknown_trinket"] {
+        let mut snap2 = snap.clone();
+        snap2.heroes[2].trinkets = vec![id.into()];
+        let chk = screen_vs_save(&c, &snap2, &r);
+        assert_eq!(chk.hp.len(), 3, "{id}");
+        assert!(chk.hp.iter().all(|(u, _, _)| u != "hero_3"), "{id}");
+    }
+}
+
+#[test]
+fn a_save_hp_above_the_computed_maximum_is_a_mismatch() {
+    let c = hp_content();
+    let mut snap = profile_1_shaped();
+    snap.heroes[3].hp = Some(40.0); // the maximum resolves to 24
+    let chk = screen_vs_save(&c, &snap, &full_hp_read());
+    assert!(chk.hp_mismatches > 0, "{:?}", chk.hp);
+}
+
+#[test]
+fn hero_level_comes_from_the_save_xp_and_the_mode() {
+    let c = hp_content();
+    let mut snap = profile_1_shaped();
+    snap.game_mode = Some("darkest".into());
+    snap.heroes[0].resolve_xp = Some(14); // level 3 in the darkest table
+    snap.heroes[1].resolve_xp = None; // unreadable: level unknown
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    let base = c.heroes[c.hero("syn_guard").unwrap() as usize]
+        .resist
+        .unwrap();
+    let lvl0 = {
+        let mut s2 = snap.clone();
+        s2.heroes[0].resolve_xp = Some(0);
+        battle_state(&c, &s2, 1).unwrap().state.stats[0].resist
+    };
+    assert!((lvl0.stun - base.stun).abs() < 1e-6);
+    let r = live.state.stats[0].resist;
+    assert!((r.stun - (base.stun + 0.3)).abs() < 1e-5);
+    assert!((r.disease - base.disease).abs() < 1e-6);
+    assert!(
+        live.approximated
+            .iter()
+            .any(|a| a.contains("resolve level unknown"))
+    );
 }
 
 /// Shaped like the profile_1 party of the live run of 2026-12-13 (no real
@@ -1031,7 +1348,7 @@ fn unknown_selection_starts_with_the_skill_step() {
     assert!(
         rec.badges
             .iter()
-            .all(|(n, _, _)| !n.starts_with("enemy_") && !n.starts_with("hero_"))
+            .all(|(n, _, _, _)| !n.starts_with("enemy_") && !n.starts_with("hero_"))
     );
     let v: serde_json::Value = serde_json::from_str(&rec.to_json()).unwrap();
     assert_eq!(v["screen"]["selected_slot"], "unknown");
