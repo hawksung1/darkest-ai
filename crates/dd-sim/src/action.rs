@@ -63,7 +63,7 @@ pub fn mask(c: &Content, s: &BattleState) -> u32 {
     }
     m |= u32::from(move_mask(c, s, actor)) << MOVE_BASE;
     m |= 1 << PASS;
-    if c.rules.allow_retreat && s.retreat_allowed {
+    if c.rules.allow_retreat && s.retreat_allowed && !crate::surprise::blocks_retreat(s) {
         m |= 1 << RETREAT;
     }
     m

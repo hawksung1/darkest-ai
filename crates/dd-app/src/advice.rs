@@ -568,6 +568,35 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
     )
 }
 
+/// The HUD while a modal popup covers the game (D-073, proposed): no combat
+/// panel, one badge on the popup's single known dismiss button. The number
+/// has the same meaning as everywhere: the probability that this is the
+/// button to press now. A popup with one button is 100 %; a popup with
+/// several real choices would split it (not built: only single-button
+/// popups are recognised). `None` (no or several buttons matched): no badge.
+pub fn popup_model(button: Option<crate::screen::PopupButton>) -> dd_ui::HudModel {
+    use crate::screen::PopupButton;
+    let mut m = dd_ui::HudModel::empty();
+    m.score_kind = dd_ui::ScoreKind::Probability;
+    m.badges = Some(
+        button
+            .map(|b| {
+                vec![dd_ui::model::Highlight {
+                    anchor: match b {
+                        PopupButton::Close => dd_ui::AnchorId::PopupDismissClose,
+                        PopupButton::BottomCentre => dd_ui::AnchorId::PopupDismissContinue,
+                    },
+                    rank: 1,
+                    prob: Some(1.0),
+                    ci95: None,
+                    badge: true,
+                }]
+            })
+            .unwrap_or_default(),
+    );
+    m
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
