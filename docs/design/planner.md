@@ -268,6 +268,8 @@ Rule: **one agent owns each file; shared files get one "wiring" commit first, th
 
 **Follow-ups from the independent security review of this change (not implemented; `docs/reviews/2026-12-14-core-screen-actionkinds-security.md`):** (1) `Screen` is `non_exhaustive`: the router must treat a wildcard arm and `Screen::Other` as "no action"; (2) `navigate` must never tag a click that is irreversible; (3) a per-kind `Action.params` schema test comes with the router; (4) `dd-app` `scoring.rs` should delegate to `dd_core::score`; (5) the `dd-plan` `legalize` zero-weight even-split fallback should become an `Unresolved` result.
 
+**A2 (sprint 2, `feature/exped-sim-v0`):** expedition simulator v0 (`dd_plan::exped`, movement-free steps, fidelity ledger, n/a counters, deterministic batch runner), provisioning arithmetic with a paired-seed Wilson-based comparison, fight kernel table with version stamp (`dd_plan::kernel`) and its generator (`dd-train` `kernel_gen`). Details, tags and evidence: `docs/design/exped-sim.md`.
+
 **Not done in S0 (deliberately):** `FightPolicy`, `PlanWeights`, the router (T0-c), `plan_live` (T0-f), map decode (T0-d), data loaders (T0-e), the CI dependency check (the unit test covers the manifest only).
 
 **Unverified items:** the limit numbers (wiki, open question 10); whether reaching or exceeding the limit fails (`Limits::fail_on_reaching`, named switch, default reaching, [unverified]); the per-module required inputs and data domains are placeholders chosen for the skeleton, not game rules; "clear expedition" ignoring hero deaths is the proposed definition (Q1).
