@@ -351,18 +351,15 @@ mod tests {
         assert_eq!(Catalog::for_locale("xx").locale(), "en");
     }
 
-    /// D-068: no catalog value shown as a score or headline label says
-    /// "fight" (en) or "전투" (ko); "combat-level value" is a source line.
+    /// D-068: no catalog value says "fight" (en) or "전투" (ko), except the
+    /// keys in `ALLOWED` ("combat-level value" is a source line, not a score
+    /// label). Every other key is scanned, so new strings are covered.
     #[test]
     fn score_labels_never_say_fight() {
         for (src, bad) in [(EN_FTL, "fight"), (KO_FTL, "전투")] {
             for (k, v) in messages(src) {
-                let label = k.starts_with("hud-")
-                    || k.starts_with("headline-")
-                    || k.starts_with("scope-")
-                    || k.starts_with("setting-")
-                    || k == "live-near-tie";
-                if label {
+                const ALLOWED: &[&str] = &["source-combat-value"];
+                if !ALLOWED.contains(&k.as_str()) {
                     assert!(!v.to_lowercase().contains(bad), "{k} = {v}");
                 }
             }

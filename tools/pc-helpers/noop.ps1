@@ -93,6 +93,11 @@ function Test-NoopRetry([string[]]$lines, $hb, [int64]$now, $points, $record) {
     if ($lines[$k] -match '^\d+ INTENT ') { $iIntent = $k; break }
   }
   if ($iIntent -lt 0) { return "no previous action" }
+  # D-073: a POPUP_ line after the previous battle INTENT means the screen
+  # changed; no retry then. (POPUP_ lines only.)
+  for ($k = $iIntent + 1; $k -lt $lines.Count; $k++) {
+    if ($lines[$k] -match '^\d+ POPUP_') { return "a POPUP_ line follows the previous click" }
+  }
   $f = Get-IntentFields $lines[$iIntent]
   if (-not $f) { return "the previous INTENT line has no label field" }
   if ($f.slot_live -ne "True" -or $f.agree -ne "True") {

@@ -104,17 +104,31 @@ pub fn badges(actions: &[HudAction], step: ClickStep, max_badges: usize) -> Vec<
 
     let mut cands: Vec<Cand> = Vec::new();
     if let Some(sel) = selected {
-        // Step B: targets of the selected skill, renormalized to 100.
-        let (total, _) = sum_rows(actions, &target_rows);
-        let probs: Vec<Option<f32>> = target_rows.iter().map(|&i| actions[i].prob).collect();
-        let normalized: Option<Vec<f64>> = match total {
-            Some(t) if t > 0.0 => probs
+        // Step B: targets of the selected skill, renormalized to 100 over
+        // the rows that have a number (an excluded action stays n/a).
+        let numbered: Vec<usize> = (0..target_rows.len())
+            .filter(|&n| actions[target_rows[n]].prob.is_some())
+            .collect();
+        let total: f32 = numbered
+            .iter()
+            .filter_map(|&n| actions[target_rows[n]].prob)
+            .sum();
+        let mut normalized: Vec<Option<f64>> = vec![None; target_rows.len()];
+        let mut pcts: Vec<Option<u8>> = vec![None; target_rows.len()];
+        if total > 0.0 {
+            let shares: Vec<f64> = numbered
                 .iter()
-                .map(|p| p.map(|p| f64::from(p) / f64::from(t)))
-                .collect(),
-            _ => None,
-        };
-        let pcts = normalized.as_deref().and_then(largest_remainder);
+                .filter_map(|&n| actions[target_rows[n]].prob)
+                .map(|p| f64::from(p) / f64::from(total))
+                .collect();
+            let whole = largest_remainder(&shares);
+            for (k, &n) in numbered.iter().enumerate() {
+                normalized[n] = Some(shares[k]);
+                pcts[n] = whole
+                    .as_ref()
+                    .map(|v| u8::try_from(v[k].min(100)).unwrap_or(100));
+            }
+        }
         for (n, &i) in target_rows.iter().enumerate() {
             let anchor = target_anchor(&actions[i]).unwrap_or(sel);
             if cands.iter().any(|c| c.anchor == anchor) {
@@ -122,10 +136,8 @@ pub fn badges(actions: &[HudAction], step: ClickStep, max_badges: usize) -> Vec<
             }
             cands.push(Cand {
                 anchor,
-                prob: normalized.as_ref().map(|v| v[n] as f32),
-                pct: pcts
-                    .as_ref()
-                    .map(|v| u8::try_from(v[n].min(100)).unwrap_or(100)),
+                prob: normalized[n].map(|v| v as f32),
+                pct: pcts[n],
                 row: i,
             });
         }
@@ -221,11 +233,19 @@ fn anchor_text(a: AnchorId) -> String {
 pub fn plan(actions: &[HudAction]) -> Option<Message> {
     let a = actions.first()?;
     let cmd = command_anchor(a)?;
-    Some(match target_anchor(a) {
-        Some(t) => Message::new("live-plan-two")
+    // The percent is secondary text: P(this exact action is the best press).
+    Some(match (target_anchor(a), a.pct) {
+        (Some(t), Some(p)) => Message::new("live-plan-two-pct")
+            .arg("first", anchor_text(cmd))
+            .arg("second", anchor_text(t))
+            .arg("pct", p),
+        (Some(t), None) => Message::new("live-plan-two")
             .arg("first", anchor_text(cmd))
             .arg("second", anchor_text(t)),
-        None => Message::new("live-plan-one").arg("first", anchor_text(cmd)),
+        (None, Some(p)) => Message::new("live-plan-one-pct")
+            .arg("first", anchor_text(cmd))
+            .arg("pct", p),
+        (None, None) => Message::new("live-plan-one").arg("first", anchor_text(cmd)),
     })
 }
 
@@ -365,17 +385,41 @@ mod tests {
     }
 
     #[test]
-    fn plan_names_both_clicks() {
+    fn plan_names_both_clicks_with_the_percent_as_secondary_text() {
         let p = plan(&sample()).unwrap();
-        assert_eq!(p.key, "live-plan-two");
+        assert_eq!(p.key, "live-plan-two-pct");
         assert_eq!(
             p.args,
             vec![
                 ("first", "skill 2".to_owned()),
-                ("second", "enemy 2".to_owned())
+                ("second", "enemy 2".to_owned()),
+                ("pct", "40".to_owned())
             ]
         );
         let p = plan(&[row(1.0, 100, &[AnchorId::PassButton])]).unwrap();
-        assert_eq!(p.key, "live-plan-one");
+        assert_eq!(p.key, "live-plan-one-pct");
+        let mut r = row(1.0, 100, &[AnchorId::PassButton]);
+        r.pct = None;
+        assert_eq!(plan(&[r]).unwrap().key, "live-plan-one");
+    }
+
+    /// An excluded (n/a) action leaves the others numbered: its step-A
+    /// group has no number, step B renormalizes over the numbered targets.
+    #[test]
+    fn an_excluded_action_only_blanks_itself() {
+        use AnchorId::*;
+        let mut rows = sample();
+        // skill 1 / enemy 1 (25%) is excluded; the rest sum to 75.
+        rows[1].prob = None;
+        rows[1].pct = None;
+        let a = badges(&rows, ClickStep::ChooseCommand, 6);
+        let by = |h: &[Highlight], x| h.iter().find(|h| h.anchor == x && h.badge).cloned();
+        assert!(by(&a, SkillSlot(1)).unwrap().pct.is_none());
+        assert_eq!(by(&a, SkillSlot(2)).unwrap().pct, Some(55));
+        let b = badges(&rows, ClickStep::ChooseTarget { slot: 2 }, 6);
+        let (e2, e1) = (by(&b, EnemyRank(2)).unwrap(), by(&b, EnemyRank(1)).unwrap());
+        assert_eq!(e2.pct.unwrap() + e1.pct.unwrap(), 100);
+        let b1 = badges(&rows, ClickStep::ChooseTarget { slot: 1 }, 6);
+        assert!(by(&b1, EnemyRank(1)).unwrap().pct.is_none());
     }
 }

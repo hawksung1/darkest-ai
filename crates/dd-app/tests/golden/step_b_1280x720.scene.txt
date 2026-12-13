@@ -61,7 +61,7 @@ text 1237.0,264.0 12.0px Regular #ece5d6ff w16.7 "1%"
 text 974.0,264.0 12.0px Regular #ece5d6ff w82.8 "Move to rank 1"
 rect 954.9,277.0 299.2x1.0 r0.0 fill #b08a4a5a stroke -
 text 955.0,292.0 10.0px Regular #a89e8eff w115.8 "heuristic +0.05  ·  0.1 ms"
-text 955.0,306.0 9.0px Regular #a89e8eff w98.5 "Plan: skill 4 → enemy 3"
+text 955.0,306.0 9.0px Regular #a89e8eff w127.1 "Plan: skill 4 → enemy 3 (37%)"
 text 955.0,320.0 9.0px Regular #a89e8eff w104.9 "Turn: syn_rogue (rank 2)"
 text 955.0,333.0 9.0px Regular #a89e8eff w149.1 "Other skills show their total chance"
 text 955.0,347.0 9.0px Regular #a89e8eff w132.1 "combat-level value, 40 rollouts"

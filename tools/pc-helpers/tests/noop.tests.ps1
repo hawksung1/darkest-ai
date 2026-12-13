@@ -63,4 +63,6 @@ $r = Resolve-NoopRetry $true $false $own $hb ([int64]1020500) $skillThenTarget $
 CheckB "pair re-check within the granted call: passes" ($r.ok -and $r.granted) $true
 $r = Resolve-NoopRetry $false $false ($own + @("1020900 DONE click label=h")) $hb ([int64]1040000) $same $null
 CheckB "a new call after the retry (no raid write): refused" $r.ok $false
+$popupAfter = $base + $single + @("1000900 POPUP_INTENT since=1 x=1007 y=115 label=p reason=z", "1001000 POPUP_DONE x label=p")
+Check "a popup action after the previous click: refused" (Test-NoopRetry $popupAfter $hb $now $same $null) "POPUP_ line"
 exit $fail

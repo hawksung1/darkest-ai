@@ -445,6 +445,7 @@ fn screen_read(actor: u8, selected: Option<u8>) -> ScreenRead {
         selected_slot: selected,
         selection_unknown: false,
         portrait: None,
+        popup_button: None,
     }
 }
 
@@ -542,6 +543,7 @@ fn screen_vs_save_reports_actor_and_hp_agreement() {
         selected_slot: None,
         selection_unknown: false,
         portrait: None,
+        popup_button: None,
     };
     let chk = screen_vs_save(&c, &snap, &ok);
     assert_eq!(chk.actor_screen, Some(2));
@@ -999,6 +1001,7 @@ fn hero_max_hp_includes_quirks_and_save_buffs_like_the_game() {
         selected_slot: None,
         selection_unknown: false,
         portrait: None,
+        popup_button: None,
     };
     let chk = screen_vs_save(&c, &snap, &r);
     assert_eq!(chk.hp.len(), 4);
@@ -1107,6 +1110,7 @@ fn profile_1_shaped_party_matches_the_game_bars() {
         selected_slot: None,
         selection_unknown: false,
         portrait: None,
+        popup_button: None,
     };
     let chk = screen_vs_save(&c, &snap, &r);
     assert_eq!(chk.hp.len(), 4);
@@ -1231,4 +1235,62 @@ fn unknown_selection_starts_with_the_skill_step() {
         opts(),
     );
     assert_eq!(rec.step, "choose_target:2");
+}
+
+/// D-073 (proposed): while a popup covers the game the HUD draws no panel
+/// and one badge "1 · 100%" on the popup's single dismiss button. The
+/// registry flags both dismiss buttons `verified: false`, so with the real
+/// anchor set nothing is drawn until a live measurement flips them; the
+/// golden uses a test set that pretends the positions are verified.
+/// `DD_APP_BLESS=1` rewrites the golden.
+#[test]
+fn golden_popup_badge_and_unverified_buttons_draw_nothing() {
+    use dd_app::screen::PopupButton;
+    let opts = dd_ui::LayoutOptions {
+        show_panel: false,
+        ..Default::default()
+    };
+    let draw = |button, anchors: &dd_ui::AnchorSet| {
+        dd_ui::layout(
+            &dd_app::advice::popup_model(button),
+            &dd_ui::Catalog::english(),
+            &dd_ui::FontSet::embedded(),
+            anchors,
+            1280,
+            720,
+            &opts,
+        )
+    };
+    // Real registry: unverified, so no badge and no panel.
+    let real = dd_ui::AnchorSet::dd1_for_client(1280, 720);
+    for b in [PopupButton::Close, PopupButton::BottomCentre] {
+        let sc = draw(Some(b), &real);
+        assert!(sc.items.is_empty(), "{b:?}");
+        assert_eq!(sc.panel.w, 0.0);
+    }
+    // No button recognised: nothing.
+    assert!(draw(None, &real).items.is_empty());
+    // Test set with the dismiss anchors treated as verified.
+    let mut shown = real.clone();
+    shown.unverified.clear();
+    for (name, b) in [
+        ("popup_close", PopupButton::Close),
+        ("popup_continue", PopupButton::BottomCentre),
+    ] {
+        let snapshot = draw(Some(b), &shown).snapshot();
+        assert_eq!(
+            snapshot.lines().filter(|l| l.contains("1 · 100%")).count(),
+            1
+        );
+        assert!(!snapshot.contains("Advice"), "no combat panel: {name}");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("tests/golden/{name}_1280x720.scene.txt"));
+        if std::env::var_os("DD_APP_BLESS").is_some() {
+            std::fs::write(&path, &snapshot).unwrap();
+        }
+        let want = std::fs::read_to_string(&path)
+            .expect("golden missing; run with DD_APP_BLESS=1")
+            .replace("\r\n", "\n");
+        assert_eq!(snapshot, want, "{name}");
+    }
 }

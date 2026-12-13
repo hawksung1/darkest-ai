@@ -157,6 +157,9 @@ pub struct LayoutOptions {
     /// Which headline readouts are drawn (setting `headline_scopes`, design
     /// 8). A hidden scope takes no space.
     pub headline_scopes: HeadlineScopes,
+    /// Draw the panel (default). Off while a popup covers the game: only
+    /// the badges are drawn, and the panel never covers a popup button.
+    pub show_panel: bool,
 }
 
 impl Default for LayoutOptions {
@@ -171,6 +174,7 @@ impl Default for LayoutOptions {
             highlight_ranks: 3,
             draw_untrusted_anchors: false,
             headline_scopes: HeadlineScopes::Both,
+            show_panel: true,
         }
     }
 }
@@ -194,6 +198,7 @@ impl LayoutOptions {
             highlight_ranks: self.highlight_ranks.min(8),
             draw_untrusted_anchors: self.draw_untrusted_anchors,
             headline_scopes: self.headline_scopes,
+            show_panel: self.show_panel,
         }
     }
 }
@@ -480,7 +485,11 @@ pub fn layout(
         Corner::TopLeft | Corner::TopRight => m,
         Corner::BottomLeft | Corner::BottomRight => hf - m - ph,
     };
-    let panel = PxRect::new(px.max(0.0), py.max(0.0), pw.min(wf), ph.min(hf));
+    let panel = if opts.show_panel {
+        PxRect::new(px.max(0.0), py.max(0.0), pw.min(wf), ph.min(hf))
+    } else {
+        PxRect::new(0.0, 0.0, 0.0, 0.0)
+    };
 
     let mut b = Builder {
         fonts,
@@ -569,6 +578,7 @@ pub fn layout(
     }
 
     // Panel.
+    let panel_start = b.items.len();
     b.rect(
         panel,
         8.0 * s,
@@ -873,6 +883,9 @@ pub fn layout(
         y += NOTE_H * s;
     }
 
+    if !opts.show_panel {
+        b.items.truncate(panel_start);
+    }
     Scene {
         width,
         height,

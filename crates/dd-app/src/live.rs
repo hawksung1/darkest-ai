@@ -665,6 +665,9 @@ pub struct LoggedAction {
     pub pct: Option<u8>,
     /// Mean combat-level utility of this action's rollouts.
     pub utility: Option<f32>,
+    /// Some rollout of this action stalled or failed: it is excluded from
+    /// the percents (`estimate_invalid` for this action).
+    pub estimate_invalid: bool,
     /// Mean share of party max hp lost / hero deaths per fight in those
     /// rollouts (the secondary signal when win rates saturate).
     pub hp_lost: Option<f32>,
@@ -793,7 +796,7 @@ impl AdviceRecord {
             .iter()
             .map(|a| {
                 format!(
-                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"best_p\":{},\"pct\":{},\"utility\":{},\"win_p\":{},\"hp_lost\":{},\"deaths\":{},\"by_hero\":[{}]}}",
+                    "{{\"rank\":{},\"action\":{},\"kind\":{},\"skill\":{},\"target\":{},\"side\":{},\"score\":{},\"best_p\":{},\"pct\":{},\"utility\":{},\"estimate_invalid\":{},\"win_p\":{},\"hp_lost\":{},\"deaths\":{},\"by_hero\":[{}]}}",
                     a.rank,
                     json_str(&a.short()),
                     json_str(&a.kind),
@@ -804,6 +807,7 @@ impl AdviceRecord {
                     json_f32(a.best_p),
                     json_opt(a.pct),
                     json_f32(a.utility),
+                    a.estimate_invalid,
                     json_f32(a.win_p),
                     json_f32(a.hp_lost),
                     json_f32(a.deaths),
@@ -1137,6 +1141,7 @@ pub fn advise_live<B: Brain + ?Sized>(
                 best_p: details.best_p.get(i).copied().flatten(),
                 pct: details.all_rows.get(i).and_then(|row| row.pct),
                 utility: details.utility.get(i).copied().flatten(),
+                estimate_invalid: details.invalid.get(i).copied().unwrap_or(false),
                 win_p: details.stats.get(i).and_then(|st| st.win_rate()),
                 hp_lost: details.stats.get(i).and_then(|st| st.hp_lost_share()),
                 deaths: details.stats.get(i).and_then(|st| st.deaths_per_fight()),
@@ -1193,7 +1198,13 @@ pub fn advise_live<B: Brain + ?Sized>(
     };
     // The click flow works on every legal action, not just the rows shown:
     // step A sums and step B renormalization need the whole distribution.
-    let badges = clickflow::badges(&details.all_rows, step, 3);
+    // A selected skill the decision rules out (all probabilities 0) gets a
+    // bootstrap restricted to its own actions so every target is numbered.
+    let flow_rows = match step {
+        ClickStep::ChooseTarget { slot } => details.rows_for_selected_skill(slot),
+        ClickStep::ChooseCommand => details.all_rows.clone(),
+    };
+    let badges = clickflow::badges(&flow_rows, step, 3);
     rec.badges = badges
         .iter()
         .filter(|h| h.badge)

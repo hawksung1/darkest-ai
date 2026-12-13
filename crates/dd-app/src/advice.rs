@@ -537,12 +537,54 @@ pub struct RowDetails {
     /// All actions are within the indifference margin: the percents are
     /// (nearly) equal and the HUD says so (design 4, saturation).
     pub near_tie: bool,
-    /// Some rollout of some action stalled or failed: no percents are shown
-    /// (rows "n/a") instead of numbers built on a guess (CLAUDE.md rule 3).
+    /// Some rollout of some action stalled or failed (CLAUDE.md rule 3).
+    /// Such an action is excluded (its row shows "n/a"); when it could be
+    /// among the best, or nothing is valid, no row has a number.
     pub estimate_invalid: bool,
+    /// Per displayed row: its rollouts were invalid (reported in the log).
+    pub invalid: Vec<bool>,
+    /// Per-rollout utilities of every legal action in display order
+    /// (`None` for an invalid action), for the conditional bootstrap.
+    pub utils: Vec<Option<Vec<f64>>>,
+    /// Indifference margin and seed of the bootstrap.
+    pub eps: f64,
+    pub seed: u64,
     /// The diagnostic fight win estimate (log only). With `per_action` it
     /// comes from the first row's rollouts, else from the state.
     pub fight: Option<FightEstimate>,
+}
+
+impl RowDetails {
+    /// `all_rows` for the step where skill `slot` is selected. When every
+    /// action of that skill has probability 0 (a skill the decision rules
+    /// out), renormalizing is undefined, so their probabilities are replaced
+    /// by a bootstrap restricted to that skill's actions (the probability of
+    /// being the best press among them, same rollouts, same seed); otherwise
+    /// the rows are returned as they are. Without utilities (invalid
+    /// estimate) the rows stay without numbers.
+    pub fn rows_for_selected_skill(&self, slot: u8) -> Vec<HudAction> {
+        let mut rows = self.all_rows.clone();
+        let mine: Vec<usize> = (0..rows.len())
+            .filter(|&i| rows[i].highlights.first() == Some(&AnchorId::SkillSlot(slot)))
+            .collect();
+        let all_zero =
+            !mine.is_empty() && mine.iter().all(|&i| rows[i].prob.is_some_and(|p| p <= 0.0));
+        if !all_zero {
+            return rows;
+        }
+        let utils: Option<Vec<Vec<f64>>> = mine
+            .iter()
+            .map(|&i| self.utils.get(i).cloned().flatten())
+            .collect();
+        if let Some(sh) =
+            utils.and_then(|u| best_probabilities(&u, self.eps, BOOTSTRAP_RESAMPLES, self.seed))
+        {
+            for (k, &i) in mine.iter().enumerate() {
+                rows[i].prob = Some(sh.p[k] as f32);
+            }
+        }
+        rows
+    }
 }
 
 /// [`combat_model`], plus for each row its index in the Brain's
@@ -624,7 +666,9 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
             .iter()
             .map(|r| r.as_ref().map(|r| fold_records(r, opts.rollouts)))
             .collect();
-        let utils: Option<Vec<Vec<f64>>> = records
+        // Utilities per rollout; `None` for an action with any stalled or
+        // failed rollout (invalid: excluded, never guessed).
+        let utils: Vec<Option<Vec<f64>>> = records
             .iter()
             .map(|r| {
                 r.as_ref()?
@@ -633,30 +677,71 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
                     .collect::<Option<Vec<f64>>>()
             })
             .collect();
-        let share = utils
-            .and_then(|u| best_probabilities(&u, opts.weights.eps, BOOTSTRAP_RESAMPLES, opts.seed));
-        match share {
+        let valid_idx: Vec<usize> = (0..all.len()).filter(|&i| utils[i].is_some()).collect();
+        let valid_utils: Vec<Vec<f64>> =
+            valid_idx.iter().filter_map(|&i| utils[i].clone()).collect();
+        let share = best_probabilities(
+            &valid_utils,
+            opts.weights.eps,
+            BOOTSTRAP_RESAMPLES,
+            opts.seed,
+        );
+        // An invalid action only blanks the whole panel when it could be
+        // among the best: it is the Brain's top action, or the mean of its
+        // finished rollouts is within `eps` of the best valid mean.
+        let blocks_all = share.as_ref().is_none_or(|sh| {
+            let best = sh.mean.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (0..all.len()).filter(|i| utils[*i].is_none()).any(|i| {
+                let partial: Vec<f64> = records[i]
+                    .iter()
+                    .flatten()
+                    .filter_map(|rec| rec.result().map(|x| opts.weights.utility(&x)))
+                    .collect();
+                let partial_mean = (!partial.is_empty())
+                    .then(|| partial.iter().sum::<f64>() / partial.len() as f64);
+                i == 0 || partial_mean.is_none_or(|m| m >= best - opts.weights.eps)
+            })
+        });
+        match share.filter(|_| !blocks_all) {
             Some(sh) => {
-                // Descending P; the sort is stable, so exact ties keep the
-                // Brain's deterministic order.
-                order.sort_by(|&a, &b| sh.p[b].total_cmp(&sh.p[a]));
-                let in_order: Vec<f64> = order.iter().map(|&i| sh.p[i]).collect();
+                let mut p_of = vec![None::<f64>; all.len()];
+                let mut mean_of = vec![None::<f64>; all.len()];
+                for (k, &i) in valid_idx.iter().enumerate() {
+                    p_of[i] = Some(sh.p[k]);
+                    mean_of[i] = Some(sh.mean[k]);
+                }
+                // Valid actions by descending P (stable: exact ties keep the
+                // Brain's order), then the excluded ones in Brain order.
+                order = valid_idx.clone();
+                order.sort_by(|&a, &b| p_of[b].unwrap_or(0.0).total_cmp(&p_of[a].unwrap_or(0.0)));
+                order.extend((0..all.len()).filter(|&i| p_of[i].is_none()));
+                let in_order: Vec<f64> = order.iter().filter_map(|&i| p_of[i]).collect();
                 let pcts = largest_remainder(&in_order);
                 let mut ordered: Vec<HudAction> = Vec::with_capacity(all.len());
                 for (pos, &i) in order.iter().enumerate() {
                     let mut row = all[i].clone();
-                    row.prob = Some(sh.p[i] as f32);
-                    row.pct = pcts.as_ref().map(|p| p[pos].min(100) as u8);
+                    row.prob = p_of[i].map(|p| p as f32);
+                    row.pct = match (p_of[i], &pcts) {
+                        (Some(_), Some(p)) => Some(p[pos].min(100) as u8),
+                        _ => None,
+                    };
                     ordered.push(row);
                 }
                 all = ordered;
-                details.best_p = order.iter().map(|&i| Some(sh.p[i] as f32)).collect();
-                details.utility = order.iter().map(|&i| Some(sh.mean[i] as f32)).collect();
+                details.best_p = order.iter().map(|&i| p_of[i].map(|p| p as f32)).collect();
+                details.utility = order
+                    .iter()
+                    .map(|&i| mean_of[i].map(|m| m as f32))
+                    .collect();
+                details.invalid = order.iter().map(|&i| utils[i].is_none()).collect();
+                details.estimate_invalid = details.invalid.iter().any(|v| *v);
+                details.utils = order.iter().map(|&i| utils[i].clone()).collect();
                 details.near_tie = sh.near_tie;
                 per_row = order.iter().filter_map(|&i| stats[i]).collect();
             }
             None => {
-                // An invalid or empty estimate: Brain order, no numbers.
+                // The best candidates are invalid, or nothing is valid:
+                // Brain order, no numbers.
                 details.estimate_invalid = true;
                 for row in &mut all {
                     row.prob = None;
@@ -664,9 +749,13 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
                 }
                 details.best_p = vec![None; all.len()];
                 details.utility = vec![None; all.len()];
+                details.invalid = utils.iter().map(|u| u.is_none()).collect();
+                details.utils = vec![None; all.len()];
                 per_row = stats.iter().flatten().copied().collect();
             }
         }
+        details.eps = opts.weights.eps;
+        details.seed = opts.seed;
         fight_stats = per_row.first().copied();
         let shown = all.len().min(opts.top_n);
         other_pct = all[shown..]
@@ -676,6 +765,7 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
             .filter(|v| *v > 0);
         details.best_p.truncate(shown);
         details.utility.truncate(shown);
+        details.invalid.truncate(shown);
         per_row.truncate(shown);
         order.truncate(shown);
     } else {
@@ -709,8 +799,75 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
     (model, details)
 }
 
+/// The HUD while a modal popup covers the game (D-073, proposed): no combat
+/// panel, one badge on the popup's single known dismiss button. The number
+/// has the same meaning as everywhere: the probability that this is the
+/// button to press now. A popup with one button is 100 %; a popup with
+/// several real choices would split it (not built: only single-button
+/// popups are recognised). `None` (no or several buttons matched): no badge.
+pub fn popup_model(button: Option<crate::screen::PopupButton>) -> dd_ui::HudModel {
+    use crate::screen::PopupButton;
+    let mut m = dd_ui::HudModel::empty();
+    m.score_kind = dd_ui::ScoreKind::BestPress;
+    m.badges = Some(
+        button
+            .map(|b| {
+                vec![dd_ui::model::Highlight {
+                    anchor: match b {
+                        PopupButton::Close => dd_ui::AnchorId::PopupDismissClose,
+                        PopupButton::BottomCentre => dd_ui::AnchorId::PopupDismissContinue,
+                    },
+                    rank: 1,
+                    prob: Some(1.0),
+                    // The only legal click of the popup: all 100 percent.
+                    pct: Some(100),
+                    badge: true,
+                }]
+            })
+            .unwrap_or_default(),
+    );
+    m
+}
+
 #[cfg(test)]
 mod tests {
+    /// A selected skill the decision rules out (all P = 0) gets a bootstrap
+    /// restricted to its own actions: its targets are numbered and sum to 1.
+    #[test]
+    fn a_ruled_out_skill_gets_a_restricted_bootstrap() {
+        use dd_ui::AnchorId::{EnemyRank, SkillSlot};
+        let row = |slot: u8, enemy: u8, p: f32| HudAction {
+            label: dd_ui::Message::new("action-pass"),
+            prob: Some(p),
+            reason: None,
+            highlights: vec![SkillSlot(slot), EnemyRank(enemy)],
+            pct: Some((p * 100.0) as u8),
+        };
+        let d = RowDetails {
+            all_rows: vec![row(1, 1, 1.0), row(2, 1, 0.0), row(2, 2, 0.0)],
+            utils: vec![
+                Some(vec![0.0; 20]),
+                Some(vec![-5.0; 20]),
+                Some((0..20).map(|k| -3.0 - f64::from(k % 2)).collect()),
+            ],
+            eps: 0.01,
+            seed: 7,
+            ..RowDetails::default()
+        };
+        let r = d.rows_for_selected_skill(2);
+        let (a, b) = (r[1].prob.unwrap(), r[2].prob.unwrap());
+        assert!(a + b > 0.999 && a + b < 1.001 && b > a, "{a} {b}");
+        assert_eq!(r[0].prob, Some(1.0));
+        // A skill with some probability is left alone; missing utilities
+        // leave the rows without numbers.
+        assert_eq!(d.rows_for_selected_skill(1), d.all_rows);
+        let none = RowDetails {
+            utils: vec![None; 3],
+            ..d.clone()
+        };
+        assert_eq!(none.rows_for_selected_skill(2)[1].prob, Some(0.0));
+    }
+
     use super::*;
     use dd_brain::RuleBrain;
     use dd_sim::{compile, synthetic};

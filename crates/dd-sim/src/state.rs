@@ -2,6 +2,7 @@
 
 use crate::content::{Resist, StatKind};
 use crate::rng::Streams;
+use crate::stall::StallState;
 
 /// Unit slots: 0-3 heroes, 4-7 monsters.
 pub const SLOTS: usize = 8;
@@ -191,6 +192,11 @@ pub struct BattleState {
     /// level applies the light-band modifiers of `rules.json`
     /// `darkness.range_table` (design 5.1).
     pub torch: u8,
+    /// Surprise of the fight (`surprise::Surprise::code`): 0 none, 1 party,
+    /// 2 monsters. Set before the first round by `surprise::apply`.
+    pub surprise: u8,
+    /// Stall penalty bookkeeping (`stall`, off unless the rules enable it).
+    pub stall: StallState,
     /// Random streams.
     pub rng: Streams,
 }

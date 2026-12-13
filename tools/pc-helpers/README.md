@@ -27,6 +27,7 @@ No loops and no auto-follow: a helper never plays the advisor's choice by itself
 | script | what |
 |---|---|
 | `act2.ps1` | one click (optionally a second click: skill, then target) on the game, then a screenshot |
+| `act2.ps1 -a popup-dismiss` | D-073 (proposed): one click on the one known dismiss button of a modal popup (no coordinates; `popup.ps1` holds the table and the gate: popup on screen for 5 heartbeats, advisor popup gate, one per popup, 4 per hour); both buttons are `verified: false` until measured live, so it refuses until then |
 | `focus.ps1` | D-062: brings the game window to the front (restore if minimized; no input, no move/resize) when the user has been idle >= 120 s, at most once per 10 min, with a reason; then `act2.ps1` can act |
 | `act_msg.ps1` | D-063 experiment: one click sent as posted mouse messages to the verified game window (game in the background or on another virtual desktop); every `act2.ps1` gate except game in front / user idle / window under the point; needs dd-advisor `--capture-in-background` |
 | `turn.ps1` | one battle action (skill slot + target) through `act2.ps1`; logs the advice shown before the click, the action taken and the reason |
