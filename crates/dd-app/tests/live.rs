@@ -28,6 +28,9 @@ fn hero(index: usize, guid: i32, class: &str, skills: &[&str], hp: f32, init: f3
         stunned: Some(0),
         performing_turn: Some(0),
         buffs: Vec::new(),
+        // The synthetic roster has no readable buff group unless a test
+        // says so: hero effects stay unread (`hero_effects_*` tests).
+        buffs_read: false,
         initiative: Some(init),
         initiative_is_bonus: Some(false),
         in_roster: true,
@@ -206,7 +209,7 @@ fn battle_state_copies_the_save_and_resumes_the_queue_after_the_actor() {
         [(SIDE + 2) as u8, 2, 3, (SIDE + 1) as u8, (SIDE + 3) as u8]
     );
     assert_eq!(s.queue_pos, 0);
-    assert!(live.omitted.contains(&"buffs"));
+    assert!(live.omitted.contains(&"monster buffs"));
     // Not the next actor -> refused.
     assert!(battle_state(&c, &snap, 0).is_err());
 }
@@ -1768,4 +1771,579 @@ fn a_torch_in_hud_slot_1_in_combat_has_a_percent_but_no_drawn_badge() {
             .any(|n| n.key == "live-badge-unconfirmed"),
         "the HUD says the best click is not shown"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Hero effects from the save (bleed/blight, buffs): which supplies become legal
+// when the state IS known. Synthetic snapshots; the buff shapes follow the
+// upstream fixtures (see the real-fixture test at the end).
+// ---------------------------------------------------------------------------
+
+use dd_app::live::{HeroEffects, battle_state_with_dot_mapping, read_hero_effects};
+use dd_sim::content::StatKind;
+use dd_sim::state::{Dot, PERMANENT};
+
+/// A saved buff entry in the shape of the upstream fixtures.
+fn saved(
+    stat_type: i32,
+    sub: &str,
+    amount: f32,
+    duration: i32,
+    duration_type: &str,
+    id: &str,
+    rule: i32,
+) -> SnapshotBuff {
+    SnapshotBuff {
+        id: Some(id.into()),
+        stat_type: Some(stat_type),
+        stat_sub_type: Some(sub.into()),
+        amount: Some(amount),
+        duration: Some(duration),
+        duration_type: Some(duration_type.into()),
+        source_guid: Some(0),
+        rule: Some(rule),
+    }
+}
+
+/// The synthetic holy water buff (library `syn_holy_dodge`: dodge +0.1; the
+/// effect lasts 4 rounds).
+fn holy_dodge(rounds: i32) -> SnapshotBuff {
+    saved(2, "defense_rating", 0.1, rounds, "after_turn", "", 0)
+}
+
+/// A bleed-shaped entry (stat type 5, `before_turn`, no id).
+fn dot5(amount: f32, rounds: i32) -> SnapshotBuff {
+    saved(5, "", amount, rounds, "before_turn", "", 0)
+}
+
+/// A blight-shaped entry (stat type 4).
+fn dot4(amount: f32, rounds: i32) -> SnapshotBuff {
+    saved(4, "", amount, rounds, "before_turn", "", 0)
+}
+
+/// The item fight with every supply in the pack and the given buff list per
+/// hero; `read` says whether the heroes' buff groups were present.
+fn effects_snapshot(buffs: [Vec<SnapshotBuff>; 4], read: bool) -> BattleSnapshot {
+    let mut snap = snapshot();
+    snap.torchlight = Some(30.0);
+    snap.inventory = Some(vec![
+        stack(0, "holy_water", "supply", 2),
+        stack(1, "bandage", "supply", 3),
+        stack(2, "torch", "supply", 4),
+        stack(3, "antivenom", "supply", 2),
+        stack(4, "dog_treats", "supply", 2),
+        stack(5, "medicinal_herbs", "supply", 1),
+    ]);
+    for (h, b) in snap.heroes.iter_mut().zip(buffs) {
+        h.buffs = b;
+        h.buffs_read = read;
+    }
+    snap
+}
+
+fn none4() -> [Vec<SnapshotBuff>; 4] {
+    [Vec::new(), Vec::new(), Vec::new(), Vec::new()]
+}
+
+fn kind(c: &Content, id: &str) -> u8 {
+    c.items.iter().position(|d| d.id == id).expect("kind") as u8
+}
+
+/// Is item `id` in the state's inventory (not excluded)?
+fn offered(c: &Content, live: &dd_app::live::LiveState, id: &str) -> bool {
+    live.state
+        .items
+        .iter()
+        .any(|i| i.is_some() && c.items[i.def as usize].id == id)
+}
+
+/// Is the item's use legal now (the action mask)?
+fn legal(c: &Content, live: &dd_app::live::LiveState, id: &str) -> bool {
+    dd_sim::items::mask_bits(c, &live.state, 0) & (1 << kind(c, id)) != 0
+}
+
+fn listed(live: &dd_app::live::LiveState, id: &str) -> Option<String> {
+    live.omitted_items.iter().find(|l| l.contains(id)).cloned()
+}
+
+#[test]
+fn read_buff_groups_make_library_buff_items_legal_and_keep_the_rest_excluded() {
+    let c = synthetic::supply_content();
+    let snap = effects_snapshot(none4(), true);
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    // Holy water's buff is a library entry on a stat the save shows (dodge):
+    // known, so it is offered and legal (nobody has the buff).
+    assert!(offered(&c, &live, "holy_water") && legal(&c, &live, "holy_water"));
+    assert!(listed(&live, "holy_water").is_none());
+    assert_ne!(
+        live.item_state.library_buff_stats & StatKind::Dodge.bit(),
+        0
+    );
+    assert!(!live.item_state.dots && !live.item_state.buffs);
+    // The torch is unaffected; every other supply still needs state the save
+    // reading does not give: effect stat keys, debuff clear, dots.
+    assert!(offered(&c, &live, "torch"));
+    for (id, what) in [
+        ("dog_treats", "buffs"),
+        ("medicinal_herbs", "buffs"),
+        ("bandage", "bleed/blight"),
+        ("antivenom", "bleed/blight"),
+    ] {
+        let line = listed(&live, id).unwrap_or_else(|| panic!("{id} not listed"));
+        assert!(line.contains(what) && line.contains("excluded"), "{line}");
+        assert!(!offered(&c, &live, id), "{id}");
+    }
+    assert!(live.omitted.contains(&"combat items (hero effects unread)"));
+    assert!(!live.omitted.contains(&"hero effects (some not read)"));
+    assert!(
+        live.omitted.contains(&"bleed/blight"),
+        "monsters' dots unread"
+    );
+    // The ranked advice offers the holy water on a hero and keeps 100 %.
+    let (model, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
+    assert_eq!(rec.status, AdviceStatus::Advised);
+    let holy: Vec<_> = rec
+        .ranked
+        .iter()
+        .filter(|a| a.kind == "use_item" && a.skill.as_deref() == Some("holy_water"))
+        .collect();
+    assert_eq!(holy.len(), 1, "{:?}", rec.ranked);
+    assert!(holy[0].item_target.is_some());
+    let total: u32 = rec.ranked.iter().filter_map(|a| a.pct).map(u32::from).sum();
+    assert_eq!(total, 100);
+    // Some supplies stay excluded: the HUD still says so.
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.key == "live-items-state-unread")
+    );
+    assert_eq!(rec.omitted_effects, Vec::<String>::new());
+}
+
+#[test]
+fn a_buff_the_hero_already_has_decides_the_target_and_the_legality() {
+    let c = synthetic::supply_content();
+    let k = kind(&c, "holy_water");
+    // Everyone already has the buff with all 4 rounds left: offered (the
+    // state is known) but not legal; no exclusion line.
+    let all = effects_snapshot(
+        [
+            vec![holy_dodge(4)],
+            vec![holy_dodge(4)],
+            vec![holy_dodge(5)],
+            vec![holy_dodge(4)],
+        ],
+        true,
+    );
+    let live = battle_state(&c, &all, 1).expect("builds");
+    assert!(offered(&c, &live, "holy_water") && !legal(&c, &live, "holy_water"));
+    assert!(listed(&live, "holy_water").is_none());
+    // The saved buffs are in the state (dodge +0.1, 4 rounds).
+    let b = live.state.buffs[0]
+        .iter()
+        .flatten()
+        .find(|b| b.stat == StatKind::Dodge);
+    assert!(
+        b.is_some_and(|b| b.rounds == 4 && (b.amount - 0.1).abs() < 1e-6),
+        "{b:?}"
+    );
+    // One hero without it (slot 2): that hero is the target.
+    let one = effects_snapshot(
+        [
+            vec![holy_dodge(4)],
+            vec![holy_dodge(4)],
+            Vec::new(),
+            vec![holy_dodge(4)],
+        ],
+        true,
+    );
+    let live = battle_state(&c, &one, 1).expect("builds");
+    assert!(legal(&c, &live, "holy_water"));
+    assert_eq!(dd_sim::items::target_slot(&c, &live.state, k), Some(2));
+    // Fewer rounds left than the item gives (2 of 4): a use refreshes it, so
+    // it is legal again.
+    let low = effects_snapshot(
+        [
+            vec![holy_dodge(2)],
+            vec![holy_dodge(4)],
+            vec![holy_dodge(4)],
+            vec![holy_dodge(4)],
+        ],
+        true,
+    );
+    let live = battle_state(&c, &low, 1).expect("builds");
+    assert!(legal(&c, &live, "holy_water"));
+    assert_eq!(dd_sim::items::target_slot(&c, &live.state, k), Some(0));
+}
+
+#[test]
+fn entries_that_do_not_map_are_listed_and_do_not_withdraw_the_knowledge() {
+    let c = synthetic::supply_content();
+    let district = || saved(12, "", 0.15, -1, "after_turn", "districts_library_1", 0);
+    // A conditional entry of ANOTHER stat (attack) is not evaluated and does
+    // not touch the dodge knowledge holy water needs.
+    let conditional_acc = || saved(2, "attack_rating", 0.1, 4, "after_turn", "", 14);
+    let snap = effects_snapshot(
+        [
+            vec![district()],
+            vec![district(), conditional_acc()],
+            vec![district()],
+            vec![district()],
+        ],
+        true,
+    );
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert!(legal(&c, &live, "holy_water"));
+    assert!(live.omitted.contains(&"hero effects (some not read)"));
+    assert!(
+        live.effects_not_read
+            .iter()
+            .any(|l| l.contains("buff type 12 id districts_library_1") && l.ends_with("x4")),
+        "{:?}",
+        live.effects_not_read
+    );
+    assert!(
+        live.effects_not_read
+            .iter()
+            .any(|l| l.contains("conditional") && l.contains("attack_rating")),
+        "{:?}",
+        live.effects_not_read
+    );
+    assert_eq!(live.item_state.library_buff_stats & StatKind::Acc.bit(), 0);
+    assert_ne!(
+        live.item_state.library_buff_stats & StatKind::Dodge.bit(),
+        0
+    );
+    // Nothing from those entries is in the state.
+    assert!(
+        live.state.buffs[1]
+            .iter()
+            .flatten()
+            .all(|b| b.stat != StatKind::Acc)
+    );
+    let (_, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
+    assert!(
+        rec.omitted_effects
+            .iter()
+            .any(|l| l.contains("districts_library_1"))
+    );
+    assert!(rec.to_json().contains("\"omitted_effects\":[\""));
+}
+
+/// QA A1 (rule 3): a conditional entry, or one whose rule is unreadable, of
+/// the stat an item buffs may or may not be active now: that stat is no
+/// longer known, so holy water is excluded rather than offered on a guess.
+#[test]
+fn a_conditional_or_rule_less_entry_of_the_items_stat_withdraws_that_stat() {
+    let c = synthetic::supply_content();
+    let conditional = saved(2, "defense_rating", 0.1, 4, "after_turn", "", 14);
+    let mut no_rule = saved(2, "defense_rating", 0.1, 4, "after_turn", "", 0);
+    no_rule.rule = None;
+    for (what, entry) in [("conditional", conditional), ("rule unreadable", no_rule)] {
+        let snap = effects_snapshot([Vec::new(), vec![entry], Vec::new(), Vec::new()], true);
+        let live = battle_state(&c, &snap, 1).expect("builds");
+        assert_eq!(
+            live.item_state.library_buff_stats & StatKind::Dodge.bit(),
+            0,
+            "{what}"
+        );
+        assert!(!offered(&c, &live, "holy_water"), "{what}");
+        assert!(listed(&live, "holy_water").is_some_and(|l| l.contains("buffs")));
+        assert!(
+            live.effects_not_read
+                .iter()
+                .any(|l| l.contains(what) && l.contains("defense_rating")),
+            "{what}: {:?}",
+            live.effects_not_read
+        );
+        // Not copied into the state either.
+        assert!(
+            live.state.buffs[1]
+                .iter()
+                .flatten()
+                .all(|b| b.stat != StatKind::Dodge)
+        );
+    }
+}
+
+/// QA A2: resistance sub-types that no fixture shows never count as known.
+#[test]
+fn resistance_stats_without_fixture_evidence_are_not_observable() {
+    let c = synthetic::supply_content();
+    let snap = effects_snapshot(none4(), true);
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    let known = live.item_state.library_buff_stats;
+    for k in [
+        StatKind::ResMove,
+        StatKind::ResDeathblow,
+        StatKind::ResDebuff,
+        StatKind::ResDisease,
+    ] {
+        assert_eq!(known & k.bit(), 0, "{k:?}");
+    }
+    for k in [StatKind::ResStun, StatKind::ResBleed, StatKind::ResBlight] {
+        assert_ne!(known & k.bit(), 0, "{k:?}");
+    }
+}
+
+#[test]
+fn an_unreadable_entry_withdraws_the_knowledge_it_touches_and_nothing_more() {
+    let c = synthetic::supply_content();
+    // Dodge entry with a duration type this crate does not read: dodge is
+    // unknown, so holy water is excluded with the buffs reason.
+    let bad_dodge = saved(2, "defense_rating", 0.1, 3, "someday", "", 0);
+    let snap = effects_snapshot([vec![bad_dodge], Vec::new(), Vec::new(), Vec::new()], true);
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert!(!offered(&c, &live, "holy_water"));
+    let line = listed(&live, "holy_water").expect("listed");
+    assert!(
+        line.contains("buffs") && line.contains("excluded"),
+        "{line}"
+    );
+    assert_eq!(
+        live.item_state.library_buff_stats & StatKind::Dodge.bit(),
+        0
+    );
+    assert_ne!(live.item_state.library_buff_stats & StatKind::Acc.bit(), 0);
+    // An unreadable entry of another stat leaves dodge known.
+    let bad_acc = saved(2, "attack_rating", f32::NAN, 3, "after_turn", "", 0);
+    let snap = effects_snapshot([vec![bad_acc], Vec::new(), Vec::new(), Vec::new()], true);
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert!(legal(&c, &live, "holy_water"));
+    assert_eq!(live.item_state.library_buff_stats & StatKind::Acc.bit(), 0);
+    // An entry without even a stat type: nothing about buffs is known.
+    let mut nameless = holy_dodge(2);
+    nameless.stat_type = None;
+    let snap = effects_snapshot([vec![nameless], Vec::new(), Vec::new(), Vec::new()], true);
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.item_state.library_buff_stats, 0);
+    assert!(!offered(&c, &live, "holy_water"));
+    // One hero whose buff group is missing: unknown for everyone.
+    let mut snap = effects_snapshot(none4(), true);
+    snap.heroes[3].buffs_read = false;
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert!(!offered(&c, &live, "holy_water"));
+    assert!(
+        live.effects_not_read
+            .iter()
+            .any(|l| l.contains("buff group missing"))
+    );
+    // Too many entries for the 12 buff slots: dropped ones make every buff
+    // unknown (never "known" on a partial list).
+    let many: Vec<SnapshotBuff> = (0..14)
+        .map(|n| saved(2, "speed_rating", 1.0 + n as f32, 3, "after_turn", "", 0))
+        .collect();
+    let snap = effects_snapshot([many, Vec::new(), Vec::new(), Vec::new()], true);
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert!(live.omitted.contains(&"buffs dropped (full buff slots)"));
+    assert_eq!(live.item_state.library_buff_stats, 0);
+    assert!(!offered(&c, &live, "holy_water"));
+}
+
+#[test]
+fn hero_bleed_and_blight_stay_unread_until_the_entry_numbers_are_confirmed() {
+    let c = synthetic::supply_content();
+    // Flipping the switch is a reviewed change: this guard fails to compile.
+    const { assert!(!dd_save::views::DOT_STAT_TYPES_CONFIRMED) };
+    let snap = effects_snapshot(
+        [
+            Vec::new(),
+            Vec::new(),
+            vec![dot5(3.0, 2)],
+            vec![dot4(2.0, 3)],
+        ],
+        true,
+    );
+    // The live path (confirmation switch as shipped): not read, not in the
+    // state, cures excluded, listed.
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert!(live.state.bleed[2].iter().all(|d| d.rounds == 0));
+    assert!(live.state.blight[3].iter().all(|d| d.rounds == 0));
+    assert!(!live.item_state.dots);
+    assert!(!offered(&c, &live, "bandage") && !offered(&c, &live, "antivenom"));
+    assert!(listed(&live, "bandage").is_some_and(|l| l.contains("bleed/blight")));
+    assert!(live.omitted.contains(&"bleed/blight"));
+    assert!(
+        live.effects_not_read
+            .iter()
+            .any(|l| l.contains("damage over time, kind not confirmed"))
+    );
+}
+
+#[test]
+fn confirmed_dot_numbers_make_the_cures_legal_for_the_hero_who_needs_them() {
+    let c = synthetic::supply_content();
+    let snap = effects_snapshot(
+        [
+            Vec::new(),
+            Vec::new(),
+            vec![dot5(3.0, 2)],
+            vec![dot4(2.0, 3)],
+        ],
+        true,
+    );
+    let live = battle_state_with_dot_mapping(&c, &snap, 1, false, true).expect("builds");
+    // Stacks in the state: bleed on hero 2 (3 per tick, 2 ticks), blight on
+    // hero 3.
+    assert_eq!(
+        live.state.bleed[2][0],
+        Dot {
+            amount: 3,
+            rounds: 2
+        }
+    );
+    assert_eq!(
+        live.state.blight[3][0],
+        Dot {
+            amount: 2,
+            rounds: 3
+        }
+    );
+    assert!(live.state.bleed[3].iter().all(|d| d.rounds == 0));
+    assert!(live.item_state.dots);
+    // Bandage cures hero 2's bleed, antivenom hero 3's blight.
+    assert!(offered(&c, &live, "bandage") && legal(&c, &live, "bandage"));
+    assert!(offered(&c, &live, "antivenom") && legal(&c, &live, "antivenom"));
+    assert_eq!(
+        dd_sim::items::target_slot(&c, &live.state, kind(&c, "bandage")),
+        Some(2)
+    );
+    assert_eq!(
+        dd_sim::items::target_slot(&c, &live.state, kind(&c, "antivenom")),
+        Some(3)
+    );
+    // Only the monsters' dots stay unread; debuff clears and stat-key buffs
+    // still need every buff.
+    assert!(live.omitted.contains(&"monster bleed/blight"));
+    assert!(!live.omitted.contains(&"bleed/blight"));
+    assert!(!offered(&c, &live, "dog_treats") && !offered(&c, &live, "medicinal_herbs"));
+    // Nobody bleeds: the cure is still offered (known) but not legal.
+    let clean = effects_snapshot(none4(), true);
+    let live = battle_state_with_dot_mapping(&c, &clean, 1, false, true).expect("builds");
+    assert!(offered(&c, &live, "bandage") && !legal(&c, &live, "bandage"));
+    assert!(listed(&live, "bandage").is_none());
+}
+
+#[test]
+fn a_dot_that_cannot_be_read_makes_every_cure_excluded_even_when_confirmed() {
+    let c = synthetic::supply_content();
+    let excluded = |snap: &BattleSnapshot| {
+        let live = battle_state_with_dot_mapping(&c, snap, 1, false, true).expect("builds");
+        assert!(!live.item_state.dots);
+        assert!(!offered(&c, &live, "bandage") && !offered(&c, &live, "antivenom"));
+        live
+    };
+    // A bleed-number entry in another shape (a mod's named buff, after_turn).
+    let modded = saved(5, "", 2.0, 3, "after_turn", "KK Frog Bleed", 0);
+    let live = excluded(&effects_snapshot(
+        [vec![modded], Vec::new(), Vec::new(), Vec::new()],
+        true,
+    ));
+    assert!(
+        live.effects_not_read
+            .iter()
+            .any(|l| l.contains("outside the known shape"))
+    );
+    // More stacks than the state holds.
+    let five: Vec<_> = (0..5).map(|_| dot5(2.0, 2)).collect();
+    excluded(&effects_snapshot(
+        [five, Vec::new(), Vec::new(), Vec::new()],
+        true,
+    ));
+    // An amount of 0 or a duration it cannot read.
+    excluded(&effects_snapshot(
+        [vec![dot5(0.0, 2)], Vec::new(), Vec::new(), Vec::new()],
+        true,
+    ));
+    excluded(&effects_snapshot(
+        [vec![dot5(2.0, 0)], Vec::new(), Vec::new(), Vec::new()],
+        true,
+    ));
+    // A missing buff group.
+    excluded(&effects_snapshot(none4(), false));
+}
+
+#[test]
+fn hero_effects_change_the_state_hash() {
+    let plain = effects_snapshot(none4(), true);
+    let with = effects_snapshot(
+        [vec![holy_dodge(3)], Vec::new(), Vec::new(), Vec::new()],
+        true,
+    );
+    assert_ne!(state_hash(&plain), state_hash(&with));
+    let longer = effects_snapshot(
+        [vec![holy_dodge(2)], Vec::new(), Vec::new(), Vec::new()],
+        true,
+    );
+    assert_ne!(state_hash(&with), state_hash(&longer));
+    assert_eq!(state_hash(&with), state_hash(&with.clone()));
+    // The rule and the duration type are part of the hash too (QA A8).
+    let mut ruled = with.clone();
+    ruled.heroes[0].buffs[0].rule = Some(14);
+    assert_ne!(state_hash(&with), state_hash(&ruled));
+    let mut typed = with.clone();
+    typed.heroes[0].buffs[0].duration_type = Some("round".into());
+    assert_ne!(state_hash(&with), state_hash(&typed));
+}
+
+/// The real upstream fixture of build 21142+ (`otherFiles`, party = occultist
+/// and houndmaster): what `read_hero_effects` takes from real entries. The
+/// numbers were read off the fixture; their meaning in the game is as marked.
+#[test]
+fn real_fixture_buff_groups_are_read_into_stats_and_listed_when_not() {
+    let snap = read_snapshot(&upstream("otherFiles")).expect("reads");
+    assert_eq!(snap.heroes.len(), 2);
+    // As shipped: damage-over-time entries are not read.
+    let e: HeroEffects = read_hero_effects(&snap, false);
+    assert!(!e.dots_known);
+    assert!(e.bleed.iter().chain(&e.blight).all(Vec::is_empty));
+    assert!(
+        e.not_read
+            .iter()
+            .any(|l| l.contains("damage over time, kind not confirmed") && l.ends_with("x2")),
+        "{:?}",
+        e.not_read
+    );
+    // The houndmaster's timed debuffs and its district attack bonus are
+    // stats of the state; the estate entries (food, library) are listed.
+    let hound = &e.buffs[1];
+    let has =
+        |stat: StatKind, rounds: u8| hound.iter().any(|b| b.stat == stat && b.rounds == rounds);
+    assert!(has(StatKind::Acc, PERMANENT), "district attack bonus");
+    assert!(
+        has(StatKind::ResBleed, 1),
+        "jellyfish bleed resistance debuff"
+    );
+    assert!(has(StatKind::Dodge, 3) && has(StatKind::Dodge, 2) && has(StatKind::Dodge, 4));
+    assert!(has(StatKind::Spd, 3) && has(StatKind::Spd, 4));
+    assert_eq!(hound.len(), 7, "{hound:?}");
+    assert!(
+        e.buffs[0].is_empty(),
+        "the occultist has estate entries only"
+    );
+    assert!(
+        e.not_read
+            .iter()
+            .any(|l| l.contains("buff type 8 id districts_granary_1"))
+    );
+    assert!(e.not_read.iter().any(|l| l.contains("districts_library_2")));
+    // Every observable stat is known: all groups present, nothing unreadable.
+    assert_ne!(e.library_stats & StatKind::Dodge.bit(), 0);
+    assert_ne!(e.library_stats & StatKind::ResBleed.bit(), 0);
+    // With the DoT numbers confirmed (a test of the path, not a claim): the
+    // houndmaster's two stacks of 4 for 2 ticks.
+    let e = read_hero_effects(&snap, true);
+    assert!(e.dots_known);
+    assert_eq!(
+        e.bleed[1],
+        vec![
+            Dot {
+                amount: 4,
+                rounds: 2
+            };
+            2
+        ]
+    );
+    assert!(e.bleed[0].is_empty() && e.blight.iter().all(Vec::is_empty));
 }
