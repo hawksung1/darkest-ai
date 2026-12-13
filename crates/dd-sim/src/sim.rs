@@ -11,6 +11,7 @@ use crate::state::{
     BattleState, BuffInst, Dot, MAX_BUFFS, MAX_DOTS, MAX_QUEUE, NO_SLOT, Outcome, PERMANENT, SIDE,
     SLOTS, TORCH_MAX, TORCH_UNKNOWN, flag,
 };
+use crate::surprise::Surprise;
 
 // ---------------------------------------------------------------- stats ----
 
@@ -1106,6 +1107,9 @@ pub fn use_skill(c: &Content, s: &mut BattleState, perf: usize, entry: usize, ai
         }
     }
     s.uses[perf][entry] = s.uses[perf][entry].saturating_add(1);
+    if sk.stall_invalidating && s.has(perf, flag::HERO) {
+        s.stall.invalidating_used = s.stall.invalidating_used.saturating_add(1);
+    }
     if !s.has(perf, flag::HERO) {
         let def = &c.monsters[s.class[perf] as usize];
         let cd = def.brain.cooldown.get(entry).copied().unwrap_or(0);
@@ -1304,10 +1308,16 @@ pub fn start_round(c: &Content, s: &mut BattleState) {
             }
         }
     }
+    if s.round >= 2 && c.rules.stall.active {
+        stall_round(c, s);
+    }
     check_end(s);
     if s.outcome != Outcome::Ongoing {
         return;
     }
+    // Round 1 with surprised monsters: they act after every hero
+    // (`surprise` module, wiki: "enemies act last on the first turn").
+    let monsters_late = s.round == 1 && s.surprise == Surprise::Monsters.code();
     for slot in 0..SLOTS {
         if !s.active(slot) {
             continue;
@@ -1332,7 +1342,8 @@ pub fn start_round(c: &Content, s: &mut BattleState) {
         let mut j = i;
         while j > 0 {
             let (a, b) = (entries[j - 1], entries[j]);
-            let key = |e: (i32, u8, u8, u8)| (-e.0, e.1, e.2, e.3);
+            let key =
+                |e: (i32, u8, u8, u8)| (u8::from(monsters_late && e.1 == 1), -e.0, e.1, e.2, e.3);
             if key(b) < key(a) {
                 entries.swap(j - 1, j);
                 j -= 1;
@@ -1346,6 +1357,39 @@ pub fn start_round(c: &Content, s: &mut BattleState) {
     }
     s.queue_len = n as u8;
     s.queue_pos = 0;
+}
+
+/// Stall penalty update at a round start (round 2 on, model enabled only;
+/// `stall` module, [unverified] reading). The stress effect is applied to
+/// every living hero only when `StallRules::stress_amount` is set.
+fn stall_round(c: &Content, s: &mut BattleState) {
+    let mut counting = 0u8;
+    let mut all = 0u8;
+    let mut living = 0u8;
+    for slot in SIDE..SLOTS {
+        if s.active(slot) {
+            living += 1;
+            if c.monsters[s.class[slot] as usize].stall_counts {
+                all += 1;
+                counting = counting.saturating_add(s.size[slot]);
+            }
+        }
+    }
+    let fx = crate::stall::on_round_start(
+        &c.rules.stall,
+        &mut s.stall,
+        counting,
+        living > 0 && all == living,
+    );
+    if fx.stress
+        && let Some(amount) = c.rules.stall.stress_amount
+    {
+        for slot in 0..SIDE {
+            if s.active(slot) {
+                add_stress(c, s, slot, amount);
+            }
+        }
+    }
 }
 
 fn tick_dots(c: &Content, s: &mut BattleState, slot: usize) {
