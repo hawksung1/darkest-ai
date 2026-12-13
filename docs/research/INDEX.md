@@ -25,3 +25,4 @@ Related design doc (not research): [`../design/dd-hud.md`](../design/dd-hud.md) 
 Related design doc (not research): [`../design/dd-brain.md`](../design/dd-brain.md) (2026-12-10) - `dd-brain`/`dd-train` v0 (Brain trait, rule Brain, observation layout, masked PPO, BC/DAgger, checkpoints); it uses `training-speedup.md` and `language-verification.md`.
 | [trinket-format.md](trinket-format.md) | 2026-12-13 | Measured `trinkets/` file format (schema only) and what dd-data/dd-sim read | done (format measured; effects unverified) |
 | [dungeon-walk-measurements.md](dungeon-walk-measurements.md) | 2026-12-13 | Read-only live procedure M2-M5 for dungeon walking (map transform, knowledge, save timing, panel probe) | procedure only, not run |
+| [outofcombat-formats.md](outofcombat-formats.md) | 2026-12-13 | What `dd-data` reads from curios, traps, dungeons, campaign, loot, upgrades, inventory (generic tables; schemas unmeasured) | done (format unverified) |

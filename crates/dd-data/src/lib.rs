@@ -30,6 +30,7 @@ pub mod hero;
 pub mod loader;
 pub mod modes;
 pub mod monster;
+pub mod outofcombat;
 pub mod probe;
 pub mod quirks;
 pub mod rules;
