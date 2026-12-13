@@ -45,7 +45,7 @@
 # A second click (-x2/-y2, e.g. skill then target) re-runs the checks first.
 # The screenshot afterwards uses PrintWindow on the game's window only.
 param(
-  [ValidateSet("click", "shot")][string]$a = "shot",
+  [ValidateSet("click", "shot", "popup-dismiss")][string]$a = "shot",
   [int]$x = -1, [int]$y = -1, [int]$x2 = -1, [int]$y2 = -1,
   [string]$reason = "",
   [string]$log = "advice-v7",
@@ -85,6 +85,10 @@ $watch = Join-Path $env:USERPROFILE "dd-watch"
 $actLog = Join-Path $watch "actions.log"
 . (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "firstclick.ps1")
 . (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "noop.ps1")
+. (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "popup.ps1")
+$script:popup = ($a -eq "popup-dismiss")
+$script:popupPt = $null
+$script:popupSince = [int64]0
 $script:noopRetry = $false
 $script:hb = $null
 $script:procStartMs = [int64]0
@@ -93,7 +97,7 @@ $script:intent = $false
 function Fail($why) {
   # An action stopped after its INTENT line is closed in the log, so the
   # log never shows an open action that was not sent.
-  if ($script:intent) { try { Log "ABORTED $why" } catch { } }
+  if ($script:intent) { try { Log ($(if ($script:popup) { "POPUP_ABORTED" } else { "ABORTED" }) + " $why") } catch { } }
   "ABORT: $why"; exit 2
 }
 function Log($m) {
@@ -142,7 +146,26 @@ function Heartbeat {
   if ($null -eq $j.profile -or [int]$j.profile -eq 0) { Fail "advisor is not watching a spare slot" }
   # Battles only: the dungeon screen has no signal tied to the watched save
   # strong enough to rule out another profile (review P15), so it is refused.
-  if ($j.screen -ne "combat") { Fail "screen is '$($j.screen)': input only in a battle" }
+  if ($script:popup) {
+    # D-073 (proposed): popup-dismiss replaces "battle screen only" by "popup
+    # screen" and the slot-identity rules by the advisor's popup gate
+    # (a battle proven in the watched slot within 10 min, other slots quiet).
+    $own = if ($script:intent) { [int64]$script:callStartMs } else { [int64]0 }
+    $why = Test-PopupDismissGate (ActLines) $j (NowMs) $own
+    if ($why) { Fail "popup-dismiss refused: $why" }
+    $pt = Get-PopupPoint $j
+    if ($script:intent) {
+      # The re-check right before the click: the button and the popup
+      # episode must be exactly what POPUP_INTENT logged (M1).
+      $why = Test-PopupRecheck $j $script:popupPt $script:popupSince
+      if ($why) { Fail "popup-dismiss: $why" }
+    } else {
+      $script:popupPt = $pt
+      $script:popupSince = [int64]$j.popup_since_ms
+    }
+    $script:hb = $j
+  }
+  if (-not $script:popup -and $j.screen -ne "combat") { Fail "screen is '$($j.screen)': input only in a battle" }
   # The game must be playing the watched slot (review P15-B3): the slot's
   # raid file was written during this expedition, and the party on screen
   # (hero count, HP, the acting hero's learned portrait in a battle) is that
@@ -159,6 +182,8 @@ function Heartbeat {
   # changed). "First" = no INTENT/STEP/DONE/ABORTED line at or after that
   # battle's start, except this call's own lines (skill then target).
   # After it, slot_live and agree apply as before.
+  # (battle rules; popup-dismiss skips them, its gate ran above)
+  if (-not $script:popup) {
   $firstClick = $false
   if ($j.slot_live -ne $true) {
     # D-064/D-067: the advisor process's OS start time bounds both the
@@ -191,6 +216,7 @@ function Heartbeat {
   }
   $script:hb = $j
   if (-not $firstClick -and ($j.agree -ne $true -or $null -eq $j.agree_age_ms -or [int64]$j.agree_age_ms -gt 10000)) { Fail "the party on screen does not match the watched slot (agree false or older than 10 s)" }
+  }
   $adv = Get-Process -Id ([int]$j.pid) -ErrorAction SilentlyContinue
   if (-not $adv -or $adv.Name -ne "dd-advisor") { Fail "heartbeat process is not a running dd-advisor" }
   # Residual risk, not enforced beyond this (README): anything that can
@@ -226,7 +252,7 @@ function LastOf([string]$kinds) {
   if (-not $l) { return [int64]0 }
   return [int64]($l -split ' ')[0]
 }
-function LastDone { return LastOf "DONE|STEP" }
+function LastDone { return LastOf "DONE|STEP|POPUP_DONE" }
 function UserAway([int64]$ourLast) {
   $idle = [DdInput]::IdleMs()
   $lastInput = (NowMs) - $idle
@@ -242,10 +268,10 @@ function Checks([IntPtr]$h, [bool]$first) {
   UserAway $last
   if ($first) {
     $tail = Get-Content $actLog -Tail 1 -ErrorAction SilentlyContinue
-    if ($tail -match '^\d+ (INTENT|STEP)') { Fail "the previous action has no DONE line in $actLog (check what happened before going on)" }
+    if ($tail -match '^\d+ (INTENT|STEP|POPUP_INTENT)') { Fail "the previous action has no DONE line in $actLog (check what happened before going on)" }
     if ((NowMs) - $last -lt 5000) { Fail "previous action $((NowMs) - $last) ms ago (< 5000)" }
     $since = (NowMs) - 3 * 3600 * 1000
-    $n = @(ActLines | Where-Object { $_ -match '^(\d+) (DONE|STEP|ABORTED)\b' -and [int64]$Matches[1] -ge $since }).Count
+    $n = @(ActLines | Where-Object { $_ -match '^(\d+) (DONE|STEP|ABORTED|POPUP_DONE|POPUP_ABORTED)\b' -and [int64]$Matches[1] -ge $since }).Count
     if ($n -ge 150) { Fail "action cap reached (150 actions, steps and aborted tries in 3 h)" }
   }
 }
@@ -272,11 +298,12 @@ function Click([IntPtr]$h, [int]$cx, [int]$cy) {
 $h = Game
 $t0 = (Get-Date).ToUniversalTime().ToString("HH:mm:ss.fff")
 if ($a -ne "shot") {
+  if ($script:popup -and ($x -ne -1 -or $y -ne -1 -or $x2 -ne -1 -or $y2 -ne -1)) { Fail "popup-dismiss takes no coordinates: its one point comes from the known button table" }
   $r = $reason.Trim()
   if ($r.Length -lt 12 -or @($r -split '\s+' | Where-Object { $_ }).Count -lt 3 -or $r -match '^(x+|test|same|ok|advice|advised|follow|auto|hud|top)\b') {
     Fail "give a meaningful reason (12+ characters, 3+ words, the agent's own judgement)"
   }
-  $recent = @(Get-Content $actLog -Tail 200 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\d+ INTENT .* reason=(.*)$' } |
+  $recent = @(Get-Content $actLog -Tail 200 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\d+ (INTENT|POPUP_INTENT) .* reason=(.*)$' } |
       ForEach-Object { if ($_ -match ' reason=(.*)$') { $Matches[1].Trim().ToLowerInvariant() } } | Select-Object -Last 10)
   if ($recent -contains $r.ToLowerInvariant()) { Fail "the same reason was used for one of the last 10 actions; give this action's own reason" }
   Checks $h $true
@@ -284,11 +311,21 @@ if ($a -ne "shot") {
   # slot_live, agree and the battle-state signature at send time, and
   # whether this call is a D-066 retry (noop.ps1 reads them back).
   $sig = if ($script:hb -and $script:hb.state_sig) { $script:hb.state_sig } else { "none" }
+  if ($script:popup) {
+    $intentLine = "POPUP_INTENT popup_since=$($script:popupSince) x=$($script:popupPt[0]) y=$($script:popupPt[1]) label=$name reason=$($r -replace '[\r\n]', ' ')"
+  } else {
   $intentLine = "INTENT $a first_click=$([bool]$script:firstClickUsed) x=$x y=$y x2=$x2 y2=$y2 slot_live=$([bool]($script:hb.slot_live -eq $true)) agree=$([bool]($script:hb.agree -eq $true)) sig=$sig retry=$([int]$script:noopRetry) label=$name reason=$($r -replace '[\r\n]', ' ')"
+  }
   try { Log $intentLine }
   catch { Fail "cannot write $actLog; nothing sent" }
   $script:intent = $true
   switch ($a) {
+    "popup-dismiss" {
+      # Fresh heartbeat and gate right before the one click (the popup may
+      # have gone), then exactly one click on the known point.
+      Checks $h $false
+      Click $h ([int]$script:popupPt[0]) ([int]$script:popupPt[1])
+    }
     "click" {
       Click $h $x $y
       if ($x2 -ge 0) {
@@ -299,7 +336,7 @@ if ($a -ne "shot") {
       }
     }
   }
-  try { Log "DONE $a label=$name" } catch { "WARNING: action sent but DONE not logged; the next call refuses until the log is fixed"; exit 3 }
+  try { Log ($(if ($script:popup) { "POPUP_DONE popup-dismiss" } else { "DONE $a" }) + " label=$name") } catch { "WARNING: action sent but DONE not logged; the next call refuses until the log is fixed"; exit 3 }
   $script:intent = $false
 }
 Start-Sleep -Milliseconds $wait
