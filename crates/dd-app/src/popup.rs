@@ -1,4 +1,4 @@
-//! D-073 (proposed): bookkeeping for the `popup-dismiss` action. Nothing
+//! D-073 (accepted): bookkeeping for the `popup-dismiss` action. Nothing
 //! here sends input; it only decides what the advisor's heartbeat reports
 //! (`popup_dismiss_ok` and the blocker names), which `tools/pc-helpers/
 //! popup.ps1` re-checks before the one click act2.ps1 may send.

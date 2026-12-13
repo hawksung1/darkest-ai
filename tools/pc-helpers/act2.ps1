@@ -149,7 +149,7 @@ function Heartbeat {
   # Battles only: the dungeon screen has no signal tied to the watched save
   # strong enough to rule out another profile (review P15), so it is refused.
   if ($script:popup) {
-    # D-073 (proposed): popup-dismiss replaces "battle screen only" by "popup
+    # D-073 (accepted): popup-dismiss replaces "battle screen only" by "popup
     # screen" and the slot-identity rules by the advisor's popup gate
     # (a battle proven in the watched slot within 10 min, other slots quiet).
     $own = if ($script:intent) { [int64]$script:callStartMs } else { [int64]0 }
@@ -296,7 +296,14 @@ function Click([IntPtr]$h, [int]$cx, [int]$cy) {
   if (Test-Path (Join-Path $watch "STOP")) { Fail "STOP file present" }
   if ([DdInput]::GetForegroundWindow() -ne $h) { Fail "the game lost the foreground" }
   CheckPoint $h $cx $cy | Out-Null
-  [DdInput]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 90; [DdInput]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero)
+  # The button is always released on every exit path (finally).
+  $down = $false
+  try {
+    [DdInput]::mouse_event(0x2, 0, 0, 0, [UIntPtr]::Zero); $down = $true
+    Start-Sleep -Milliseconds 90
+  } finally {
+    if ($down) { [DdInput]::mouse_event(0x4, 0, 0, 0, [UIntPtr]::Zero) }
+  }
 }
 
 # --- main ----------------------------------------------------------------------------

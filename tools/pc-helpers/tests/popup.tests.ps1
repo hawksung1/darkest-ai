@@ -1,4 +1,4 @@
-# Runs on CI (windows job): the D-073 (proposed) popup-dismiss gate, each
+# Runs on CI (windows job): the D-073 (accepted) popup-dismiss gate, each
 # negative. act2.ps1 itself cannot run on CI (it needs the game window).
 $ErrorActionPreference = "Stop"
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "popup.ps1")
@@ -84,4 +84,7 @@ $hGone = Hb @{ popup_button = $null }
 Check "re-check, button gone" (Test-PopupRecheck $hGone $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0) "gone"
 $PopupTargets.popup_dismiss_close.verified = $false
 Check "re-check, flag flipped back" (Test-PopupRecheck $h0 $pt0 ([int64]$h0.popup_since_ms) $pid0 $pst0) "gone"
+# Click always releases the button: mouse-up sits in a finally block.
+$act2 = Get-Content (Join-Path (Split-Path -Parent $PSScriptRoot) "act2.ps1") -Raw
+Check "Click releases the mouse in a finally block" $(if ($act2 -match '(?s)try \{\s*\[DdInput\]::mouse_event\(0x2.*?\}\s*finally \{\s*if \(\$down\) \{ \[DdInput\]::mouse_event\(0x4') { "" } else { "mouse-up is not in a finally block" }) ""
 exit $fail

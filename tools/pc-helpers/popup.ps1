@@ -1,4 +1,4 @@
-# D-073 (proposed) helper, dot-sourced by act2.ps1 only (no input here):
+# D-073 (accepted) helper, dot-sourced by act2.ps1 only (no input here):
 # may `act2.ps1 -a popup-dismiss` send its ONE click now?
 #
 # The action closes a modal popup the advisor's screen reader sees: one click
