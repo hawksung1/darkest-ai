@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use dd_core::score::largest_remainder;
 use dd_core::{Action, RankedAction, enforce_legal};
 
 use crate::{ModuleId, Resolved, Unresolved};
@@ -141,42 +142,6 @@ pub fn legalize(decision: PlanDecision, legal: &[Action]) -> Resolved<PlanDecisi
         .collect();
     entries.sort_by_key(|e| std::cmp::Reverse(e.percent));
     Ok(PlanDecision { entries })
-}
-
-/// Whole percents of `ps` (non-negative weights, normalised) summing to
-/// exactly 100 by the largest-remainder method; ties go to the earlier
-/// index; zero weight stays 0. Same rule as `dd-app` `scoring::largest_remainder`
-/// (dd-plan cannot depend on dd-app; planner.md 2 plans one shared copy in
-/// `dd-core`). `None` for an empty slice, a negative/non-finite weight or a
-/// non-positive total.
-pub(crate) fn largest_remainder(ps: &[f64]) -> Option<Vec<u32>> {
-    if ps.is_empty() || ps.iter().any(|p| !p.is_finite() || *p < 0.0) {
-        return None;
-    }
-    let total: f64 = ps.iter().sum();
-    if !(total.is_finite() && total > 0.0) {
-        return None;
-    }
-    let exact: Vec<f64> = ps.iter().map(|p| p / total * 100.0).collect();
-    let mut out: Vec<u32> = exact.iter().map(|e| e.floor() as u32).collect();
-    let mut order: Vec<usize> = (0..ps.len()).filter(|&i| ps[i] > 0.0).collect();
-    order.sort_by(|&a, &b| {
-        let (fa, fb) = (exact[a] - exact[a].floor(), exact[b] - exact[b].floor());
-        fb.total_cmp(&fa).then(a.cmp(&b))
-    });
-    let mut left = 100u32.saturating_sub(out.iter().sum());
-    for &i in order.iter().cycle().take(order.len() * 2) {
-        if left == 0 {
-            break;
-        }
-        out[i] += 1;
-        left -= 1;
-    }
-    while out.iter().sum::<u32>() > 100 {
-        let i = (0..out.len()).max_by_key(|&i| out[i])?;
-        out[i] -= 1;
-    }
-    Some(out)
 }
 
 #[cfg(test)]
