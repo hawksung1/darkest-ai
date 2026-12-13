@@ -31,6 +31,11 @@ pub struct Trinket {
     pub limit: Option<f64>,
     /// `origin_dungeon`
     pub origin_dungeon: Option<String>,
+    /// Keys (`buffs`, `hero_class_requirements`) that were missing,
+    /// not an array of strings, or had non-string elements dropped: the
+    /// trinket's effects or class restriction are then unknown, which is not
+    /// the same as "none" (consumers treat the trinket as unresolved).
+    pub unreadable: Vec<&'static str>,
     /// Unmodelled keys.
     pub extra: JsonMap,
 }
@@ -46,10 +51,22 @@ pub fn parse_trinkets(text: &str, diag: &mut Diagnostics) -> Vec<Trinket> {
     for (i, obj) in entries(&root, "entries", "trinkets.file", &[], diag) {
         let mut r = JReader::new(obj, format!("trinkets[{i}]"), SCOPE, diag);
         let id = r.string("id");
+        let mut unreadable = Vec::new();
+        let mut list = |r: &mut JReader<'_, '_>, key: &'static str| {
+            let before = r.diag().error_count();
+            let v = r.strings(key);
+            if v.is_none() || r.diag().error_count() != before {
+                unreadable.push(key);
+            }
+            v.unwrap_or_default()
+        };
+        let buffs = list(&mut r, "buffs");
+        let hero_class_requirements = list(&mut r, "hero_class_requirements");
         let t = Trinket {
             id: id.clone().unwrap_or_default(),
-            buffs: r.strings("buffs").unwrap_or_default(),
-            hero_class_requirements: r.strings("hero_class_requirements").unwrap_or_default(),
+            buffs,
+            hero_class_requirements,
+            unreadable,
             rarity: r.string("rarity"),
             price: r.f64("price"),
             limit: r.f64("limit"),
@@ -86,7 +103,27 @@ mod tests {
         assert_eq!(t[0].price, Some(1250.0));
         assert_eq!(t[0].extra.len(), 1);
         assert!(t[1].buffs.is_empty() && t[1].rarity.is_none());
+        assert!(t[0].unreadable.is_empty());
+        // Missing keys are unreadable, not "none".
+        assert_eq!(t[1].unreadable, ["buffs", "hero_class_requirements"]);
         assert_eq!(d.error_count(), 1);
+    }
+
+    #[test]
+    fn malformed_lists_are_marked_unreadable() {
+        let mut d = Diagnostics::new();
+        let t = parse_trinkets(
+            r#"{"entries":[
+              {"id":"a","buffs":"x","hero_class_requirements":[]},
+              {"id":"b","buffs":["ok",3],"hero_class_requirements":[]},
+              {"id":"c","buffs":[],"hero_class_requirements":{"k":1}}
+            ]}"#,
+            &mut d,
+        );
+        assert_eq!(t[0].unreadable, ["buffs"]);
+        assert_eq!(t[1].unreadable, ["buffs"]);
+        assert_eq!(t[1].buffs, ["ok"]);
+        assert_eq!(t[2].unreadable, ["hero_class_requirements"]);
     }
 
     #[test]

@@ -71,7 +71,7 @@ Columns: **Rule** | **Source** | **Modeled in dd-sim?** | **Used by advisor?** |
 | Quirk combat effects (stat buffs) at fight start | [data] `quirks/` (213 quirks) | partly: max HP and listed buffs in live advice; conditions the save cannot decide dropped | yes (partial, `quirk max HP conditions` in `omitted`) | P0 |
 | Forced-curio-interaction quirks (about 20), some steal loot | W-Quirks, W-Curios | no | no | P2 |
 | Diseases: caught in curios, combat effects | W-Curios; [data] | partly (caught in fight at most; weights unverified) | partly | P1 |
-| Trinkets: 2 slots per hero; rarity tiers; class-restricted; set bonuses | W-Trinkets | no: loader skips `trinkets/` (`SKIP_DIRS`); `trinkets` in `omitted` | no (listed as omitted) | P0 |
+| Trinkets: 2 slots per hero; rarity tiers; class-restricted; set bonuses | W-Trinkets | partly (2026-12-13): `dd-data` loads `trinkets/*.entries.trinkets.json`; always-active modelled buffs, class restriction and max HP applied; conditional rules and sets not | yes for resolved trinkets; an unresolved one is listed in `omitted` and makes the screen/save party check fail closed | P0 |
 | Trinket effects incl. combat buffs and unique/trophy rules | W-Trinkets | no | no | P0 |
 
 ### 2.4 Light, dungeon, curios, traps, obstacles
@@ -153,7 +153,7 @@ Columns: **Rule** | **Source** | **Modeled in dd-sim?** | **Used by advisor?** |
 
 - **Combat resolution core** is mostly modeled and used. The gaps that change decisions: affliction act-outs, trinkets, hero level, combat items, stall/surprise, monster ripostes, captures/controls, DoT crit bonus.
 - **Everything outside a single fight** (dungeon walking, curios, traps, obstacles, light economy, hunger, camping, provisions, town, roster, upgrades, campaign clocks) has **no model and no advice**. The `ActionKind` set exists in `dd-core`; nothing produces those actions.
-- **Data is partly read but unused**: `rules.json` `meals_table`, `darkness.range_table` out-of-combat columns, `affliction_onset_modifiers`; save views for map, estate, upgrades. `curios/`, `trinkets/`, `loot/`, `campaign/`, `dungeons/` are in `SKIP_DIRS` of `crates/dd-data/src/loader.rs` (only the first-dungeon mash tables are read by an example in dd-sim).
+- **Data is partly read but unused**: `rules.json` `meals_table`, `darkness.range_table` out-of-combat columns, `affliction_onset_modifiers`; save views for map, estate, upgrades. `curios/`, `loot/`, `campaign/`, `dungeons/` are in `SKIP_DIRS` of `crates/dd-data/src/loader.rs` (only the first-dungeon mash tables are read by an example in dd-sim).
 - Winning Stygian is mostly a **campaign-level resource problem** (roster, stress relief, trinkets, provisions, light) feeding fights, not only fight tactics [unverified, judgement]. That is why the backlog starts with the data pipeline and the out-of-combat rule models.
 
 ## 4. Backlog: the 20 most valuable missing rules

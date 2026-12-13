@@ -291,6 +291,12 @@ pub fn compile(
         // them (rules doc). An unknown level is reported, not guessed.
         match h.level {
             Some(l) if l <= 6 => {
+                if l > 0 {
+                    rep.approximated.push(format!(
+                        "{}: resolve level growth +10%/level on five resistances [unverified]",
+                        def.id
+                    ));
+                }
                 let g = f32::from(l) * c.rules.resolve_resist_per_level;
                 resist.stun += g;
                 resist.blight += g;

@@ -795,6 +795,11 @@ impl Content {
                     .push(format!("{id}: class restriction excludes {class}"));
                 continue;
             }
+            if !t.max_hp.is_finite() {
+                out.unresolved
+                    .push(format!("{id}: max HP multiplier not finite"));
+                continue;
+            }
             out.max_hp += t.max_hp;
             out.deltas.extend(t.deltas.iter().copied());
             for b in &t.unmodelled {
@@ -984,6 +989,10 @@ impl Builder<'_> {
                 rarity: t.rarity.clone(),
                 ..TrinketDef::default()
             };
+            // A list the loader could not read is unknown, not empty.
+            for k in &t.unreadable {
+                d.unmodelled.push(format!("<unreadable {k}>"));
+            }
             for id in &t.buffs {
                 let Some(b) = self.data.buffs.get(id) else {
                     d.unmodelled.push(id.clone());

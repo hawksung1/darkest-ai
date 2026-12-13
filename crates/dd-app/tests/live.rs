@@ -827,7 +827,10 @@ fn hero_max_hp_includes_quirks_and_save_buffs_like_the_game() {
         popup_button: None,
     };
     let chk = screen_vs_save(&c, &snap, &r);
-    assert_eq!(chk.hp.len(), 4);
+    // Hero 1 has `syn_lit` (max HP buff under a rule the save cannot
+    // decide): no comparison value, so the party gate fails closed for it.
+    assert_eq!(chk.hp.len(), 3);
+    assert!(chk.hp.iter().all(|(u, _, _)| u != "hero_1"));
     for (u, screen, save) in &chk.hp {
         assert!((screen - save).abs() <= 0.02, "{u}: {screen} vs {save}");
     }
@@ -896,6 +899,53 @@ fn a_known_trinket_adds_its_max_hp_and_stats_and_fails_safe_otherwise() {
     assert_eq!(live.state.max_hp[2], 20);
     assert!(live.omitted.contains(&"trinkets"));
     assert!(live.unsupported.iter().any(|u| u.contains("syn_locket")));
+}
+
+fn full_hp_read() -> ScreenRead {
+    ScreenRead {
+        context: Context::Combat,
+        hero_hp: [Some(1.0); 4],
+        enemy_hp: [None; 4],
+        acting_hero_rank: Some(2),
+        selected_slot: None,
+        selection_unknown: false,
+        portrait: None,
+        popup_button: None,
+    }
+}
+
+#[test]
+fn an_unresolved_trinket_has_no_screen_value_even_at_full_hp() {
+    let c = hp_content();
+    let r = full_hp_read();
+    // Resolved trinket (guard 33 x 1.1 -> 36), everyone at full HP: agrees.
+    let mut snap = profile_1_shaped();
+    snap.heroes[0].trinkets = vec!["syn_ring".into()];
+    for (h, hp) in snap.heroes.iter_mut().zip([36.0, 20.7, 19.8, 24.0]) {
+        h.hp = Some(hp);
+    }
+    let chk = screen_vs_save(&c, &snap, &r);
+    assert_eq!(chk.hp.len(), 4);
+    assert_eq!(chk.hp_mismatches, 0);
+    // The same party, one hero wearing a trinket the data cannot resolve:
+    // that hero is missing from the comparison, which the gate treats as a
+    // party mismatch (`hero_hp.len() != heroes`).
+    for id in ["syn_locket", "syn_unknown_trinket"] {
+        let mut snap2 = snap.clone();
+        snap2.heroes[2].trinkets = vec![id.into()];
+        let chk = screen_vs_save(&c, &snap2, &r);
+        assert_eq!(chk.hp.len(), 3, "{id}");
+        assert!(chk.hp.iter().all(|(u, _, _)| u != "hero_3"), "{id}");
+    }
+}
+
+#[test]
+fn a_save_hp_above_the_computed_maximum_is_a_mismatch() {
+    let c = hp_content();
+    let mut snap = profile_1_shaped();
+    snap.heroes[3].hp = Some(40.0); // the maximum resolves to 24
+    let chk = screen_vs_save(&c, &snap, &full_hp_read());
+    assert!(chk.hp_mismatches > 0, "{:?}", chk.hp);
 }
 
 #[test]

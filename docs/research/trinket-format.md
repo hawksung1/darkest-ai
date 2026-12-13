@@ -1,0 +1,8 @@
+# Trinket data format (measured, schema only)
+
+Source: the head's read-only schema scan of the user's install on 2026-12-13 (format and counts only; no game file or text is in this repo, and nothing here was re-run in this PR). Reported to the dev engineer by the coordinator. Everything below is [confirmed-install] for the shape and [unverified] for meaning.
+
+- `trinkets/*.entries.trinkets.json`: `{"entries": [{id: str, buffs: [buff ids], hero_class_requirements: [class ids] (0 or 1 entries), rarity: str, price: int 0..50000, limit: int 0..3, origin_dungeon: "" | crypts | warrens | weald}]}`. Base file: 490 entries; all 1964 buff references resolve in `shared/buffs/*.buffs.json` (DLC buff files included).
+- `*.rarities.trinkets.json`: `{"rarities": [{id, award_category}]}`, 14 rarities, categories battle, dd, kickstarter, quest, trophy, universal. `*.starting.trinkets.json`: `{"starting": []}`. `*.sets.trinkets.json` (Crimson Court, Shieldbreaker): `{"sets": [{id, buffs: [ids]}]}`; how a trinket joins a set is unknown. These three are not loaded.
+- Buff rule types used by trinkets (counts): always 975, in_rank 197, lightbelow 189, firstroundonly 118, lightabove 85, hpbelow 68, at_deaths_door 56, rangedonly 52, meleeonly 48, monsterType 46, in_camp 38, hpabove 31, actorStatus 22, attacking_monster_type 22, monster_type_count_min 13, skill 3, monsterSize 1. Only `always` (and `stress_above`, via the existing buff mapping) is evaluated by dd-sim; every other rule makes the trinket unresolved for that buff.
+- Item effects (torch, bandage, herbs) are not in the inventory files (hard-coded or `rules.json` keys); not modelled.

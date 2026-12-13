@@ -496,3 +496,110 @@ fn action_targets_match_resolution_including_guard() {
     // Non-skill actions have no targets.
     assert_eq!(action::action_targets(&c, &s, PASS).1, 0);
 }
+
+fn trinket_content() -> Content {
+    let mut g = synthetic::game_data();
+    let mut d = dd_data::Diagnostics::new();
+    let buffs = r#"{"buffs": [
+     {"id": "t_hp10", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.1, "rule_type": "always"},
+     {"id": "t_hp05", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.05, "rule_type": "always"}
+    ]}"#;
+    for b in dd_data::buffs::parse_buffs(buffs, &mut d) {
+        g.buffs.insert(b.id.clone(), b);
+    }
+    let trinkets = r#"{"entries": [
+     {"id": "t_ring", "buffs": ["t_hp10"], "hero_class_requirements": []},
+     {"id": "t_charm", "buffs": ["t_hp05"], "hero_class_requirements": []},
+     {"id": "t_broken", "buffs": 5, "hero_class_requirements": []},
+     {"id": "t_noclass", "buffs": []}
+    ]}"#;
+    for t in dd_data::trinkets::parse_trinkets(trinkets, &mut d) {
+        g.trinkets.insert(t.id.clone(), t);
+    }
+    let mut c = Content::from_game_data(&g, crate::SimRules::fallback());
+    let i = c.hero("syn_guard").unwrap() as usize;
+    c.heroes[i].armours[0].as_mut().unwrap().hp = 33;
+    c
+}
+
+fn guard_scenario(
+    c: &Content,
+    trinkets: &[&str],
+    level: Option<u8>,
+) -> Result<crate::CompiledScenario, crate::ScenarioError> {
+    let mut sc: Scenario = synthetic::scenarios().remove(0);
+    sc.heroes[0].trinkets = trinkets.iter().map(|s| (*s).to_owned()).collect();
+    sc.heroes[0].level = level;
+    compile(c, &sc, false)
+}
+
+#[test]
+fn trinket_max_hp_sums_and_rounds_to_nearest() {
+    let c = trinket_content();
+    assert_eq!(
+        guard_scenario(&c, &[], Some(0)).unwrap().template.max_hp[0],
+        33
+    );
+    // 33 x 1.1 = 36.3
+    let one = guard_scenario(&c, &["t_ring"], Some(0)).unwrap();
+    assert_eq!(one.template.max_hp[0], 36);
+    // 33 x 1.15 = 37.95
+    let two = guard_scenario(&c, &["t_ring", "t_charm"], Some(0)).unwrap();
+    assert_eq!(two.template.max_hp[0], 38);
+    assert!(two.report.unsupported.is_empty());
+}
+
+#[test]
+fn more_than_two_trinkets_and_level_above_six_are_errors() {
+    let c = trinket_content();
+    assert!(matches!(
+        guard_scenario(&c, &["t_ring", "t_charm", "t_ring"], Some(0)),
+        Err(crate::ScenarioError::BadShape(_))
+    ));
+    assert!(matches!(
+        guard_scenario(&c, &[], Some(7)),
+        Err(crate::ScenarioError::BadShape(_))
+    ));
+}
+
+#[test]
+fn unknown_unreadable_and_unrestricted_trinkets_are_reported() {
+    let c = trinket_content();
+    for id in ["t_nope", "t_broken", "t_noclass"] {
+        let r = guard_scenario(&c, &[id], Some(0)).unwrap().report;
+        assert!(
+            r.unsupported.iter().any(|u| u.contains(id)),
+            "{id}: {:?}",
+            r.unsupported
+        );
+    }
+    // An unresolved trinket adds nothing to max HP.
+    let s = guard_scenario(&c, &["t_broken"], Some(0)).unwrap().template;
+    assert_eq!(s.max_hp[0], 33);
+}
+
+#[test]
+fn resolve_level_adds_resistance_and_a_note_only_above_zero() {
+    let c = trinket_content();
+    let base = guard_scenario(&c, &[], Some(0)).unwrap();
+    assert!(
+        !base
+            .report
+            .approximated
+            .iter()
+            .any(|a| a.contains("growth"))
+    );
+    let l2 = guard_scenario(&c, &[], Some(2)).unwrap();
+    let (r0, r2) = (base.template.stats[0].resist, l2.template.stats[0].resist);
+    assert!((r2.stun - r0.stun - 0.2).abs() < 1e-5);
+    assert!((r2.disease - r0.disease).abs() < 1e-6);
+    assert!(l2.report.approximated.iter().any(|a| a.contains("growth")));
+    let unknown = guard_scenario(&c, &[], None).unwrap();
+    assert!(
+        unknown
+            .report
+            .approximated
+            .iter()
+            .any(|a| a.contains("level unknown"))
+    );
+}
