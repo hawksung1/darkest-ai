@@ -40,6 +40,7 @@ action-move = Move to rank { $rank }
 action-pass = Pass turn
 action-retreat = Retreat
 action-use-item = Use { $item } (inventory slot { $slot })
+action-use-item-on = Use { $item } (inventory slot { $slot }) on hero { $rank }
 action-other = { $kind }
 
 brain-rule = rule Brain

@@ -190,6 +190,12 @@ pub struct SimRules {
     /// use consumes one item, so a turn cannot loop forever. Reported as
     /// approximated whenever an item is usable.
     pub item_ends_turn: bool,
+    /// `clear_debuff` (medicinal herbs) removes the timed stat changes that
+    /// hurt the unit, never the battle-long ones (diseases, quirks,
+    /// trinkets) [unverified: no source defines what the game clears;
+    /// `false` leaves every item that uses it out of the action space,
+    /// reported]. See `items`.
+    pub clear_debuff_timed: bool,
     /// When durations count down [unverified switch].
     pub duration_tick: DurationTick,
     /// Rounds a stat buff/debuff effect lasts when its `.duration` is absent
@@ -264,6 +270,7 @@ impl SimRules {
             retreat_chance: 0.75,
             allow_retreat: true,
             item_ends_turn: false,
+            clear_debuff_timed: true,
             duration_tick: DurationTick::TurnStart,
             default_buff_duration: Some(3),
             negative_duration_is_battle: true,

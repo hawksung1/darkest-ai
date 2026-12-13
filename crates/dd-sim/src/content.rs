@@ -14,6 +14,7 @@ use dd_data::hero::{CombatSkill, HeroClass, RiposteSkill, SkillKind};
 use dd_data::monster::{Monster, MonsterDmg, MonsterSkill};
 use dd_data::{GameData, RankSet, TargetSpec};
 
+use crate::items::{ItemDef, ItemTarget, MAX_ITEM_KINDS, TORCH_ID};
 use crate::rules::SimRules;
 
 /// Most effects one skill can carry.
@@ -177,6 +178,14 @@ pub enum Op {
     /// Give a hero a disease (`Content::diseases` index), or a random one
     /// weighted by `random_chance` for [`NONE16`] (`.disease any`).
     Disease(u16),
+    /// Remove every bleed stack (`cure_bleed`; compiled for supply item
+    /// effects only, see `items`).
+    CureBleed,
+    /// Remove every blight stack (`cure_poison`; supply items only).
+    CureBlight,
+    /// Remove the timed stat changes that hurt the unit (`clear_debuff`;
+    /// supply items only, `SimRules::clear_debuff_timed` [unverified]).
+    ClearDebuff,
 }
 
 /// Condition of a conditional attack bonus, checked against the attacked
@@ -508,6 +517,10 @@ pub struct ContentReport {
     pub fallback_rules: Vec<&'static str>,
     /// Free-form notes.
     pub notes: Vec<String>,
+    /// Supply items (`effect:` records flagged `.item`) that are not in
+    /// [`Content::items`], with the reason (item id -> reason). An inventory
+    /// entry with such an id is excluded and reported with this text.
+    pub item_exclusions: BTreeMap<String, String>,
 }
 
 /// All compiled tables.
@@ -564,6 +577,12 @@ pub struct Content {
     pub mode_monster_max_hp: BTreeMap<String, f32>,
     /// Trinkets by id (empty when the install has no readable `trinkets/`).
     pub trinkets: BTreeMap<String, TrinketDef>,
+    /// Combat items the action space can use, in action order (kind `k` is
+    /// action `ITEM_BASE + k`): the torch first, then the supplies of the
+    /// data in id order whose effect record is fully understood, at most
+    /// `items::MAX_ITEM_KINDS` in all. The kinds follow the data, so a
+    /// model trained on one install's action meaning is tied to it.
+    pub items: Vec<ItemDef>,
 }
 
 /// A max HP multiplier that applies only under a buff rule.
@@ -699,6 +718,10 @@ struct Builder<'a> {
     families: Vec<String>,
     summon_tables: Vec<Vec<(u16, f32)>>,
     diseases: Vec<DiseaseDef>,
+    /// Compiling a supply item effect: the operation keys of
+    /// `items` (`cure_bleed`, `cure_poison`, `clear_debuff`) are read.
+    /// Skills never use them (their effects stay unsupported as before).
+    item_mode: bool,
 }
 
 impl Content {
@@ -739,6 +762,7 @@ impl Content {
             families,
             summon_tables: Vec::new(),
             diseases: Vec::new(),
+            item_mode: false,
         };
         b.diseases = b.compile_diseases();
         let (quirk_max_hp, quirk_max_hp_rules) = b.compile_quirk_max_hp();
@@ -746,6 +770,9 @@ impl Content {
         let trinkets = b.compile_trinkets();
         let heroes: Vec<HeroDef> = data.heroes.values().map(|h| b.hero(h)).collect();
         let monsters: Vec<MonsterDef> = data.monsters.values().map(|m| b.monster(m)).collect();
+        // After heroes and monsters, so the effect indices of skills do not
+        // move.
+        let items = b.compile_items(&mut report.item_exclusions);
         let has_auras = monsters.iter().any(|m| !m.aura.is_empty());
         let hero_index = heroes
             .iter()
@@ -772,6 +799,7 @@ impl Content {
             traits,
             mode_monster_max_hp: BTreeMap::new(),
             trinkets,
+            items,
         }
     }
 
@@ -911,6 +939,12 @@ fn effect_buff_type(k: &str) -> Option<StatKind> {
         "hp_heal_received_percent" => StatKind::HealReceived,
         _ => return None,
     })
+}
+
+/// The item id of a `district_<item>_override` effect name.
+fn override_of(name: &str) -> Option<&str> {
+    name.strip_prefix("district_")
+        .and_then(|n| n.strip_suffix("_override"))
 }
 
 impl Builder<'_> {
@@ -1270,6 +1304,17 @@ impl Builder<'_> {
                 "stress" => ops.push(Op::Stress(int(k, &mut why))),
                 "healstress" => ops.push(Op::StressHeal(int(k, &mut why))),
                 "cure" => ops.push(Op::Cure),
+                "cure_bleed" | "cure_poison" | "clear_debuff" if self.item_mode => {
+                    match p.flag(k) {
+                        Some(true) => ops.push(match k {
+                            "cure_bleed" => Op::CureBleed,
+                            "cure_poison" => Op::CureBlight,
+                            _ => Op::ClearDebuff,
+                        }),
+                        Some(false) => {}
+                        None => why.push(format!("{k} {:?}", p.get(k))),
+                    }
+                }
                 "kill" => ops.push(Op::Kill),
                 "disease" => {
                     let w = p.words(k).unwrap_or_default();
@@ -1377,6 +1422,8 @@ impl Builder<'_> {
                         why.push(format!("buff_duration_type {w:?}"));
                     }
                 }
+                // The item marker of a supply effect (read by `compile_items`).
+                "item" if self.item_mode && p.flag(k) == Some(true) => {}
                 _ if BENIGN.contains(&k) => {}
                 other => why.push(format!("effect key {other}")),
             }
@@ -1521,6 +1568,105 @@ impl Builder<'_> {
         self.effects.push(def);
         self.effect_index.insert(name.to_owned(), i);
         Some(i)
+    }
+
+    /// Compiles the combat item catalog: the torch (kind 0, no effect
+    /// record exists for it) and every `effect:` record flagged `.item`
+    /// whose fields the compiler fully understands (see `items`). The
+    /// others go to `excluded` (id -> reason), never approximated. Effects
+    /// are read in id order, so the kinds are stable for one install.
+    fn compile_items(&mut self, excluded: &mut BTreeMap<String, String>) -> Vec<ItemDef> {
+        let mut items = vec![ItemDef::torch()];
+        let data = self.data;
+        let is_item = |e: &dd_data::effects::Effect| e.params.flag("item") == Some(true);
+        for (name, e) in data.effects.iter() {
+            if !is_item(e) || override_of(name).is_some() {
+                continue;
+            }
+            if name == TORCH_ID {
+                continue;
+            }
+            // Compile afresh in item mode (a skill may have cached the same
+            // name without the item operation keys).
+            self.effect_index.remove(name.as_str());
+            let was = self.item_mode;
+            self.item_mode = true;
+            let idx = self.effect(name);
+            self.item_mode = was;
+            let Some(idx) = idx else { continue };
+            let ed = &self.effects[idx as usize];
+            let mut why: Vec<String> = ed.unsupported.clone();
+            if ed.global {
+                why.push("global effect".into());
+            }
+            if ed.bonus.is_some() {
+                why.push("conditional effect".into());
+            }
+            if e.chance.is_some_and(|c| c.fraction() < 1.0) {
+                why.push("chance below 100%".into());
+            }
+            if ed.n_ops == 0 {
+                why.push("no operation the simulator models".into());
+            }
+            for op in &ed.ops[..ed.n_ops as usize] {
+                match op {
+                    Op::Buff { delta, rounds } => {
+                        if *rounds == 0 {
+                            why.push("buff without a duration".into());
+                        }
+                        let _ = delta;
+                    }
+                    Op::CureBleed | Op::CureBlight | Op::Cure => {}
+                    Op::ClearDebuff => {
+                        if !self.rules.clear_debuff_timed {
+                            why.push("clear_debuff (SimRules::clear_debuff_timed is off)".into());
+                        }
+                    }
+                    other => why.push(format!("operation {other:?} is not a supply operation")),
+                }
+            }
+            if !why.is_empty() {
+                excluded.insert(name.clone(), why.join("; "));
+                continue;
+            }
+            if items.len() >= MAX_ITEM_KINDS {
+                excluded.insert(
+                    name.clone(),
+                    format!("no free action slot (at most {MAX_ITEM_KINDS} item kinds)"),
+                );
+                continue;
+            }
+            let mut approximated = ed.approximated.clone();
+            if ed.ops[..ed.n_ops as usize].contains(&Op::ClearDebuff) {
+                approximated.push(
+                    "clear_debuff removes the timed stat changes that hurt the unit, not the battle-long ones [unverified]"
+                        .into(),
+                );
+            }
+            if data
+                .effects
+                .keys()
+                .any(|k| override_of(k) == Some(name.as_str()))
+            {
+                approximated.push(format!(
+                    "district_{name}_override exists in the data (Crimson Court); not modelled, the base effect is used [unverified]"
+                ));
+            }
+            items.push(ItemDef {
+                id: name.clone(),
+                effect: idx,
+                target: if ed.on_performer {
+                    ItemTarget::User
+                } else {
+                    ItemTarget::Hero
+                },
+                approximated: approximated
+                    .into_iter()
+                    .map(|a| format!("item {name}: {a}"))
+                    .collect(),
+            });
+        }
+        items
     }
 
     /// Compiles `summon_monsters` (+ `summon_chances`): one type without

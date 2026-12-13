@@ -135,11 +135,12 @@ impl RuleBrain {
                 }
             }
             Some(SimAction::UseItem { .. }) => {
-                // Only the light effect of the torch is modelled: worth
-                // using when the bands improve, below a good attack, above
-                // a pass. A use without gain is worse than passing.
-                if info.light_gain > 0.0 {
-                    (self.w_light * info.light_gain).min(0.6) - 0.1
+                // Worth using when the modelled gain is positive (torch: the
+                // light bands improve; supply: cures and buffs on the target
+                // hero), below a good attack, above a pass. A use without
+                // gain is worse than passing.
+                if info.item_gain > 0.0 {
+                    (self.w_light * info.item_gain).min(0.6) - 0.1
                 } else {
                     -0.6
                 }
@@ -364,6 +365,40 @@ mod tests {
         let a = rb.act(&c, &s).unwrap();
         let i = action_info(&c, &s, a);
         assert!(i.heal_frac > 0.0 && i.target == 0, "action {a}: {i:?}");
+    }
+
+    /// A supply item from effect data is scored by its modelled benefit: a
+    /// bandage on a heavy bleed is worth more than passing and its gain
+    /// feeds the feature encoder; with nothing to cure it is not legal.
+    #[test]
+    fn a_bandage_on_a_heavy_bleed_beats_passing() {
+        use dd_sim::state::Dot;
+        let c = dd_sim::synthetic::supply_content();
+        let mut sc = dd_sim::synthetic::mechanics_scenarios().remove(0);
+        sc.torch = Some(60);
+        let compiled = dd_sim::compile(&c, &sc, false).unwrap();
+        let mut s = compiled.template;
+        let inv = [dd_sim::items::InventoryEntry {
+            slot: 0,
+            id: "bandage".into(),
+            count: 2,
+        }];
+        dd_sim::items::install(&c, &mut s, &inv);
+        dd_sim::sim::advance(&c, &mut s);
+        for h in 0..8 {
+            s.bleed[h] = [Dot::default(); 4];
+        }
+        let kind = c.items.iter().position(|d| d.id == "bandage").unwrap() as u8;
+        let a = dd_sim::ITEM_BASE + kind;
+        assert_eq!(mask(&c, &s) & (1 << a), 0, "no bleed: not legal");
+        s.bleed[1][0] = Dot {
+            amount: 4,
+            rounds: 4,
+        };
+        let rb = RuleBrain::default();
+        let info = action_info(&c, &s, a);
+        assert!(info.legal && info.item && info.item_gain > 0.0, "{info:?}");
+        assert!(rb.score(&c, &s, a, &info) > rb.score(&c, &s, PASS, &action_info(&c, &s, PASS)));
     }
 
     #[test]

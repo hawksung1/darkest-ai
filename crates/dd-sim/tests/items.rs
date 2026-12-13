@@ -22,7 +22,7 @@ fn fight(torch: Option<u8>, inv: &[InventoryEntry]) -> (Content, BattleState) {
     sc.torch = torch;
     let compiled = compile(&c, &sc, false).expect("compile");
     let mut s = compiled.template;
-    items::install(&mut s, inv, &c.rules);
+    items::install(&c, &mut s, inv);
     s.rng = dd_sim::rng::Streams::from_seed(Seed::single(11));
     sim::advance(&c, &mut s);
     assert!(s.actor < 4, "a hero acts first");
@@ -32,11 +32,15 @@ fn fight(torch: Option<u8>, inv: &[InventoryEntry]) -> (Content, BattleState) {
     (c, s)
 }
 
+fn c_items_fit() -> bool {
+    synthetic::mechanics_content().items.len() <= MAX_ITEM_KINDS
+}
+
 #[test]
 fn action_space_has_one_bit_per_item_kind_and_fits_the_mask() {
     assert_eq!(NUM_ACTIONS, 22 + MAX_ITEM_KINDS);
-    assert!(items::VERIFIED.len() <= MAX_ITEM_KINDS);
-    assert_eq!(items::VERIFIED[0].id, "torch");
+    assert!(c_items_fit());
+    assert_eq!(synthetic::mechanics_content().items[0].id, "torch");
     assert_eq!(
         SimAction::decode(ITEM_BASE),
         Some(SimAction::UseItem { item: 0 })
@@ -162,7 +166,7 @@ fn the_torch_feeds_the_light_bands() {
     let gain = items::light_gain(&c, &s, 0);
     assert!((gain - 0.35).abs() < 1e-6, "{gain}");
     let mut t = s;
-    items::use_item(&mut t, 0);
+    items::use_item(&c, &mut t, 0);
     assert_eq!(t.torch, 65);
     let after = sim::light(&c, &t).copied().expect("band at 65");
     assert_eq!(after.monster_acc, 0.0);
@@ -181,7 +185,7 @@ fn equal_stacks_in_several_slots_are_one_action_on_the_first_slot() {
         Action::use_item("torch", 4)
     );
     // After the first stack is used up, the action points at the next one.
-    items::use_item(&mut s, 0);
+    items::use_item(&c, &mut s, 0);
     assert!(!s.items[4].is_some());
     assert_eq!(
         action::to_core_action(&c, &s, ITEM_BASE),
@@ -197,6 +201,7 @@ fn unverified_and_out_of_range_entries_are_excluded_and_reported() {
         .unwrap()
         .template;
     let rep = items::install(
+        &c,
         &mut s,
         &[
             entry(0, "holy_water", 2),
@@ -205,7 +210,6 @@ fn unverified_and_out_of_range_entries_are_excluded_and_reported() {
             entry(16, "torch", 1),
             entry(4, "torch", 0),
         ],
-        &c.rules,
     );
     assert_eq!(rep.omitted.len(), 3, "{:?}", rep.omitted);
     assert!(rep.omitted[0].contains("holy_water") && rep.omitted[0].contains("not verified"));
@@ -215,7 +219,7 @@ fn unverified_and_out_of_range_entries_are_excluded_and_reported() {
     assert!(rep.approximated[0].contains("[unverified]"));
     assert!(rep.combat_item_excluded);
     // A shovel is excluded but is not a combat candidate (no HUD note).
-    let rep = items::install(&mut s, &[entry(0, "shovel", 1)], &c.rules);
+    let rep = items::install(&c, &mut s, &[entry(0, "shovel", 1)]);
     assert_eq!(rep.omitted.len(), 1);
     assert!(!rep.combat_item_excluded && rep.approximated.is_empty());
 }
@@ -227,7 +231,7 @@ fn an_empty_inventory_changes_nothing() {
     let compiled = compile(&c, &sc, false).unwrap();
     let s = compiled.spawn(&c, Seed::single(5));
     assert_eq!(mask(&c, &s) >> ITEM_BASE, 0);
-    let rep = items::install(&mut compiled.template.clone(), &[], &c.rules);
+    let rep = items::install(&c, &mut compiled.template.clone(), &[]);
     assert!(rep.omitted.is_empty() && rep.approximated.is_empty());
 }
 
@@ -280,9 +284,9 @@ fn a_stack_over_255_is_excluded_not_clamped() {
         .unwrap()
         .template;
     let rep = items::install(
+        &c,
         &mut s,
         &[entry(0, "torch", 300), entry(1, "torch", 255)],
-        &c.rules,
     );
     assert!(!s.items[0].is_some(), "no made-up count of 255");
     assert_eq!(s.items[1].count, 255);

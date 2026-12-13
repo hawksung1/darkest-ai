@@ -396,7 +396,7 @@ pub fn battle_state_with(
     // inventory block is "unreadable", not "empty".
     let inventory = inventory_entries(snap);
     let item_report = match &inventory {
-        Some(r) => dd_sim::items::install(&mut s, &r.entries, &c.rules),
+        Some(r) => dd_sim::items::install(c, &mut s, &r.entries),
         None => dd_sim::items::ItemReport::default(),
     };
     for (h, spec_slot) in snap.heroes.iter().zip(0usize..) {
@@ -784,8 +784,12 @@ pub struct LoggedAction {
     pub kind: String,
     /// Skill id for skills.
     pub skill: Option<String>,
-    /// Target rank (1-4) or move rank, when the action has one.
+    /// Target rank (1-4) or move rank, when the action has one (the HUD
+    /// inventory slot of an item use).
     pub target: Option<i64>,
+    /// Item uses only: the hero rank (1-4) the item is used on, when it
+    /// needs a target step.
+    pub item_target: Option<i64>,
     /// `enemy` / `ally` for targeted skills.
     pub side: Option<String>,
     /// The Brain's score (rule score for the rule Brain).
@@ -822,7 +826,10 @@ impl LoggedAction {
             }
             ("skill", Some(id), _) => format!("skill:{id}"),
             // `target` is the HUD inventory slot (1-based) of an item use.
-            ("use_item", Some(id), Some(t)) => format!("item:{id}@slot{t}"),
+            ("use_item", Some(id), Some(t)) => match self.item_target {
+                Some(h) => format!("item:{id}@slot{t}>hero{h}"),
+                None => format!("item:{id}@slot{t}"),
+            },
             (k, _, Some(t)) => format!("{k}:{t}"),
             (k, _, None) => k.to_owned(),
         }
@@ -1279,9 +1286,20 @@ pub fn advise_live<B: Brain + ?Sized>(
                 rank: i + 1,
                 kind: r.action.kind.clone(),
                 skill: s("id"),
-                target: n("target")
-                    .or_else(|| n("rank"))
-                    .or_else(|| n("slot").map(|v| v + 1)),
+                // An item use logs its inventory slot here and the hero it is
+                // used on in `item_target`.
+                target: if r.action.kind == "use_item" {
+                    n("slot").map(|v| v + 1)
+                } else {
+                    n("target")
+                        .or_else(|| n("rank"))
+                        .or_else(|| n("slot").map(|v| v + 1))
+                },
+                item_target: if r.action.kind == "use_item" {
+                    n("target")
+                } else {
+                    None
+                },
                 side,
                 score: r.score,
                 best_p: details.best_p.get(i).copied().flatten(),
@@ -1403,7 +1421,7 @@ pub fn advise_live<B: Brain + ?Sized>(
     if live.omitted.contains(&"inventory unreadable") {
         model.notes.push(Message::new("live-inventory-unreadable"));
     }
-    if dd_sim::items::mask_bits(&live.state, 0) != 0 {
+    if dd_sim::items::mask_bits(c, &live.state, 0) != 0 {
         // An item is a legal choice: its advice rests on the unverified
         // turn cost (`SimRules::item_ends_turn`), so it is never shown as
         // confident (review A1).

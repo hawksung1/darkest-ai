@@ -801,6 +801,9 @@ pub fn apply_effect(c: &Content, s: &mut BattleState, perf: usize, target: usize
                 s.bleed[target] = [Dot::default(); MAX_DOTS];
                 s.blight[target] = [Dot::default(); MAX_DOTS];
             }
+            Op::CureBleed => crate::items::cure_bleed(s, target),
+            Op::CureBlight => crate::items::cure_blight(s, target),
+            Op::ClearDebuff => crate::items::clear_debuffs(s, target),
             Op::Horror { amount, rounds } => push_dot(&mut s.horror[target], amount, rounds),
             Op::Torch(d) => {
                 if s.torch != TORCH_UNKNOWN {

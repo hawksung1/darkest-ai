@@ -1583,7 +1583,7 @@ fn a_missing_inventory_block_is_unreadable_and_a_bad_stack_is_listed() {
     let live = battle_state(&c, &snap, 1).expect("builds");
     assert!(live.omitted.contains(&"inventory unreadable"));
     assert!(live.omitted_items.iter().any(|l| l.contains("missing")));
-    assert_eq!(dd_sim::items::mask_bits(&live.state, 0), 0);
+    assert_eq!(dd_sim::items::mask_bits(&c, &live.state, 0), 0);
     let (model, _) = advise(&RuleBrain::default(), &c, &snap, opts());
     assert!(
         model
@@ -1616,7 +1616,58 @@ fn a_missing_inventory_block_is_unreadable_and_a_bad_stack_is_listed() {
         live.omitted
             .contains(&"combat items (inventory stack unreadable)")
     );
-    assert!(dd_sim::items::mask_bits(&live.state, 0) != 0);
+    assert!(dd_sim::items::mask_bits(&c, &live.state, 0) != 0);
+}
+
+/// D-077: a supply whose effect record the compiler understands (here the
+/// invented holy water) is a ranked item action used on a chosen hero: the
+/// logged action names the inventory slot and the hero, the percents still
+/// sum to 100, and the items whose record is not understood (laudanum) are
+/// excluded with their reason.
+#[test]
+fn a_supply_from_effect_data_is_a_ranked_item_use_on_a_hero() {
+    let c = synthetic::supply_content();
+    let mut snap = item_snapshot();
+    snap.inventory = Some(vec![
+        stack(0, "holy_water", "supply", 2),
+        stack(1, "laudanum", "supply", 1),
+        stack(2, "torch", "supply", 4),
+    ]);
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert!(
+        live.omitted_items
+            .iter()
+            .any(|l| l.contains("laudanum") && l.contains("effect key clear")),
+        "{:?}",
+        live.omitted_items
+    );
+    assert!(live.omitted.contains(&"combat items (rules not verified)"));
+    assert!(
+        live.approximated
+            .iter()
+            .any(|a| a.contains("item target") && a.contains("[unverified]"))
+    );
+    let (_, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
+    assert_eq!(rec.status, AdviceStatus::Advised);
+    let water = rec
+        .ranked
+        .iter()
+        .find(|a| a.skill.as_deref() == Some("holy_water"))
+        .expect("holy water is ranked");
+    assert_eq!(water.target, Some(1), "inventory slot 1");
+    let hero = water.item_target.expect("a hero target step");
+    assert!((1..=4).contains(&hero));
+    assert_eq!(water.short(), format!("item:holy_water@slot1>hero{hero}"));
+    assert!(water.pct.is_some());
+    let total: u32 = rec.ranked.iter().filter_map(|a| a.pct).map(u32::from).sum();
+    assert_eq!(total, 100);
+    // The torch has no target step.
+    let torch = rec
+        .ranked
+        .iter()
+        .find(|a| a.skill.as_deref() == Some("torch"))
+        .expect("torch is ranked");
+    assert_eq!(torch.item_target, None);
 }
 
 #[test]

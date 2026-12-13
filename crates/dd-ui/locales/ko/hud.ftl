@@ -42,6 +42,7 @@ action-move = { $rank }번 위치로 이동
 action-pass = 턴 넘기기
 action-retreat = 후퇴
 action-use-item = { $item } 사용 (인벤토리 { $slot }번 칸)
+action-use-item-on = { $item } 사용 (인벤토리 { $slot }번 칸) → 영웅 { $rank }번
 action-other = { $kind }
 
 brain-rule = 규칙형 AI

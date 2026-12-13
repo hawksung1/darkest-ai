@@ -41,6 +41,9 @@ pub struct Action {
 pub const ITEM_ID_PARAM: &str = "id";
 /// Parameter name of the 0-based inventory slot in a `use_item` action.
 pub const ITEM_SLOT_PARAM: &str = "slot";
+/// Parameter name of the hero rank (1-4) an item is used on, in a
+/// `use_item` action whose item needs a target (D-077).
+pub const ITEM_TARGET_PARAM: &str = "target";
 
 /// The identity of an action, used for legality checks.
 pub type ActionKey<'a> = (&'a str, &'a BTreeMap<String, ParamValue>);
@@ -66,14 +69,31 @@ impl Action {
     /// Encoding: `kind = "use_item"`, `params = { id: Str, slot: Int }`.
     /// `id` is the item's internal game id (never displayed text), `slot`
     /// the 0-based inventory slot the stack sits in (HUD slot = `slot + 1`).
-    /// An item that needs a target would add `target` with the same meaning
-    /// as for skills (rank > 0); no such item is modelled today. Identity is
+    /// An item that needs a hero target ([`Action::use_item_on`]) adds
+    /// `target`, the hero's rank (1-4) as for ally skills. Identity is
     /// `kind` + `params`, so two stacks of the same item in different slots
-    /// are different actions.
+    /// (or on different heroes) are different actions.
     pub fn use_item(id: &str, slot: u8) -> Self {
         Action::new(ActionKind::UseItem.name())
             .with(ITEM_ID_PARAM, id)
             .with(ITEM_SLOT_PARAM, i64::from(slot))
+    }
+
+    /// A combat item use on the hero at `target_rank` (1-4): the click on
+    /// the inventory slot is followed by a click on that hero (D-077).
+    pub fn use_item_on(id: &str, slot: u8, target_rank: u8) -> Self {
+        Action::use_item(id, slot).with(ITEM_TARGET_PARAM, i64::from(target_rank))
+    }
+
+    /// The hero rank (1-4) of a `use_item` action that has a target step.
+    pub fn item_target(&self) -> Option<u8> {
+        if self.typed_kind() != Some(ActionKind::UseItem) {
+            return None;
+        }
+        match self.params.get(ITEM_TARGET_PARAM) {
+            Some(ParamValue::Int(n)) => u8::try_from(*n).ok().filter(|r| (1..=4).contains(r)),
+            _ => None,
+        }
     }
 
     /// The item id of a `use_item` action (`None` for other kinds or a
@@ -330,6 +350,17 @@ mod tests {
         let mut labelled = Action::use_item("torch", 2);
         labelled.label = "x".into();
         assert_eq!(a, labelled);
+        assert_eq!(a.item_target(), None);
+        // A target step is part of the identity.
+        let on = Action::use_item_on("bandage", 2, 3);
+        assert_eq!(
+            (on.item_id(), on.item_slot(), on.item_target()),
+            (Some("bandage"), Some(2), Some(3))
+        );
+        assert_ne!(on, Action::use_item_on("bandage", 2, 4));
+        assert_ne!(on, Action::use_item("bandage", 2));
+        assert_eq!(Action::use_item_on("bandage", 2, 0).item_target(), None);
+        assert_eq!(Action::new("skill").with("target", 2).item_target(), None);
         // Not an item action: no accessors.
         assert_eq!(Action::new("skill").with("id", "x").item_id(), None);
         assert_eq!(Action::new("use_item").item_slot(), None);

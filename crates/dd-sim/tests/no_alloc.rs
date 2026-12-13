@@ -98,7 +98,60 @@ fn step_reset_mask_and_encode_do_not_allocate() {
         }
     }
     ON.with(|on| on.set(false));
+    // Supply items from effect data: inventory, targets, cures and buffs.
+    let sc_content = synthetic::supply_content();
+    let ssc = compile(&sc_content, &synthetic::mechanics_scenarios()[0], true).unwrap();
+    let inv = |slot: u32, id: &str, count: u32| dd_sim::items::InventoryEntry {
+        slot,
+        id: id.into(),
+        count,
+    };
+    let entries = [
+        inv(0, "bandage", 3),
+        inv(1, "antivenom", 2),
+        inv(2, "medicinal_herbs", 2),
+        inv(3, "holy_water", 2),
+        inv(4, "dog_treats", 2),
+        inv(5, "own_tonic", 2),
+        inv(6, "torch", 2),
+    ];
+    let mut item_uses = 0usize;
+    for episode in 0..100u32 {
+        ON.with(|on| on.set(false));
+        let mut s = ssc.spawn(
+            &sc_content,
+            Seed {
+                run: 13,
+                env: 0,
+                episode,
+            },
+        );
+        // `install` builds a report (allocates); the states it prepares are
+        // what the counted loop plays.
+        dd_sim::items::install(&sc_content, &mut s, &entries);
+        for h in 0..4 {
+            s.bleed[h][0] = dd_sim::state::Dot {
+                amount: 2,
+                rounds: 4,
+            };
+            s.blight[h][1] = dd_sim::state::Dot {
+                amount: 1,
+                rounds: 3,
+            };
+        }
+        ON.with(|on| on.set(true));
+        while !s.outcome.is_over() {
+            let m = mask(&sc_content, &s);
+            item_uses += usize::from(m >> dd_sim::ITEM_BASE != 0);
+            let a = random_legal(m, &mut policy).unwrap();
+            step(&sc_content, &mut s, a, &reward).unwrap();
+            enc.encode(&sc_content, &s, &mut obs);
+            steps += 1;
+        }
+    }
+    ON.with(|on| on.set(false));
 
+    assert!(item_uses > 100, "items were legal in {item_uses} decisions");
     assert!(steps > 2000, "{steps} steps");
     assert_eq!(
         ALLOCS.load(Ordering::Relaxed),

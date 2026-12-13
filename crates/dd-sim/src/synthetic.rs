@@ -423,3 +423,44 @@ pub fn mechanics_scenarios() -> Vec<Scenario> {
         fight(&["syn_warden", "syn_ghost", "syn_warden"], Some(40)),
     ]
 }
+
+// ------------------------------------------------------- supply items ----
+// Invented `effect:` records in the shape the install's combat supplies have
+// (named after the item id, flagged `.item`; format measured 2026-12-13, no
+// value copied): used to test that item effects come from the loaded data.
+
+const SUPPLY_EFFECTS: &str = r#"effect: .name "bandage" .target "target" .chance 100% .item true .cure_bleed true
+effect: .name "antivenom" .target "target" .chance 100% .item true .cure_poison true
+effect: .name "medicinal_herbs" .target "target" .chance 100% .item true .clear_debuff true
+effect: .name "laudanum" .target "target" .chance 100% .item true .clear true
+effect: .name "holy_water" .target "target" .chance 100% .item true .duration 4 .buff_ids "syn_holy_dodge"
+effect: .name "dog_treats" .target "target" .chance 100% .item true .duration 3 .combat_stat_buff true .attack_rating_add 10% .damage_low_multiply 15% .damage_high_multiply 15%
+effect: .name "spice" .target "target" .chance 100% .item true .sequential_use_effects "spice_0" "spice_1" "spice_2"
+effect: .name "quinine" .target "target" .chance 50% .item true .cure_bleed true
+effect: .name "mystery_salve" .target "target" .chance 100% .item true .cure_bleed true .mystery_key 5
+effect: .name "own_tonic" .target "performer" .chance 100% .item true .cure_poison true
+effect: .name "district_bandage_override" .target "target" .chance 100% .item true .cure_bleed true
+effect: .name "not_an_item" .target "target" .chance 100% .cure_bleed true
+"#;
+
+const SUPPLY_BUFFS: &str = r#"{"buffs": [
+ {"id": "syn_holy_dodge", "stat_type": "combat_stat_add", "stat_sub_type": "defense_rating", "amount": 0.1, "rule_type": "always"}
+]}"#;
+
+/// The mechanics fixture plus the invented supply effects.
+pub fn supply_game_data() -> GameData {
+    let mut d = Diagnostics::new();
+    let mut g = mechanics_game_data();
+    for e in dd_data::effects::parse_effects(SUPPLY_EFFECTS, &mut d).0 {
+        g.effects.insert(e.name.clone(), e);
+    }
+    for b in dd_data::buffs::parse_buffs(SUPPLY_BUFFS, &mut d) {
+        g.buffs.insert(b.id.clone(), b);
+    }
+    g
+}
+
+/// Compiled supply fixture with fallback rules.
+pub fn supply_content() -> Content {
+    Content::from_game_data(&supply_game_data(), SimRules::fallback())
+}

@@ -247,14 +247,21 @@ fn anchors_for(c: &Content, s: &BattleState, a: u8) -> Vec<AnchorId> {
         Some(SimAction::Move { rank }) => vec![AnchorId::MoveButton, AnchorId::HeroRank(rank)],
         Some(SimAction::Pass) => vec![AnchorId::PassButton],
         Some(SimAction::Retreat) => vec![AnchorId::RetreatButton],
-        // One click on the inventory slot; its registry position is
-        // verified only for slots 1-4, so no badge is drawn (and no click
-        // is possible) for slots 5-16.
+        // One click on the inventory slot, then a click on the hero for an
+        // item that is used on a chosen hero (D-077). The inventory
+        // anchors are not verified in combat, so no badge is drawn (and no
+        // click is possible) until they are measured.
         // No usable stack (or an unaddressable slot): no anchor, never a
         // guessed slot.
-        Some(SimAction::UseItem { item }) => dd_sim::items::first_slot(s, item)
+        Some(SimAction::UseItem { item }) => dd_sim::items::first_slot(c, s, item)
             .and_then(|slot| u8::try_from(slot + 1).ok())
-            .map(|n| vec![AnchorId::InventorySlot(n)])
+            .map(|n| {
+                let mut v = vec![AnchorId::InventorySlot(n)];
+                if let Some(h) = dd_sim::items::target_slot(c, s, item) {
+                    v.push(AnchorId::HeroRank(s.rank_of(h)));
+                }
+                v
+            })
             .unwrap_or_default(),
         None => Vec::new(),
     }
