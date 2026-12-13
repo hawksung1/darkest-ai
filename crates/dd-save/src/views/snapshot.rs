@@ -212,6 +212,9 @@ pub struct SnapshotHero {
     pub quirks: Vec<String>,
     /// Ids of the equipped trinkets from the roster.
     pub trinkets: Vec<String>,
+    /// `resolveXp` from the roster (the level follows from the game's
+    /// table; see `dd_sim::rules::resolve_level_from_xp`).
+    pub resolve_xp: Option<i32>,
     /// `affliction_type_id` from the roster when not empty (`fearful`, ...).
     pub affliction: Option<String>,
     /// `virtue_type_id` from the roster when not empty (`stalwart`, ...).
@@ -360,6 +363,7 @@ impl BattleSnapshot {
                         trinkets: hero
                             .map(|h| h.trinket_ids().into_iter().map(str::to_owned).collect())
                             .unwrap_or_default(),
+                        resolve_xp: hero.and_then(|h| h.resolve_xp()),
                         affliction: hero
                             .and_then(|h| h.affliction_type_id())
                             .filter(|s| !s.is_empty())
@@ -541,6 +545,7 @@ mod tests {
             armour_rank: Some(0),
             quirks: Vec::new(),
             trinkets: Vec::new(),
+            resolve_xp: None,
             affliction: None,
             virtue: None,
             combat_skills: Vec::new(),

@@ -128,6 +128,11 @@ pub struct SimRules {
     pub miss_streak_bonus: f32,
     /// Hero crit damage multiplier on max damage [data, wiki fallback].
     pub hero_crit_mult: f32,
+    /// Resistance gained per resolve level (stun, blight, bleed, move,
+    /// debuff; not disease or death blow) [wiki W-Resolve: 0.10; the game
+    /// data file that holds it is not located, so the install is not read
+    /// for it; unverified against the game].
+    pub resolve_resist_per_level: f32,
     /// Monster crit damage multiplier [data, wiki fallback].
     pub monster_crit_mult: f32,
     /// Protection cap [unverified: the wiki glossary only hints at 80%].
@@ -227,6 +232,7 @@ impl SimRules {
             hit_ceiling: 1.0,
             miss_streak_bonus: 0.0,
             hero_crit_mult: 1.5,
+            resolve_resist_per_level: 0.10,
             monster_crit_mult: 1.5,
             prot_cap: 0.8,
             damage_rounding: DamageRounding::Nearest,
@@ -473,5 +479,44 @@ impl SimRules {
 impl Default for SimRules {
     fn default() -> Self {
         Self::fallback()
+    }
+}
+
+/// Resolve level (0-6) of a hero from its `resolveXp`, by the wiki's total
+/// XP table [wiki W-Resolve: Radiant 2/7/13/21/29/40, Darkest and Stygian
+/// 2/8/14/24/36/48 for levels 1-6; whether the save stores the same total
+/// is unverified]. `game_mode` is the profile's `game_mode` word; `None`
+/// for an unknown mode (no guess), a negative XP, or an unreadable value.
+pub fn resolve_level_from_xp(xp: Option<i32>, game_mode: Option<&str>) -> Option<u8> {
+    const RADIANT: [i32; 6] = [2, 7, 13, 21, 29, 40];
+    const DARKEST: [i32; 6] = [2, 8, 14, 24, 36, 48];
+    let table = match game_mode? {
+        "radiant" => &RADIANT,
+        // Bloodmoon is read like Stygian [unverified].
+        "darkest" | "new_game_plus" | "bloodmoon" => &DARKEST,
+        _ => return None,
+    };
+    let xp = xp?;
+    if xp < 0 {
+        return None;
+    }
+    Some(table.iter().filter(|&&t| xp >= t).count() as u8)
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::resolve_level_from_xp as lvl;
+
+    #[test]
+    fn levels_follow_the_table_and_unknowns_stay_none() {
+        assert_eq!(lvl(Some(0), Some("darkest")), Some(0));
+        assert_eq!(lvl(Some(7), Some("darkest")), Some(1));
+        assert_eq!(lvl(Some(7), Some("radiant")), Some(2));
+        assert_eq!(lvl(Some(48), Some("bloodmoon")), Some(6));
+        assert_eq!(lvl(Some(500), Some("new_game_plus")), Some(6));
+        assert_eq!(lvl(Some(5), None), None);
+        assert_eq!(lvl(Some(5), Some("mystery")), None);
+        assert_eq!(lvl(None, Some("darkest")), None);
+        assert_eq!(lvl(Some(-1), Some("darkest")), None);
     }
 }

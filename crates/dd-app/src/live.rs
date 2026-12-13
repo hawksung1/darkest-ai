@@ -167,9 +167,11 @@ pub struct LiveState {
 /// A hero's maximum HP from the class/armour `base`: the max HP
 /// multipliers of its quirks and diseases (rule `always`, and rules the
 /// save can decide: `no_trinkets`), of its affliction or virtue (trait
-/// library) and of the save's own `max_hp` buffs (see
-/// [`dd_save::views::SnapshotHero::effective_max_hp`]). Trinkets are not
-/// resolved (the data loader skips `trinkets/`); see `LiveState::omitted`.
+/// library), of the save's own `max_hp` buffs (see
+/// [`dd_save::views::SnapshotHero::effective_max_hp`]) and of its equipped
+/// trinkets. A trinket the data does not resolve (unknown id, class
+/// restriction, unmodelled buff) adds nothing and is reported in
+/// `LiveState::omitted`.
 pub fn effective_max_hp(c: &Content, h: &dd_save::views::SnapshotHero, base: f32) -> i16 {
     let quirks = h.quirks.iter().map(String::as_str);
     let facts = HeroRuleFacts {
@@ -177,8 +179,18 @@ pub fn effective_max_hp(c: &Content, h: &dd_save::views::SnapshotHero, base: f32
     };
     let (ruled, _) = c.quirks_ruled_max_hp(quirks.clone(), facts);
     let traits: f32 = hero_traits(c, h).map(|t| t.max_hp).sum();
-    let mult = c.quirks_max_hp_multiplier(quirks) + ruled + traits;
+    let trinkets = hero_trinkets(c, h).max_hp;
+    let mult = c.quirks_max_hp_multiplier(quirks) + ruled + traits + trinkets;
     h.effective_max_hp(base, mult).min(f32::from(i16::MAX)) as i16
+}
+
+/// What the hero's equipped trinkets do (unknown ids and class
+/// restrictions are in `unresolved`).
+fn hero_trinkets(c: &Content, h: &dd_save::views::SnapshotHero) -> dd_sim::content::TrinketEffects {
+    c.trinket_effects(
+        h.class_id.as_deref().unwrap_or(""),
+        h.trinkets.iter().map(String::as_str),
+    )
 }
 
 /// The hero's affliction and virtue as compiled traits (unknown ids are
@@ -242,6 +254,7 @@ pub fn battle_state_with(
         return Err(format!("{} heroes in the party", snap.heroes.len()));
     }
     let mut heroes = Vec::new();
+    let mut heroes_have_level = false;
     for h in &snap.heroes {
         let class = h
             .class_id
@@ -276,6 +289,8 @@ pub fn battle_state_with(
             let lvl = u8::try_from(lvl).map_err(|_| format!("skill {id} level {lvl}"))?;
             skills.push((id.clone(), lvl));
         }
+        let level = dd_sim::rules::resolve_level_from_xp(h.resolve_xp, snap.game_mode.as_deref());
+        heroes_have_level |= level.is_some();
         heroes.push(HeroSpec {
             class,
             weapon_level,
@@ -283,6 +298,8 @@ pub fn battle_state_with(
             skills,
             hp: Some(hp_i16(hp)),
             stress: stress.round().clamp(0.0, f32::from(i16::MAX)) as i16,
+            trinkets: h.trinkets.clone(),
+            level,
         });
     }
     // Enemies still in the fight (positive hp), list order = rank order.
@@ -331,7 +348,15 @@ pub fn battle_state_with(
         // as present only, so the simulator does not catch and apply them a
         // second time; their non-HP effects (damage, resistances, ...) are
         // not applied in the simulation.
-        let base = f32::from(s.max_hp[spec_slot]);
+        // The compiled maximum already includes the trinkets' share, so the
+        // base is the armour value (`effective_max_hp` adds it again).
+        let base = h
+            .class_id
+            .as_deref()
+            .zip(h.armour_rank)
+            .and_then(|(cl, a)| c.hero_armour_hp(cl, u8::try_from(a).ok()?))
+            .map(f32::from)
+            .ok_or_else(|| format!("hero {} armour hit points unreadable", h.index))?;
         let max = effective_max_hp(c, h, base);
         s.max_hp[spec_slot] = max;
         if let Some(hp) = h.hp {
@@ -437,8 +462,13 @@ pub fn battle_state_with(
     {
         omitted.insert(0, "active buffs present");
     }
-    if snap.heroes.iter().any(|h| !h.trinkets.is_empty()) {
-        // Trinket stats (max HP included) are not in the loaded data.
+    if snap
+        .heroes
+        .iter()
+        .any(|h| !hero_trinkets(c, h).unresolved.is_empty())
+    {
+        // A trinket the data does not resolve (not loaded, unknown id,
+        // class restriction, buff the simulator cannot model).
         omitted.push("trinkets");
     }
     let facts = |h: &dd_save::views::SnapshotHero| HeroRuleFacts {
@@ -484,11 +514,21 @@ pub fn battle_state_with(
         // Affliction act-outs (refusing orders, stress to others, ...).
         omitted.push("affliction act-outs");
     }
+    if s.buffs_dropped > 0 {
+        // A full buff list dropped some whole-battle buffs.
+        omitted.push("buffs dropped (full buff slots)");
+    }
+    let mut approximated = compiled.report.approximated;
+    if heroes_have_level {
+        approximated.push(
+            "hero level from the wiki XP table (Bloodmoon read as Stygian) [unverified]".into(),
+        );
+    }
     Ok(LiveState {
         state: s,
         omitted,
         unsupported: compiled.report.unsupported,
-        approximated: compiled.report.approximated,
+        approximated,
     })
 }
 
@@ -1329,7 +1369,30 @@ pub struct ScreenCheck {
 /// rounds hp for display.
 pub const HP_TOLERANCE: f32 = 0.08;
 
+/// The hero's maximum HP for the screen/save agreement check (which feeds
+/// the click gate). `None` when anything that changes the maximum cannot be
+/// resolved: an unresolved trinket, a quirk max HP buff under a rule the
+/// save cannot decide, or an unknown affliction/virtue id. The check then
+/// has no value for the hero and fails closed (party mismatch).
 fn hero_max_hp(c: &Content, h: &dd_save::views::SnapshotHero) -> Option<f32> {
+    if !hero_trinkets(c, h).unresolved.is_empty() {
+        return None;
+    }
+    let facts = HeroRuleFacts {
+        has_trinkets: !h.trinkets.is_empty(),
+    };
+    if c.quirks_ruled_max_hp(h.quirks.iter().map(String::as_str), facts)
+        .1
+    {
+        return None;
+    }
+    if h.affliction
+        .iter()
+        .chain(h.virtue.iter())
+        .any(|id| !c.traits.contains_key(id))
+    {
+        return None;
+    }
     let class = c.hero(h.class_id.as_deref()?)?;
     let lvl = usize::try_from(h.armour_rank?).ok()?;
     let a = c.heroes[class as usize]
@@ -1353,7 +1416,9 @@ pub fn screen_vs_save(c: &Content, snap: &BattleSnapshot, r: &ScreenRead) -> Scr
     };
     for (i, h) in snap.heroes.iter().enumerate().take(4) {
         if let (Some(fill), Some(hp), Some(max)) = (r.hero_hp[i], h.hp, hero_max_hp(c, h)) {
-            let save = (hp / max).clamp(0.0, 1.0);
+            // No upper clamp: a save HP above the computed maximum is a
+            // mismatch against any bar (fill is at most 1).
+            let save = (hp / max).max(0.0);
             out.hp.push((format!("hero_{}", i + 1), fill, save));
         }
     }
@@ -1365,7 +1430,7 @@ pub fn screen_vs_save(c: &Content, snap: &BattleSnapshot, r: &ScreenRead) -> Scr
             .and_then(|m| c.monsters[m as usize].hp)
             .map(|b| enemy_max_hp(b, c.monster_max_hp_modifier(snap.game_mode.as_deref())));
         if let (Some(fill), Some(hp), Some(max)) = (r.enemy_hp[i], e.hp, max) {
-            let save = (hp / f32::from(max)).clamp(0.0, 1.0);
+            let save = (hp / f32::from(max)).max(0.0);
             out.hp.push((format!("enemy_{}", i + 1), fill, save));
         }
     }

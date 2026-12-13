@@ -562,6 +562,8 @@ pub struct Content {
     /// [`Content::from_game_data`] (the loader skips `modes/`); the caller
     /// fills it from `dd_data::mode_monster_max_hp_modifiers`.
     pub mode_monster_max_hp: BTreeMap<String, f32>,
+    /// Trinkets by id (empty when the install has no readable `trinkets/`).
+    pub trinkets: BTreeMap<String, TrinketDef>,
 }
 
 /// A max HP multiplier that applies only under a buff rule.
@@ -581,6 +583,35 @@ pub struct HeroRuleFacts {
     /// Whether the hero has trinkets equipped (`no_trinkets` holds when
     /// false).
     pub has_trinkets: bool,
+}
+
+/// A compiled trinket (`trinkets/*.json` + the buff library).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrinketDef {
+    /// Trinket id.
+    pub id: String,
+    /// Classes that may equip it (empty = any).
+    pub classes: Vec<String>,
+    /// `rarity` as written in the data.
+    pub rarity: Option<String>,
+    /// Summed max HP multiplier of its always-active buffs.
+    pub max_hp: f32,
+    /// Its other buffs the simulator models (whole battle).
+    pub deltas: Vec<BuffDelta>,
+    /// Its buffs the simulator does not model or cannot find (ids).
+    pub unmodelled: Vec<String>,
+}
+
+/// What a hero's equipped trinkets do in the simulator.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TrinketEffects {
+    /// Summed max HP multiplier.
+    pub max_hp: f32,
+    /// Stat changes for the whole battle.
+    pub deltas: Vec<BuffDelta>,
+    /// Reasons the trinkets are not fully resolved (unknown id, class
+    /// restriction, unmodelled buff); empty = fully resolved.
+    pub unresolved: Vec<String>,
 }
 
 /// A compiled overstress trait (`shared/trait/trait_library.json`).
@@ -712,6 +743,7 @@ impl Content {
         b.diseases = b.compile_diseases();
         let (quirk_max_hp, quirk_max_hp_rules) = b.compile_quirk_max_hp();
         let traits = b.compile_traits();
+        let trinkets = b.compile_trinkets();
         let heroes: Vec<HeroDef> = data.heroes.values().map(|h| b.hero(h)).collect();
         let monsters: Vec<MonsterDef> = data.monsters.values().map(|m| b.monster(m)).collect();
         let has_auras = monsters.iter().any(|m| !m.aura.is_empty());
@@ -739,7 +771,53 @@ impl Content {
             quirk_max_hp_rules,
             traits,
             mode_monster_max_hp: BTreeMap::new(),
+            trinkets,
         }
+    }
+
+    /// What the given equipped trinkets do for a hero of `class`. Nothing is
+    /// guessed: an unknown id, a class restriction the hero violates (the
+    /// trinket is then not applied) and a buff the simulator cannot model
+    /// are listed in [`TrinketEffects::unresolved`].
+    pub fn trinket_effects<'t>(
+        &self,
+        class: &str,
+        ids: impl IntoIterator<Item = &'t str>,
+    ) -> TrinketEffects {
+        let mut out = TrinketEffects::default();
+        for id in ids {
+            let Some(t) = self.trinkets.get(id) else {
+                out.unresolved.push(format!("{id}: unknown trinket"));
+                continue;
+            };
+            if !t.classes.is_empty() && !t.classes.iter().any(|c| c == class) {
+                out.unresolved
+                    .push(format!("{id}: class restriction excludes {class}"));
+                continue;
+            }
+            if !t.max_hp.is_finite() {
+                out.unresolved
+                    .push(format!("{id}: max HP multiplier not finite"));
+                continue;
+            }
+            out.max_hp += t.max_hp;
+            out.deltas.extend(t.deltas.iter().copied());
+            for b in &t.unmodelled {
+                out.unresolved.push(format!("{id}: buff {b} not modelled"));
+            }
+        }
+        out
+    }
+
+    /// Armour hit points of a class at an armour level (the base of a
+    /// hero's maximum HP).
+    pub fn hero_armour_hp(&self, class: &str, armour_level: u8) -> Option<i16> {
+        let def = self.heroes.get(*self.hero_index.get(class)? as usize)?;
+        def.armours
+            .get(armour_level as usize)
+            .copied()
+            .flatten()
+            .map(|a| a.hp)
     }
 
     /// Looks up a hero class.
@@ -896,6 +974,41 @@ impl Builder<'_> {
             }
         }
         (out, ruled)
+    }
+
+    /// Trinkets: always-active buffs become stat changes; a max HP buff
+    /// under any other rule, a stat the simulator does not model, a rule it
+    /// cannot evaluate (hp thresholds, light, ...) or a buff id missing from
+    /// the buff library goes to `unmodelled`.
+    fn compile_trinkets(&self) -> BTreeMap<String, TrinketDef> {
+        let mut out = BTreeMap::new();
+        for t in self.data.trinkets.values() {
+            let mut d = TrinketDef {
+                id: t.id.clone(),
+                classes: t.hero_class_requirements.clone(),
+                rarity: t.rarity.clone(),
+                ..TrinketDef::default()
+            };
+            // A list the loader could not read is unknown, not empty.
+            for k in &t.unreadable {
+                d.unmodelled.push(format!("<unreadable {k}>"));
+            }
+            for id in &t.buffs {
+                let Some(b) = self.data.buffs.get(id) else {
+                    d.unmodelled.push(id.clone());
+                    continue;
+                };
+                match buff_delta(b) {
+                    Some(x) if x.stat == StatKind::MaxHp && x.stress_above.is_none() => {
+                        d.max_hp += x.amount;
+                    }
+                    Some(x) if x.stat != StatKind::MaxHp => d.deltas.push(x),
+                    _ => d.unmodelled.push(id.clone()),
+                }
+            }
+            out.insert(t.id.clone(), d);
+        }
+        out
     }
 
     /// Overstress traits. A buff under the trait's own rule (`virtued` for

@@ -35,6 +35,7 @@ fn hero(index: usize, guid: i32, class: &str, skills: &[&str], hp: f32, init: f3
         armour_rank: Some(0),
         quirks: Vec::new(),
         trinkets: Vec::new(),
+        resolve_xp: None,
         affliction: None,
         virtue: None,
         combat_skills: skills.iter().map(|s| ((*s).to_owned(), Some(0))).collect(),
@@ -706,7 +707,10 @@ fn hp_content() -> Content {
      {"id": "syn_def_up", "stat_type": "combat_stat_add", "stat_sub_type": "defense_rating", "amount": 0.1, "rule_type": "always"},
      {"id": "syn_poison_chance", "stat_type": "poison_chance", "stat_sub_type": "", "amount": 0.1, "rule_type": "always"},
      {"id": "syn_stun_up", "stat_type": "resistance", "stat_sub_type": "stun", "amount": 0.25, "rule_type": "always"},
-     {"id": "syn_prot_virtued", "stat_type": "combat_stat_add", "stat_sub_type": "protection_rating", "amount": 0.15, "rule_type": "virtued"}
+     {"id": "syn_prot_virtued", "stat_type": "combat_stat_add", "stat_sub_type": "protection_rating", "amount": 0.15, "rule_type": "virtued"},
+     {"id": "syn_ring_hp", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.1, "rule_type": "always"},
+     {"id": "syn_ring_acc", "stat_type": "combat_stat_add", "stat_sub_type": "attack_rating", "amount": 0.05, "rule_type": "always"},
+     {"id": "syn_locket_odd", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.3, "rule_type": "lightabove", "rule_data": {"float": 75, "string": ""}}
     ]}"#;
     for b in dd_data::buffs::parse_buffs(buffs, &mut d) {
         g.buffs.insert(b.id.clone(), b);
@@ -721,6 +725,16 @@ fn hp_content() -> Content {
     ]}"#;
     for q in dd_data::quirks::parse_quirks(quirks, &mut d) {
         g.quirks.insert(q.id.clone(), q);
+    }
+    // Invented trinkets: `syn_ring` (guard class only) +10 % max HP and +5
+    // accuracy; `syn_locket` has only a buff under a rule the simulator
+    // cannot evaluate.
+    let trinkets = r#"{"entries": [
+     {"id": "syn_ring", "buffs": ["syn_ring_hp", "syn_ring_acc"], "hero_class_requirements": ["syn_guard"], "rarity": "rare"},
+     {"id": "syn_locket", "buffs": ["syn_locket_odd"], "hero_class_requirements": [], "rarity": "common"}
+    ]}"#;
+    for t in dd_data::trinkets::parse_trinkets(trinkets, &mut d) {
+        g.trinkets.insert(t.id.clone(), t);
     }
     // Shaped like the data's `fearful` (affliction: -10 % max HP, -15 %
     // stun and trap resistance, +10 % dodge) and `stalwart` (virtue: +25 %
@@ -813,7 +827,10 @@ fn hero_max_hp_includes_quirks_and_save_buffs_like_the_game() {
         popup_button: None,
     };
     let chk = screen_vs_save(&c, &snap, &r);
-    assert_eq!(chk.hp.len(), 4);
+    // Hero 1 has `syn_lit` (max HP buff under a rule the save cannot
+    // decide): no comparison value, so the party gate fails closed for it.
+    assert_eq!(chk.hp.len(), 3);
+    assert!(chk.hp.iter().all(|(u, _, _)| u != "hero_1"));
     for (u, screen, save) in &chk.hp {
         assert!((screen - save).abs() <= 0.02, "{u}: {screen} vs {save}");
     }
@@ -847,6 +864,115 @@ fn a_disease_the_hero_has_counts_once_and_trinkets_are_reported() {
     plain.heroes[0].quirks = vec!["syn_tough".into()];
     let omitted = battle_state(&c, &plain, 1).unwrap().omitted;
     assert!(!omitted.contains(&"quirk max HP conditions"));
+}
+
+#[test]
+fn a_known_trinket_adds_its_max_hp_and_stats_and_fails_safe_otherwise() {
+    use dd_sim::content::StatKind;
+    let c = hp_content();
+    let mut snap = profile_1_shaped();
+    // The ring on the guard class (base 33, `natural` +20 % only without
+    // trinkets): 33 x 1.1 = 36.3 -> 36; the accuracy buff is in the state.
+    snap.heroes[0].trinkets = vec!["syn_ring".into()];
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[0], 36);
+    assert!(!live.omitted.contains(&"trinkets"), "{:?}", live.omitted);
+    assert!(
+        live.state.buffs[0]
+            .iter()
+            .flatten()
+            .any(|b| b.stat == StatKind::Acc
+                && (b.amount - 0.05).abs() < 1e-6
+                && b.rounds == dd_sim::state::PERMANENT)
+    );
+    // The same ring on another class: class restriction, not applied,
+    // reported.
+    let mut snap = profile_1_shaped();
+    snap.heroes[1].trinkets = vec!["syn_ring".into()];
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[1], 21);
+    assert!(live.omitted.contains(&"trinkets"));
+    // A trinket whose only buff is under an unevaluable rule: unresolved.
+    let mut snap = profile_1_shaped();
+    snap.heroes[2].trinkets = vec!["syn_locket".into()];
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    assert_eq!(live.state.max_hp[2], 20);
+    assert!(live.omitted.contains(&"trinkets"));
+    assert!(live.unsupported.iter().any(|u| u.contains("syn_locket")));
+}
+
+fn full_hp_read() -> ScreenRead {
+    ScreenRead {
+        context: Context::Combat,
+        hero_hp: [Some(1.0); 4],
+        enemy_hp: [None; 4],
+        acting_hero_rank: Some(2),
+        selected_slot: None,
+        selection_unknown: false,
+        portrait: None,
+        popup_button: None,
+    }
+}
+
+#[test]
+fn an_unresolved_trinket_has_no_screen_value_even_at_full_hp() {
+    let c = hp_content();
+    let r = full_hp_read();
+    // Resolved trinket (guard 33 x 1.1 -> 36), everyone at full HP: agrees.
+    let mut snap = profile_1_shaped();
+    snap.heroes[0].trinkets = vec!["syn_ring".into()];
+    for (h, hp) in snap.heroes.iter_mut().zip([36.0, 20.7, 19.8, 24.0]) {
+        h.hp = Some(hp);
+    }
+    let chk = screen_vs_save(&c, &snap, &r);
+    assert_eq!(chk.hp.len(), 4);
+    assert_eq!(chk.hp_mismatches, 0);
+    // The same party, one hero wearing a trinket the data cannot resolve:
+    // that hero is missing from the comparison, which the gate treats as a
+    // party mismatch (`hero_hp.len() != heroes`).
+    for id in ["syn_locket", "syn_unknown_trinket"] {
+        let mut snap2 = snap.clone();
+        snap2.heroes[2].trinkets = vec![id.into()];
+        let chk = screen_vs_save(&c, &snap2, &r);
+        assert_eq!(chk.hp.len(), 3, "{id}");
+        assert!(chk.hp.iter().all(|(u, _, _)| u != "hero_3"), "{id}");
+    }
+}
+
+#[test]
+fn a_save_hp_above_the_computed_maximum_is_a_mismatch() {
+    let c = hp_content();
+    let mut snap = profile_1_shaped();
+    snap.heroes[3].hp = Some(40.0); // the maximum resolves to 24
+    let chk = screen_vs_save(&c, &snap, &full_hp_read());
+    assert!(chk.hp_mismatches > 0, "{:?}", chk.hp);
+}
+
+#[test]
+fn hero_level_comes_from_the_save_xp_and_the_mode() {
+    let c = hp_content();
+    let mut snap = profile_1_shaped();
+    snap.game_mode = Some("darkest".into());
+    snap.heroes[0].resolve_xp = Some(14); // level 3 in the darkest table
+    snap.heroes[1].resolve_xp = None; // unreadable: level unknown
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    let base = c.heroes[c.hero("syn_guard").unwrap() as usize]
+        .resist
+        .unwrap();
+    let lvl0 = {
+        let mut s2 = snap.clone();
+        s2.heroes[0].resolve_xp = Some(0);
+        battle_state(&c, &s2, 1).unwrap().state.stats[0].resist
+    };
+    assert!((lvl0.stun - base.stun).abs() < 1e-6);
+    let r = live.state.stats[0].resist;
+    assert!((r.stun - (base.stun + 0.3)).abs() < 1e-5);
+    assert!((r.disease - base.disease).abs() < 1e-6);
+    assert!(
+        live.approximated
+            .iter()
+            .any(|a| a.contains("resolve level unknown"))
+    );
 }
 
 /// Shaped like the profile_1 party of the live run of 2026-12-13 (no real

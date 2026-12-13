@@ -1026,7 +1026,7 @@ pub fn probe(data: &GameData, opts: &ProbeOptions) -> ProbeReport {
         }
     );
 
-    let json_scopes = ["buff", "quirk", "trait", "brain", "rules"];
+    let json_scopes = ["buff", "quirk", "trait", "trinket", "brain", "rules"];
     let json_unknown: Vec<(&(String, String), usize)> = data
         .report
         .unknown_fields
@@ -1047,6 +1047,7 @@ pub fn probe(data: &GameData, opts: &ProbeOptions) -> ProbeReport {
         FileKind::Buffs,
         FileKind::Quirks,
         FileKind::Traits,
+        FileKind::Trinkets,
         FileKind::Brains,
         FileKind::Rules,
     ]

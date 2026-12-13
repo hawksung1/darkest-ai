@@ -17,6 +17,7 @@ use crate::monster::{self, Monster};
 use crate::quirks::{self, Quirk};
 use crate::rules::{self, Rules};
 use crate::traits::{self, Trait};
+use crate::trinkets::{self, Trinket};
 
 /// Environment variable naming the install directory.
 pub const INSTALL_DIR_ENV: &str = "DD_GAME_DIR";
@@ -68,6 +69,9 @@ pub struct GameData {
     pub quirks: BTreeMap<String, Quirk>,
     /// Overstress traits by id.
     pub traits: BTreeMap<String, Trait>,
+    /// Trinkets by id (`trinkets/*.json`; written against the documented
+    /// format, not yet checked on a real install [unverified]).
+    pub trinkets: BTreeMap<String, Trinket>,
     /// Monster brains by id.
     pub brains: BTreeMap<String, Brain>,
     /// `shared/rules.json`, if present and readable.
@@ -108,7 +112,6 @@ const SKIP_DIRS: &[&str] = &[
     "dungeons",
     "campaign",
     "curios",
-    "trinkets",
     "loot",
     "upgrades",
     "inventory",
@@ -184,6 +187,11 @@ pub fn load_dir_with(path: impl AsRef<Path>, opts: &LoadOptions) -> Result<GameD
             FileKind::Traits => {
                 for t in traits::parse_traits(&text, &mut diag) {
                     insert_unique(&mut data.traits, t.id.clone(), t, "trait", &mut diag);
+                }
+            }
+            FileKind::Trinkets => {
+                for t in trinkets::parse_trinkets(&text, &mut diag) {
+                    insert_unique(&mut data.trinkets, t.id.clone(), t, "trinket", &mut diag);
                 }
             }
             FileKind::Brains => {
@@ -347,6 +355,11 @@ fn classify(rel: &Path) -> Option<Found> {
     }
     if lower.ends_with(".monster_brains.json") {
         return Some(make(FileKind::Brains, name, None));
+    }
+    // `trinkets/*.entries.trinkets.json` (also under `dlc/**`); the sibling
+    // rarities, starting and sets files are not read.
+    if lower.ends_with(".entries.trinkets.json") {
+        return Some(make(FileKind::Trinkets, name, None));
     }
     if lower == "rules.json"
         && dir_name(parent).as_deref() == Some("shared")
@@ -559,6 +572,16 @@ mod tests {
             Some(FileKind::Brains)
         );
         assert_eq!(k("shared/rules.json").map(|t| t.0), Some(FileKind::Rules));
+        assert_eq!(
+            k("trinkets/base.entries.trinkets.json").map(|t| t.0),
+            Some(FileKind::Trinkets)
+        );
+        assert_eq!(
+            k("dlc/a/trinkets/x.entries.trinkets.json").map(|t| t.0),
+            Some(FileKind::Trinkets)
+        );
+        assert!(k("trinkets/base.rarities.trinkets.json").is_none());
+        assert!(k("trinkets/base.sets.trinkets.json").is_none());
         assert!(k("dlc/a/shared/rules.json").is_none());
         assert!(k("heroes/crusader/crusader.art.darkest").is_none());
         assert!(k("random/file.info.darkest").is_none());
@@ -595,6 +618,50 @@ mod tests {
         if std::env::var_os(INSTALL_DIR_ENV).is_none() {
             assert_eq!(default_install_dir(), None);
         }
+    }
+
+    #[test]
+    fn loads_trinkets_and_their_buffs_from_a_synthetic_install() {
+        let root = std::env::temp_dir().join(format!(
+            "dd-data-trinkets-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let put = |rel: &str, text: &str| {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, text).unwrap();
+        };
+        put(
+            "shared/buffs/base.buffs.json",
+            r#"{"buffs":[{"id":"syn_charm_0","stat_type":"combat_stat_add","stat_sub_type":"attack_rating","amount":0.05,"rule_type":"always"}]}"#,
+        );
+        put(
+            "trinkets/base.entries.trinkets.json",
+            r#"{"entries":[{"id":"syn_charm","buffs":["syn_charm_0","syn_gone"],"hero_class_requirements":["crusader"],"rarity":"rare"}]}"#,
+        );
+        put(
+            "trinkets/base.rarities.trinkets.json",
+            r#"{"rarities":[{"id":"rare","award_category":"universal"}]}"#,
+        );
+        put(
+            "dlc/1_x/trinkets/dlc.entries.trinkets.json",
+            r#"{"entries":[{"id":"syn_dlc","buffs":[]},{"id":"syn_charm","buffs":[]}]}"#,
+        );
+        let d = load_dir(&root).unwrap();
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(d.trinkets.len(), 2);
+        // First definition wins (base before DLC).
+        assert_eq!(d.trinkets["syn_charm"].buffs.len(), 2);
+        assert_eq!(d.trinkets["syn_charm"].rarity.as_deref(), Some("rare"));
+        assert_eq!(d.report.files[&FileKind::Trinkets], 2);
+        // The dangling check names the missing buff and nothing else.
+        let dangling = d.dangling_references();
+        assert_eq!(dangling.len(), 1, "{dangling:?}");
+        assert_eq!(dangling[0].missing, "syn_gone");
+        assert!(dangling[0].from.contains("trinket syn_charm"));
     }
 
     #[test]
