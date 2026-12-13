@@ -277,6 +277,40 @@ const EXTRA: &[Clickable] = &[
         true,
         "map_panel",
     ),
+    // Dungeon walking (docs/design/dungeon-walk.md): the map icon of the
+    // best 1-3 walk candidates. The rect is the whole map panel (the point
+    // inside it comes from a map-to-screen transform nobody has measured),
+    // so none of these is verified and none may be drawn or clicked.
+    c(
+        AnchorId::WalkMapTarget(1),
+        DungeonExplore,
+        868.0,
+        600.0,
+        430.0,
+        200.0,
+        false,
+        "walk_target_1",
+    ),
+    c(
+        AnchorId::WalkMapTarget(2),
+        DungeonExplore,
+        868.0,
+        600.0,
+        430.0,
+        200.0,
+        false,
+        "walk_target_2",
+    ),
+    c(
+        AnchorId::WalkMapTarget(3),
+        DungeonExplore,
+        868.0,
+        600.0,
+        430.0,
+        200.0,
+        false,
+        "walk_target_3",
+    ),
     // Popups and transition screens.
     c(
         AnchorId::PopupClose,
@@ -372,14 +406,59 @@ pub fn registry(context: ScreenContext) -> Vec<Clickable> {
     } else {
         context
     };
-    out.extend(
-        EXTRA
-            .iter()
-            .copied()
-            .filter(|k| k.context == want && !(context == Combat && k.id == AnchorId::MapPanel)),
-    );
+    out.extend(EXTRA.iter().copied().filter(|k| {
+        k.context == want
+            && !(context == Combat
+                && matches!(k.id, AnchorId::MapPanel | AnchorId::WalkMapTarget(_)))
+    }));
     out
 }
+
+/// The walk targets (docs/design/dungeon-walk.md), the only positions the
+/// walk action may ever click; their `verified` flags gate it.
+pub fn walk_targets() -> Vec<Clickable> {
+    registry(DungeonExplore)
+        .into_iter()
+        .filter(|k| matches!(k.id, AnchorId::WalkMapTarget(_)))
+        .collect()
+}
+
+/// A keyboard binding of the dungeon screen, as data. **No code sends keys**
+/// (the PC helpers are mouse-only, CI forbids key input); the table exists so
+/// the measurement in `docs/design/dungeon-walk.md` 6 has names to confirm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyBinding {
+    /// Stable name for logs.
+    pub name: &'static str,
+    /// Default key as the key-binding lists give it **[unverified]**.
+    pub key: &'static str,
+    pub context: ScreenContext,
+    /// Confirmed on the running game. `false` for every entry today.
+    pub verified: bool,
+}
+
+/// Keys that matter for walking: default bindings from a key-binding list
+/// (magicgameworld.com, A / D / Tab) **[unverified on the running game]**.
+pub const WALK_KEYS: &[KeyBinding] = &[
+    KeyBinding {
+        name: "walk_left",
+        key: "A",
+        context: DungeonExplore,
+        verified: false,
+    },
+    KeyBinding {
+        name: "walk_right",
+        key: "D",
+        context: DungeonExplore,
+        verified: false,
+    },
+    KeyBinding {
+        name: "toggle_map_inventory",
+        key: "Tab",
+        context: DungeonExplore,
+        verified: false,
+    },
+];
 
 /// Every clickable of every context (for the anchor set).
 pub fn all() -> Vec<Clickable> {
@@ -430,5 +509,16 @@ mod tests {
         }
         assert!(!combat.iter().any(|k| k.id == AnchorId::MapPanel));
         assert!(all().iter().any(|k| k.id == AnchorId::PopupClose));
+        // Dungeon walking: three target slots inside the map panel, none of
+        // them verified, and no key binding is claimed verified.
+        let w = walk_targets();
+        assert_eq!(w.len(), 3);
+        assert!(w.iter().all(|k| !k.verified && k.context == DungeonExplore));
+        assert!(WALK_KEYS.iter().all(|k| !k.verified));
+        assert!(
+            registry(Combat)
+                .iter()
+                .all(|k| !matches!(k.id, AnchorId::WalkMapTarget(_)))
+        );
     }
 }

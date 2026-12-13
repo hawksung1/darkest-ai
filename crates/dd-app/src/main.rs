@@ -630,6 +630,8 @@ struct Session {
     /// gate never opens (D-064 review). Plus the first battle seen.
     slot_root: Option<PathBuf>,
     first_battle_ms: Option<u128>,
+    /// Dungeon walking (docs/design/dungeon-walk.md): plan, badge, gate.
+    walk: dd_app::walk::WalkState,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -733,6 +735,7 @@ impl Session {
             party_stable_streak: 0,
             slot_root: args.save_dir.as_deref().and_then(detected_slot_root),
             first_battle_ms: None,
+            walk: dd_app::walk::WalkState::new(args.save_dir.clone()),
         })
     }
 
@@ -886,6 +889,10 @@ impl Session {
         let now = unix_ms();
         let screen = self.screen_context();
         let slot_live = self.slot_live(screen == "combat");
+        if slot_live {
+            self.walk.note_slot_live(now);
+        }
+        self.walk.tracker.update(screen, now);
         let agree = self.agree.map(|(a, at)| (a, at.elapsed().as_millis()));
         let raid_mtime = self.save.as_ref().and_then(|w| w.raid_mtime_ms);
         self.combat_streak = if screen == "combat" {
@@ -951,6 +958,18 @@ impl Session {
                 .map_or("null".into(), |(s, _)| format!("\"{s:016x}\"")),
             self.state_sig.map_or("null".into(), |(_, t)| t.to_string())
         );
+        // Dungeon walking fields (closed while the targets are unverified).
+        let walk_fields = self.walk.heartbeat_json(&dd_app::walk::WalkCtx {
+            now_ms: now,
+            uptime_ms: self.started_at.elapsed().as_millis(),
+            profile: self.profile,
+            screen_is_dungeon: screen == "dungeon_explore",
+            slot_root_detected: self.slot_root.is_some(),
+            other_slots_quiet: self.slot_root.as_deref().is_some_and(|root| {
+                dd_app::slot_quiet::other_slots_quiet(root, "profile_1", self.started_ms)
+            }),
+        });
+        let line = format!("{}{walk_fields}}}", line.trim_end_matches('}'));
         if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
         }
@@ -1147,6 +1166,28 @@ impl Session {
         self.actor_source = source;
         let key = r.key();
         self.track_state_sig(&key, unix_ms());
+        // Dungeon walking: the map is on screen, no battle. The plan comes
+        // from the map and raid saves; the badge is drawn only for verified
+        // anchors (none today), so this shows rows and notes only.
+        if r.context == screen::Context::DungeonExplore {
+            self.screen_key = Some(key);
+            self.screen = Some((r, started));
+            match self.walk.on_dungeon_frame(unix_ms()) {
+                dd_app::walk::WalkFrame::Unchanged => return false,
+                dd_app::walk::WalkFrame::Hide => {
+                    // No readable map: nothing to show over the dungeon.
+                    return std::mem::replace(&mut self.visible, false);
+                }
+                dd_app::walk::WalkFrame::Show(b) => {
+                    let (model, line) = *b;
+                    self.model = model;
+                    self.visible = true;
+                    let _ = writeln!(self.log, "{line}");
+                }
+            }
+            return true;
+        }
+        self.walk.clear();
         if self.screen_key == Some(key) {
             if let Some(s) = &mut self.screen {
                 s.1 = started;
