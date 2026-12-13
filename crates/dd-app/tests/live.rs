@@ -1547,7 +1547,11 @@ fn item_slots_beyond_the_verified_anchors_get_a_row_but_never_a_drawn_badge() {
     assert!(drawn.contains(&format!("\"{} · {}%\"", other.rank, other.pct.unwrap())));
     let set = AnchorSet::dd1_16x9();
     assert!(!set.is_verified(dd_ui::AnchorId::InventorySlot(6)));
-    assert!(set.is_verified(dd_ui::AnchorId::InventorySlot(1)));
+    // Combat: every inventory anchor is unverified (D-075 security review
+    // B1), slots 1-4 included, until E-ITEM Q5 and a combat-frame probe.
+    for n in 1..=16 {
+        assert!(!set.is_verified(dd_ui::AnchorId::InventorySlot(n)), "{n}");
+    }
     // The registry still lists the slot, with `verified: false`.
     assert!(
         dd_ui::clickables::registry(dd_ui::clickables::ScreenContext::Combat)
@@ -1675,5 +1679,44 @@ fn advice_is_recomputed_for_the_same_hero_after_an_item_use() {
     assert_ne!(
         a.ranked.iter().map(|r| r.pct).collect::<Vec<_>>(),
         b.ranked.iter().map(|r| r.pct).collect::<Vec<_>>()
+    );
+}
+
+/// B1: a torch in HUD slot 1 (save key 0) gets a ranked row with its percent
+/// but no drawn badge, and the HUD says the best click is not shown
+/// (inventory badges are off in combat until E-ITEM Q5 and a combat-frame
+/// probe; re-enabling needs a recorded measurement).
+#[test]
+fn a_torch_in_hud_slot_1_in_combat_has_a_percent_but_no_drawn_badge() {
+    let c = synthetic::content();
+    let mut snap = item_snapshot();
+    snap.torchlight = Some(0.0);
+    snap.inventory = Some(vec![stack(0, "torch", "supply", 4)]);
+    // Hero 4 at torch 0: the torch is the best action of this fight.
+    let (model, rec) = advise_live(
+        &RuleBrain::default(),
+        &c,
+        &snap,
+        Some(&screen_read(4, None)),
+        opts(),
+    );
+    let row = rec
+        .ranked
+        .iter()
+        .find(|a| a.short() == "item:torch@slot1")
+        .expect("a ranked row");
+    assert!(row.pct.is_some());
+    assert_eq!(rec.badges[0].0, "inventory_1", "{:?}", rec.badges);
+    let best = model.badges.as_ref().unwrap()[0];
+    assert_eq!(best.anchor, dd_ui::AnchorId::InventorySlot(1));
+    let label = format!("{} · {}%", best.rank, best.pct.unwrap());
+    let drawn = scene_snapshot(&model);
+    assert!(!drawn.contains(&format!("\"{label}\"")), "{label}\n{drawn}");
+    assert!(
+        model
+            .notes
+            .iter()
+            .any(|n| n.key == "live-badge-unconfirmed"),
+        "the HUD says the best click is not shown"
     );
 }

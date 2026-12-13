@@ -434,11 +434,28 @@ pub fn registry(context: ScreenContext) -> Vec<Clickable> {
     } else {
         context
     };
-    out.extend(EXTRA.iter().copied().filter(|k| {
-        k.context == want
-            && !(context == Combat
-                && matches!(k.id, AnchorId::MapPanel | AnchorId::WalkMapTarget(_)))
-    }));
+    out.extend(
+        EXTRA
+            .iter()
+            .copied()
+            .filter(|k| {
+                k.context == want
+                    && !(context == Combat
+                        && matches!(k.id, AnchorId::MapPanel | AnchorId::WalkMapTarget(_)))
+            })
+            .map(|mut k| {
+                // The inventory positions were seen in the dungeon view; in
+                // combat they are `verified: false` (so never drawn as a
+                // badge, never clicked) until E-ITEM Q5 confirms key = grid
+                // slot and a combat-frame probe confirms the positions
+                // (D-075). Re-enabling needs a recorded measurement.
+                if context == Combat && matches!(k.id, AnchorId::InventorySlot(_)) {
+                    k.context = Combat;
+                    k.verified = false;
+                }
+                k
+            }),
+    );
     out
 }
 
@@ -549,6 +566,20 @@ mod tests {
         ] {
             assert!(combat.iter().any(|k| k.id == id), "{id:?}");
         }
+        // Inventory slots 1-16 are listed in combat with the combat context
+        // and are all unverified there (D-075 security review B1); the
+        // dungeon view keeps its own measured entries.
+        let inv: Vec<_> = combat
+            .iter()
+            .filter(|k| matches!(k.id, AnchorId::InventorySlot(_)))
+            .collect();
+        assert_eq!(inv.len(), 16);
+        assert!(inv.iter().all(|k| k.context == Combat && !k.verified));
+        assert!(
+            registry(DungeonExplore)
+                .iter()
+                .any(|k| k.id == AnchorId::InventorySlot(1) && k.verified)
+        );
         assert!(!combat.iter().any(|k| k.id == AnchorId::MapPanel));
         assert!(all().iter().any(|k| k.id == AnchorId::PopupClose));
         // Dungeon walking: three target slots inside the map panel, none of

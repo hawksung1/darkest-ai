@@ -109,6 +109,9 @@ Agreement 3 of 5 (60 %); one more record was voided (a target click with no skil
 - **Memory reader with the "copies agree" rule**: 2795 MB scanned in 21.4 s; candidates per hero 29 / 3562 / 758 / 585. Only one HP change happened before play stopped (one hero 29 -> 3). No hero has yet followed the 3 HP changes the rule needs, so there is still no locate, signature re-find or memory-vs-save lag.
 - **Not verified live (still open)**: overlay hiding at battle end (c58f73b; the fight did not end); memory locate -> re-find -> lag; >= 30 turns for median/p95. All need about one more fight with the user away from the PC.
 
+## 6f. Inventory clicks in combat (D-075 security review B1/A3)
+No inventory click in combat during a play-test (the advisor draws no inventory badge there and the helpers have no inventory click path). The only exception is a deliberate E-ITEM measurement (`docs/phase0-recon.md` section 4) in `profile_1` under D-052. Re-enabling inventory badges needs the recorded results of E-ITEM Q5 and a combat-frame probe of the slot positions.
+
 ## 7. Next
 1. Re-run with the latest build: actor debounce + bar-count gate, then measure click -> correct next-hero advice; if the bracket stays unreliable, add the skill-bar portrait/name check (the acting hero's portrait is drawn left of the skill bar) as a second signal.
 2. Acting-hero detector: sample the bracket over several frames (max over 300 ms) or use the portrait/name in the skill bar; then measure click → advice end to end.

@@ -178,20 +178,20 @@ pub fn install(s: &mut BattleState, entries: &[InventoryEntry], rules: &SimRules
             ));
             continue;
         }
-        s.items[slot] = ItemStack {
-            def,
-            count: u8::try_from(e.count).unwrap_or(u8::MAX),
-        };
-        if e.count > u32::from(u8::MAX) {
+        // A stack the state cannot hold is excluded, not clamped: a clamped
+        // count would be a made-up number (rule 3).
+        let Ok(count) = u8::try_from(e.count) else {
             rep.combat_item_excluded = true;
             rep.omitted.push(format!(
-                "item {} (slot {}): stack of {} capped at {}",
+                "item {} (slot {}): stack of {} exceeds {}, excluded",
                 e.id,
                 e.slot.saturating_add(1),
                 e.count,
                 u8::MAX
             ));
-        }
+            continue;
+        };
+        s.items[slot] = ItemStack { def, count };
     }
     if s.items.iter().any(|i| i.is_some()) {
         rep.approximated.push(if rules.item_ends_turn {

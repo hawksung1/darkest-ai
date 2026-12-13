@@ -271,3 +271,22 @@ fn light_gain_at_torch_0_and_100_uses_the_real_format_bands() {
     assert_eq!(items::light_gain(&c, &s, 0), 0.0);
     assert_eq!(mask(&c, &s) & (1 << ITEM_BASE), 0);
 }
+
+/// A stack the state cannot hold is excluded and listed, never clamped.
+#[test]
+fn a_stack_over_255_is_excluded_not_clamped() {
+    let c = synthetic::mechanics_content();
+    let mut s = compile(&c, &synthetic::mechanics_scenarios().remove(0), false)
+        .unwrap()
+        .template;
+    let rep = items::install(
+        &mut s,
+        &[entry(0, "torch", 300), entry(1, "torch", 255)],
+        &c.rules,
+    );
+    assert!(!s.items[0].is_some(), "no made-up count of 255");
+    assert_eq!(s.items[1].count, 255);
+    assert_eq!(rep.omitted.len(), 1);
+    assert!(rep.omitted[0].contains("300") && rep.omitted[0].contains("excluded"));
+    assert!(rep.combat_item_excluded);
+}
