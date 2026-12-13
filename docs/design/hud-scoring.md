@@ -1,6 +1,6 @@
 # HUD scoring design: what the numbers mean (v0 proposal)
 
-Date: 2026-12-13. Status: **design only, no code**. Source: user instruction of 2026-12-13, recorded as D-068 in `docs/decision-log.md`. Supersedes two parts of `docs/design/dd-hud.md` (see section 11): "headline = best row = best badge" (5.4) and "every number is P(win the fight | action)" (5.4).
+Date: 2026-12-13. Status: **design only, no code**. Source: user instruction of 2026-12-13, recorded as D-068 in `docs/decision-log.md`; the one-engine and badge-before-click directions of the same day are D-070. Supersedes two parts of `docs/design/dd-hud.md` (see section 11): "headline = best row = best badge" (5.4) and "every number is P(win the fight | action)" (5.4).
 Tags: **[user]** stated by the user; **[design]** our proposal, needs review; **[verified]** checked in the repo on this date; **[unverified]** unknown or to be measured. Every weight or threshold below is a placeholder, not a tuned value.
 
 ## 1. What the user asked for [user]
@@ -77,6 +77,17 @@ Rough scope (effort not estimated [unverified]): items 1-4 are the expedition si
 - Where: a field of the HUD options next to `OverlayOptions`/`LayoutOptions` [design]; CLI flag `--headline both|expedition|campaign` for `dd-advisor` and `dd-hud-demo`; the F11 settings window (dd-hud section 6, not built [verified]) gets it when it exists. Persistence format and location of a settings file: [unverified] (no settings file found in the HUD design; to decide with the settings window).
 - Layout sanitization (dd-hud 4): an unknown value falls back to `both`.
 
+## 8a. One engine, two modes; badge-before-click invariant (D-070, user instruction 2026-12-13)
+**One engine [user].** As in spire-advisor there is one decision engine. Auto-play is its full capability on every screen (combat, dungeon, popups, town, campaign). Advice mode is the same engine with clicking switched off: it only shows the numbers and the player clicks. The mode setting is therefore only `advise` vs `auto-play` (a toggle like spire-advisor's F10; D-058 already maps F10 to auto-play [verified `docs/design/dd-hud.md` 6]). The numbers shown (action percents, headline) are **identical in both modes**: same estimator, same seed, same values; auto-play never uses a number the player could not see.
+**Safety gates belong to the actuator, not to a separate product.** ConfirmGate, the emergency stop (`Pause`, `Ctrl+Break`, `Ctrl+Shift+Backspace`), the spare-slot/`profile_0` rules (CLAUDE.md rule 1, D-052, D-061..D-067) and the hardware-gesture rule are conditions the *Actuator* checks before it sends input ([verified] `dd_ui::control`, dd-hud section 8); the engine and HUD do not know about them. Advice mode has no actuator, so the gates are idle there. Existing `Single step` (F9, dd-hud 6) and `Stopped` are states of the actuator (how much it may do without a confirmation, and a latched stop), not extra modes of the numbers; whether the single-step state stays user-visible next to the two-value setting is open (section 12).
+
+**Hard invariant [user rule 2026-12-13]: every click, on every screen (combat, popup, dungeon map, town, prep), has its percentage displayed before the click.**
+- Definition of "displayed": the frame containing the badge **with its number** for exactly that click target (for a two-click action, the click about to be sent) has been presented on screen and has stayed for at least the minimum dwell. The mechanism exists for confirmations: `Gate::mark_shown` called by the renderer after the frame is presented, `MIN_CONFIRM_DWELL` (300 ms) [verified `crates/dd-ui/src/control/`]. The idea is extended: the renderer reports the ids and numbers of the badges of each presented frame; the actuator may click a target only when the latest reported frame contains that target's badge, the number equals the number of the advice record the click comes from, the frame is for the current state version, and the dwell has elapsed. Badge dwell: reuse 300 ms unless the head sets another [design, open].
+- **Fail closed:** no badge rendered (overlay hidden, game not in front, unverified or uncalibrated anchor, failed present, frame older than the state version, number mismatch, dwell not elapsed) means **no click**. The actuator reports "not shown" and does not retry with a different target. Unverified anchors are never drawn (dd-hud 5.1), therefore never clicked; today that excludes enemy ranks 3-4, retreat, inventory 5-16 and trinkets.
+- **Readability cap vs invariant:** the "at most 3 badges" cap (dd-hud 5.1/5.2) stays as a readability limit only; the action about to be clicked is always among the shown badges (if it is not one of the top 3, its badge is drawn in addition or in place of the third and marked as the pending click).
+- Screens the engine does not score yet (dungeon map, town, prep: they need the non-combat Brain, section 6) have no percents, so auto-play has **nothing it may click** there until phase 2. That is the intended fail-closed result.
+- The number on the badge is the logged advice value (`advice.jsonl` row of that decision), not a recomputation; a click without a logged advice value is refused.
+
 ## 9. i18n keys
 Source catalog `crates/dd-ui/locales/en/hud.ftl`; Korean `locales/ko/hud.ftl` is a 7-key stub today [verified]. Rule: no string in either catalog contains "fight"/"전투" as a score label; Korean uses "승률" for probabilities of success and "확률" for the action percent.
 
@@ -108,10 +119,11 @@ Existing keys to retire from the display (kept in the catalog until the code sto
 8. **i18n**: all keys of section 9 exist in en; ko has them; no ko or en catalog value used as a score label contains "fight" or "전투"; goldens re-rendered in ko with the fallback font for at least one scene.
 9. **Goldens**: `crates/dd-ui/tests/golden/*.scene.txt` and `crates/dd-app/tests/golden/step_a_*`/`step_b_*` change (labels, percents, near-tie note, two-number headline); each changed golden is reviewed by hand, never regenerated blindly.
 10. **Calibration of the proxy** (later, needs recorded play): do top-ranked actions agree with the outcomes of the real runs better than the old fight-local rule? No claim until measured [unverified].
+11. **Invariants for clicks** (D-070): (a) every click the actuator sends is preceded by a presented frame whose badge list contains the click's target with a number equal to the advice record's value, dwell elapsed (property test over recorded and random decisions, with a fake actuator and the real gate); (b) fail closed: for each of hidden overlay, unverified anchor, number mismatch, stale state version, dwell too short, failed present, the click is refused and logged; (c) the badge cap never drops the pending click's badge; (d) advice and auto-play modes produce identical numbers and scenes for the same state and seed; (e) no actuator path exists on screens without percents.
 
 ## 11. Relation to existing docs
 - `docs/design/dd-hud.md` 5, 5.1, 5.4: statements about "win probability per scope", "headline = best row = best badge", "every number is P(win the fight | action)", and the HP-lost saturation display are **superseded** by this document; the old text stays as history, with a pointer note added there. Unchanged: top-3 badges, one badge per action, trust rules, anchors, click flow structure (only the number on a badge changes meaning, section 4 step 7), "uncalibrated" badge, interval display conventions.
-- Decision: D-068 (`docs/decision-log.md`).
+- Decisions: D-068 and D-070 (`docs/decision-log.md`). D-069 was taken by the start-up slot binding design on another branch.
 - `docs/design/dd-sim.md`: the fidelity ledger rows for stress, afflictions and heart attacks decide how far phase 1 can be trusted; phase 2 adds a dungeon-layer section there.
 
 ## 12. Open questions [unverified]
@@ -124,4 +136,5 @@ Existing keys to retire from the display (kept in the catalog until the code sto
 7. **Stress valuation without affliction behaviour** (ledger X): is a constant cost per affliction acceptable until the behaviour is simulated, and what is the heart-attack stress after the attack (150 is one forum claim)?
 8. **Headline for the dungeon**: counted as "clear" when the party finishes the dungeon objective alive, or when no hero dies? The campaign "clear" follows D-057 (hardest mode with the story DLCs); the exact end condition is not defined in the repo yet.
 9. **Cost**: the bootstrap and per-rollout storage versus the 3 s latency goal (not met today, click to advice 3-12 s bounded by the game [verified] HANDOFF).
+11. **Mode setting vs existing states**: is `Single step` (F9) kept as a visible actuator state under the two-value setting `advise`/`auto-play`? Badge dwell: 300 ms as for confirmations, or different?
 10. **Dungeon/town screens**: percents there need the non-combat Brain; until then those screens show no percents (current behaviour: no advice outside battles).
