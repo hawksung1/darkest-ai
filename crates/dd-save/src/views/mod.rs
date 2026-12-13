@@ -45,8 +45,10 @@ pub use raid::{
 };
 pub use roster::{HeroView, PartyMember, QuirkView, RosterView, party_heroes};
 pub use snapshot::{
-    BattleSnapshot, InitiativeSlot, SnapshotBuff, SnapshotEnemy, SnapshotHero, SnapshotIssue,
-    SnapshotItem, SnapshotStatus, UnitKey,
+    BattleSnapshot, BuffSpan, DOT_STAT_TYPES_CONFIRMED, DotKind, InitiativeSlot, STAT_TYPE_ADD,
+    STAT_TYPE_DOT_BLEED, STAT_TYPE_DOT_BLIGHT, STAT_TYPE_MULTIPLY, STAT_TYPE_RESISTANCE,
+    SnapshotBuff, SnapshotEnemy, SnapshotHero, SnapshotIssue, SnapshotItem, SnapshotStatus,
+    UnitKey,
 };
 pub use upgrades::{LoadingScreenView, UpgradeEntry, UpgradesView};
 pub use walk::{AreaKind, WalkArea, WalkIssue, WalkLink, WalkPosition, WalkSnapshot, WalkTile};

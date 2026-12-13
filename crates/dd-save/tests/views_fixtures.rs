@@ -334,3 +334,141 @@ fn raid_inventory_stacks_keep_their_slot_key_and_reach_the_snapshot() {
     }
     assert!(seen > 0, "no fixture has an inventory");
 }
+
+/// Hero effects in a party snapshot, from the upstream fixture of build 21142+
+/// (`otherFiles`: raid and roster of the same moment, party = occultist 54 and
+/// houndmaster 55). The expected entries were read off the decoded fixture; what
+/// they MEAN in the game is only partly settled (see the assertions' comments).
+#[test]
+fn party_hero_buff_group_reaches_the_snapshot_with_its_effect_shapes() {
+    use dd_save::views::{BattleSnapshot, BuffSpan, DotKind, SnapshotBuff};
+    let raid_doc = common::fixture("otherFiles", "persist.raid.json");
+    let roster_doc = common::fixture("otherFiles", "persist.roster.json");
+    let raid = RaidView::new(&raid_doc).unwrap();
+    let roster = RosterView::new(&roster_doc).unwrap();
+    let snap = BattleSnapshot::new(&raid, Some(&roster));
+    assert_eq!(snap.heroes.len(), 2);
+    // The block exists for both, so an empty list would mean "no buffs".
+    assert!(snap.heroes.iter().all(|h| h.buffs_read));
+
+    // Hero 54 carries only estate (district) entries: none is a stat the
+    // library names with a number settled here.
+    let occultist = &snap.heroes[0];
+    assert_eq!(occultist.guid, 54);
+    assert!(!occultist.buffs.is_empty());
+    assert!(
+        occultist
+            .buffs
+            .iter()
+            .all(|b| b.library_stat_type().is_none() && b.dot_kind().is_none())
+    );
+
+    let hound = &snap.heroes[1];
+    assert_eq!(hound.guid, 55);
+    // Two damage-over-time entries (empty id, `before_turn`, amount 4.0,
+    // 2 ticks left, applied by another unit). Which kind is [inferred]:
+    // not confirmed, hence DOT_STAT_TYPES_CONFIRMED.
+    let dots: Vec<_> = hound
+        .buffs
+        .iter()
+        .filter(|b| b.dot_kind().is_some())
+        .collect();
+    assert_eq!(dots.len(), 2);
+    for d in &dots {
+        assert_eq!(d.dot_kind(), Some(DotKind::Bleed));
+        assert_eq!(d.amount, Some(4.0));
+        assert_eq!(d.span(), Some(BuffSpan::Rounds(2)));
+        assert_ne!(d.source_guid, Some(0));
+    }
+    const { assert!(!dd_save::views::DOT_STAT_TYPES_CONFIRMED) };
+    // A library resistance debuff, a defense debuff, a speed debuff and a
+    // district attack bonus map to library stat types.
+    let by_id = |id: &str| -> &SnapshotBuff {
+        hound
+            .buffs
+            .iter()
+            .find(|b| b.id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("no buff {id}"))
+    };
+    let jelly = by_id("JELLYFISH_BLEEDRESIST_D3");
+    assert_eq!(jelly.library_stat_type(), Some("resistance"));
+    assert_eq!(jelly.stat_sub_type.as_deref(), Some("bleed"));
+    assert_eq!(jelly.amount, Some(-0.4));
+    assert_eq!(jelly.span(), Some(BuffSpan::Rounds(1)));
+    assert!(jelly.is_unconditional());
+    let ring = by_id("districts_training_ring_1");
+    assert_eq!(ring.library_stat_type(), Some("combat_stat_add"));
+    assert_eq!(ring.stat_sub_type.as_deref(), Some("attack_rating"));
+    assert_eq!(ring.span(), Some(BuffSpan::WholeBattle));
+    let timed: Vec<_> = hound
+        .buffs
+        .iter()
+        .filter(|b| b.id.as_deref() == Some("") && b.library_stat_type().is_some())
+        .map(|b| (b.stat_sub_type.clone().unwrap(), b.span()))
+        .collect();
+    assert_eq!(timed.len(), 5, "{timed:?}");
+    assert!(
+        timed
+            .iter()
+            .all(|(_, s)| matches!(s, Some(BuffSpan::Rounds(2..=4))))
+    );
+}
+
+/// Item-applied library buffs are stored under the library id with the
+/// resistance stat type: holy water and medicinal herbs in the upstream
+/// fixtures (not necessarily in a party).
+#[test]
+fn item_buffs_are_stored_with_their_library_ids() {
+    let mut found = Vec::new();
+    for (set, wanted) in [
+        ("otherFiles", "holy_water_bleed_resist"),
+        ("otherFiles", "holy_water_blight_resist"),
+        ("profileSwitch", "medicinal_herbs_bleed_resist"),
+        ("profileSwitch", "medicinal_herbs_blight_resist"),
+    ] {
+        let doc = common::fixture(set, "persist.roster.json");
+        let roster = RosterView::new(&doc).unwrap();
+        let hit = roster
+            .heroes()
+            .iter()
+            .flat_map(|h| h.buffs())
+            .find(|b| b.id() == Some(wanted))
+            .unwrap_or_else(|| panic!("{set}: no {wanted}"));
+        assert_eq!(hit.stat_type(), Some(11), "{wanted}");
+        assert_eq!(hit.amount(), Some(0.33), "{wanted}");
+        assert_eq!(hit.rule(), Some(0), "{wanted}");
+        found.push((
+            wanted,
+            hit.stat_sub_type().map(str::to_owned),
+            hit.duration(),
+        ));
+    }
+    // Sub-types follow the library: bleed, and `poison` for blight.
+    assert_eq!(found[0].1.as_deref(), Some("bleed"));
+    assert_eq!(found[1].1.as_deref(), Some("poison"));
+    assert_eq!(found[2].1.as_deref(), Some("bleed"));
+    assert_eq!(found[3].1.as_deref(), Some("poison"));
+}
+
+/// Heroes without a roster entry (no roster given) have no readable buff
+/// group: `buffs_read` is false and an empty list is not "no buffs".
+#[test]
+fn no_roster_means_unreadable_buffs_not_empty_ones() {
+    use dd_save::views::BattleSnapshot;
+    let raid_doc = common::fixture("backgroundNames", "persist.raid.json");
+    let raid = RaidView::new(&raid_doc).unwrap();
+    let snap = BattleSnapshot::new(&raid, None);
+    assert!(!snap.heroes.is_empty());
+    assert!(
+        snap.heroes
+            .iter()
+            .all(|h| h.buffs.is_empty() && !h.buffs_read)
+    );
+    // The monsters of that fixture do carry damage-over-time shaped entries.
+    assert!(
+        snap.enemies
+            .iter()
+            .flat_map(|e| &e.buffs)
+            .any(|b| b.dot_kind().is_some())
+    );
+}

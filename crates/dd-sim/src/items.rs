@@ -110,6 +110,12 @@ pub struct ItemDef {
     pub effect: u16,
     /// Who it is used on.
     pub target: ItemTarget,
+    /// True when the item has buff operations and every one of them is a
+    /// buff-library entry (`buff_ids`), none an effect stat key. Only then
+    /// does a save that carries the item's buff show it with the library's
+    /// stat type, sub-type and amount, so "is it already active" can be
+    /// read from the save (see [`StateKnowledge::library_buff_stats`]).
+    pub buffs_from_library: bool,
     /// Modelling choices that apply whenever this item is usable.
     pub approximated: Vec<String>,
 }
@@ -121,6 +127,7 @@ impl ItemDef {
             id: TORCH_ID.into(),
             effect: NONE16,
             target: ItemTarget::None,
+            buffs_from_library: false,
             approximated: vec![format!(
                 "torch item: +{TORCH_ITEM_LIGHT} light [wiki W-Torch; the game data has no torch effect record, the gain is hard-coded in the game]"
             )],
@@ -204,14 +211,21 @@ pub struct ItemReport {
 /// already active); with that state unread the legality is unknown, so the
 /// item is excluded and reported, not offered on a guess (rule 3). The
 /// simulator itself knows everything ([`StateKnowledge::ALL`]); the live
-/// state builder reads neither dots nor buffs from the save
-/// ([`StateKnowledge::NONE`]).
+/// state builder fills in only what the save reading can show (partly true,
+/// [`StateKnowledge::NONE`] when nothing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StateKnowledge {
-    /// Bleed and blight stacks of the heroes are known.
+    /// Bleed and blight stacks of every hero are known.
     pub dots: bool,
-    /// Stat buffs and debuffs of the heroes are known.
+    /// Every stat buff and debuff of every hero is known (what an effect
+    /// stat-key buff and `clear_debuff` need).
     pub buffs: bool,
+    /// Bit set ([`StatKind::bit`]) of the stats whose active buffs on every
+    /// hero are known for the items whose buffs are buff-library entries
+    /// ([`ItemDef::buffs_from_library`]): such an item needs only the stats
+    /// it buffs, not every buff. Ignored when [`StateKnowledge::buffs`] is
+    /// set.
+    pub library_buff_stats: u32,
 }
 
 impl StateKnowledge {
@@ -219,27 +233,45 @@ impl StateKnowledge {
     pub const ALL: StateKnowledge = StateKnowledge {
         dots: true,
         buffs: true,
+        library_buff_stats: u32::MAX,
     };
-    /// Nothing known (live state from the save today).
+    /// Nothing known (a caller that reads no hero effects).
     pub const NONE: StateKnowledge = StateKnowledge {
         dots: false,
         buffs: false,
+        library_buff_stats: 0,
     };
-}
 
-/// What state an item's legality reads: `(dots, buffs)`.
-fn state_needs(c: &Content, def: &ItemDef) -> (bool, bool) {
-    if def.is_torch() {
-        return (false, false);
+    /// What the legality of `def` needs and the caller does not know (the
+    /// words for the exclusion line), or `None` when everything it reads
+    /// is known.
+    fn missing_for(&self, c: &Content, def: &ItemDef) -> Option<&'static str> {
+        if def.is_torch() {
+            return None;
+        }
+        let e = &c.effects[def.effect as usize];
+        let ops = &e.ops[..e.n_ops as usize];
+        if !self.dots
+            && ops
+                .iter()
+                .any(|o| matches!(o, Op::CureBleed | Op::CureBlight | Op::Cure))
+        {
+            return Some("the hero's bleed/blight");
+        }
+        if self.buffs {
+            return None;
+        }
+        // `clear_debuff` reads every timed debuff; an effect stat-key buff
+        // is not stored in a form the save is known to show.
+        let needs_buffs = ops.iter().any(|o| match o {
+            Op::ClearDebuff => true,
+            Op::Buff { delta, .. } => {
+                !(def.buffs_from_library && self.library_buff_stats & delta.stat.bit() != 0)
+            }
+            _ => false,
+        });
+        needs_buffs.then_some("the hero's buffs")
     }
-    let e = &c.effects[def.effect as usize];
-    let ops = &e.ops[..e.n_ops as usize];
-    (
-        ops.iter()
-            .any(|o| matches!(o, Op::CureBleed | Op::CureBlight | Op::Cure)),
-        ops.iter()
-            .any(|o| matches!(o, Op::ClearDebuff | Op::Buff { .. })),
-    )
 }
 
 /// Puts the modelled items of `entries` into the state's inventory (all
@@ -277,13 +309,7 @@ pub fn install_with(
             ));
             continue;
         };
-        let (needs_dots, needs_buffs) = state_needs(c, &c.items[def]);
-        if (needs_dots && !known.dots) || (needs_buffs && !known.buffs) {
-            let what = if needs_dots && !known.dots {
-                "the hero's bleed/blight"
-            } else {
-                "the hero's buffs"
-            };
+        if let Some(what) = known.missing_for(c, &c.items[def]) {
             rep.state_unread_excluded = true;
             rep.omitted.push(format!(
                 "item {} x{} (slot {}): whether it changes anything depends on {what}, which the save reading does not provide, excluded",

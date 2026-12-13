@@ -122,6 +122,112 @@ impl SnapshotBuff {
     }
 }
 
+/// How long a saved buff entry still lasts, read from `duration` and
+/// `duration_type` (see [`SnapshotBuff::span`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BuffSpan {
+    /// This many more owner turns (the stored remaining duration).
+    Rounds(u8),
+    /// At least until the end of this battle (`combat_end`, `quest_end`, or
+    /// a stored duration of -1).
+    WholeBattle,
+}
+
+/// The two damage-over-time kinds a saved buff entry can stand for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DotKind {
+    /// Bleed (`dotBleed`).
+    Bleed,
+    /// Blight / poison (`dotPoison`).
+    Blight,
+}
+
+/// `stat_type` of a resistance buff (`resistance`; sub-types `stun`,
+/// `bleed`, `poison` seen in the upstream saves; the others by library
+/// name).
+pub const STAT_TYPE_RESISTANCE: i32 = 11;
+/// `stat_type` of the damage-over-time entries that read as **bleed**
+/// (`duration_type` `before_turn`, empty `id`, `amount` = damage per tick).
+/// **Inferred, not confirmed**, see [`DOT_STAT_TYPES_CONFIRMED`].
+pub const STAT_TYPE_DOT_BLEED: i32 = 5;
+/// `stat_type` of the damage-over-time entries that read as **blight**
+/// (same shape as [`STAT_TYPE_DOT_BLEED`]). **Inferred, not confirmed.**
+pub const STAT_TYPE_DOT_BLIGHT: i32 = 4;
+/// Whether [`STAT_TYPE_DOT_BLEED`] / [`STAT_TYPE_DOT_BLIGHT`] are confirmed
+/// to mean bleed / blight. They are **not**: nobody has applied one known
+/// DoT in a spare slot and read the entry back (experiment E-DOT in
+/// `docs/phase0-recon.md`). The evidence is only the upstream fixtures
+/// (`docs/research/save-inspection.md` section 10): both numbers come with
+/// `before_turn`, an empty id, the damage per tick as `amount` and the
+/// applying unit as source; number 5 appears on flagellants that are their
+/// own source (self-inflicted damage is a bleed), beside a monster's bleed
+/// resistance debuff and in a mod buff named for a bleed; number 4 is then
+/// read as blight. While this is `false`, [`SnapshotBuff::dot_kind`] still
+/// classifies (for tests and the experiment), but the live state builder
+/// does not treat the hero's bleed/blight as known (CLAUDE.md rules 3 and
+/// 4). Flip it only with a recorded and reviewed measurement.
+pub const DOT_STAT_TYPES_CONFIRMED: bool = false;
+
+impl SnapshotBuff {
+    /// The buff library's `stat_type` name for the numeric `stat_type` of
+    /// the entry, for the three numbers the upstream fixtures settle
+    /// (`2` = `combat_stat_add`, `3` = `combat_stat_multiply`, `11` =
+    /// `resistance`: entries copied from the library carry the same
+    /// sub-type and amount, for example `attack_rating` 0.04 or
+    /// `holy_water_bleed_resist`). Every other number is `None`: its meaning
+    /// is not settled, so the entry is not read as a stat change.
+    pub fn library_stat_type(&self) -> Option<&'static str> {
+        match self.stat_type? {
+            STAT_TYPE_ADD => Some("combat_stat_add"),
+            STAT_TYPE_MULTIPLY => Some("combat_stat_multiply"),
+            STAT_TYPE_RESISTANCE => Some("resistance"),
+            _ => None,
+        }
+    }
+
+    /// Whether the entry applies unconditionally (`rule` 0). A conditional
+    /// entry (`rule` other than 0) or one whose rule is unreadable is not.
+    pub fn is_unconditional(&self) -> bool {
+        self.rule == Some(0)
+    }
+
+    /// How long the entry still lasts; `None` when the stored `duration` /
+    /// `duration_type` pair is not one this crate reads (unknown type, a
+    /// stored 0, a duration above 254, a missing field). `before_turn` /
+    /// `after_turn` differ in when the game ticks the counter; the sim
+    /// reads both as "owner turns left" [unverified].
+    pub fn span(&self) -> Option<BuffSpan> {
+        match self.duration_type.as_deref()? {
+            "combat_end" | "quest_end" => Some(BuffSpan::WholeBattle),
+            "after_turn" | "before_turn" | "round" => match self.duration? {
+                -1 => Some(BuffSpan::WholeBattle),
+                d @ 1..=254 => Some(BuffSpan::Rounds(d as u8)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The damage-over-time kind this entry stands for, by the inferred
+    /// numbers [`STAT_TYPE_DOT_BLEED`] / [`STAT_TYPE_DOT_BLIGHT`] (see
+    /// [`DOT_STAT_TYPES_CONFIRMED`]). Only an unconditional entry with a
+    /// `before_turn` duration and no library id counts; its `amount` is the
+    /// damage per tick and `duration` the ticks left.
+    pub fn dot_kind(&self) -> Option<DotKind> {
+        if !self.is_unconditional()
+            || self.duration_type.as_deref() != Some("before_turn")
+            || self.id.as_deref().is_some_and(|i| !i.is_empty())
+        {
+            return None;
+        }
+        match self.stat_type? {
+            STAT_TYPE_DOT_BLEED => Some(DotKind::Bleed),
+            STAT_TYPE_DOT_BLIGHT => Some(DotKind::Blight),
+            _ => None,
+        }
+    }
+}
+
 /// `stat_type` of buffs that multiply a stat (`combat_stat_multiply`): seen
 /// with `damage_low`, `damage_high` and `max_hp` sub-types only in real and
 /// upstream test saves.
@@ -198,6 +304,10 @@ pub struct SnapshotHero {
     pub performing_turn: Option<i32>,
     /// Active buffs and debuffs from the roster actor.
     pub buffs: Vec<SnapshotBuff>,
+    /// Whether the roster actor's `buff_group` block was present. When it
+    /// is `false` (no roster, no such hero, no actor, no block) an empty
+    /// `buffs` means "unreadable", not "no buffs".
+    pub buffs_read: bool,
     /// Initiative value from `battle.initiative.heroes`, if listed.
     pub initiative: Option<f32>,
     /// `is_bonus` of the initiative entry, if listed.
@@ -371,6 +481,7 @@ impl BattleSnapshot {
                         buffs: hero
                             .map(|h| h.buffs().iter().map(SnapshotBuff::from_view).collect())
                             .unwrap_or_default(),
+                        buffs_read: hero.is_some_and(|h| h.has_buff_group()),
                         initiative: init.and_then(|e| e.initiative),
                         initiative_is_bonus: init.and_then(|e| e.is_bonus),
                         in_roster: hero.is_some(),
@@ -567,6 +678,7 @@ mod tests {
             stunned: Some(0),
             performing_turn: Some(0),
             buffs,
+            buffs_read: true,
             initiative: None,
             initiative_is_bonus: None,
             in_roster: true,
@@ -609,5 +721,82 @@ mod tests {
         assert_eq!(h.effective_max_hp(20.0, 0.1), 24.0);
         assert_eq!(hero(Vec::new()).effective_max_hp(5.0, -2.0), 1.0);
         assert_eq!(hero(Vec::new()).effective_max_hp(5.0, f32::NAN), 5.0);
+    }
+
+    fn entry(stat_type: i32, dt: &str, dur: i32, id: &str, rule: i32) -> SnapshotBuff {
+        SnapshotBuff {
+            id: Some(id.into()),
+            stat_type: Some(stat_type),
+            stat_sub_type: Some(String::new()),
+            amount: Some(2.0),
+            duration: Some(dur),
+            duration_type: Some(dt.into()),
+            source_guid: Some(7),
+            rule: Some(rule),
+        }
+    }
+
+    #[test]
+    fn span_reads_only_the_pairs_it_knows() {
+        let span = |dt: &str, d: i32| entry(2, dt, d, "", 0).span();
+        assert_eq!(span("after_turn", 3), Some(BuffSpan::Rounds(3)));
+        assert_eq!(span("before_turn", 1), Some(BuffSpan::Rounds(1)));
+        assert_eq!(span("round", 254), Some(BuffSpan::Rounds(254)));
+        assert_eq!(span("after_turn", -1), Some(BuffSpan::WholeBattle));
+        assert_eq!(span("combat_end", 1), Some(BuffSpan::WholeBattle));
+        assert_eq!(span("quest_end", -1), Some(BuffSpan::WholeBattle));
+        // A stored 0, an out-of-range count and an unknown type are not read.
+        assert_eq!(span("after_turn", 0), None);
+        assert_eq!(span("after_turn", 255), None);
+        assert_eq!(span("after_turn", -2), None);
+        assert_eq!(span("someday", 3), None);
+        let mut b = entry(2, "after_turn", 3, "", 0);
+        b.duration = None;
+        assert_eq!(b.span(), None);
+        b.duration = Some(3);
+        b.duration_type = None;
+        assert_eq!(b.span(), None);
+    }
+
+    #[test]
+    fn library_stat_type_names_only_the_settled_numbers() {
+        assert_eq!(
+            entry(2, "after_turn", 1, "", 0).library_stat_type(),
+            Some("combat_stat_add")
+        );
+        assert_eq!(
+            entry(3, "after_turn", 1, "", 0).library_stat_type(),
+            Some("combat_stat_multiply")
+        );
+        assert_eq!(
+            entry(11, "after_turn", 1, "", 0).library_stat_type(),
+            Some("resistance")
+        );
+        for n in [0, 1, 4, 5, 7, 8, 12, 16, 18, 27, 30, 33, 34, 43] {
+            assert_eq!(
+                entry(n, "after_turn", 1, "", 0).library_stat_type(),
+                None,
+                "{n}"
+            );
+        }
+    }
+
+    #[test]
+    fn dot_kind_needs_the_dot_shape() {
+        let k = |n, dt: &str, id: &str, rule| entry(n, dt, 2, id, rule).dot_kind();
+        assert_eq!(k(5, "before_turn", "", 0), Some(DotKind::Bleed));
+        assert_eq!(k(4, "before_turn", "", 0), Some(DotKind::Blight));
+        // Not a DoT: another number, another timing, a library id, a rule.
+        assert_eq!(k(2, "before_turn", "", 0), None);
+        assert_eq!(k(5, "after_turn", "", 0), None);
+        assert_eq!(k(5, "before_turn", "SPD-3", 0), None);
+        assert_eq!(k(5, "before_turn", "", 14), None);
+        // An entry without an id field reads like an empty id; one whose
+        // rule is unreadable is not claimed.
+        let mut b = entry(5, "before_turn", 2, "", 0);
+        b.id = None;
+        assert_eq!(b.dot_kind(), Some(DotKind::Bleed));
+        b.rule = None;
+        assert_eq!(b.dot_kind(), None);
     }
 }
