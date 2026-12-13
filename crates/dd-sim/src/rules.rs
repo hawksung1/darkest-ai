@@ -11,6 +11,8 @@
 
 use dd_data::rules::{CritStress, Rules};
 
+use crate::stall::StallRules;
+
 /// A chance and an amount (stress rules).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ChanceAmount {
@@ -207,6 +209,9 @@ pub struct SimRules {
     /// `darkness.range_table` value columns the sim does not apply (for
     /// example `stress_chance_increase`), reported when the torch is known.
     pub light_unmodelled: [&'static str; 4],
+    /// Stall penalty numbers from `rules.json` (`stall_*` keys) and whether
+    /// the model runs; off by default, see the `stall` module [unverified].
+    pub stall: StallRules,
     /// Truncation after this many rounds [design].
     pub max_rounds: u16,
 }
@@ -254,6 +259,21 @@ impl SimRules {
             n_light_bands: 0,
             light_lowest_excluded: true,
             light_unmodelled: [""; 4],
+            stall: StallRules {
+                data_complete: false,
+                active: false,
+                stress_amount: None,
+                enemy_size_threshold: 0,
+                stress_threshold: 0,
+                summon_threshold: 0,
+                party_size_threshold: 0,
+                invalidating_threshold: 0,
+                extra_size_threshold: 0,
+                extra_amount: 0,
+                reset_threshold: 0,
+                accel_increment: 0,
+                accel_consecutive_increment: 0,
+            },
             max_rounds: 50,
         }
     }
@@ -359,6 +379,9 @@ impl SimRules {
             None => fallback.push("monster_crit_multiplier_table"),
         }
         self.read_light(r);
+        // Stall numbers are read; the model stays off until the caller turns
+        // it on (`StallRules::with_model_enabled`).
+        self.stall = StallRules::from_rules(r);
         self
     }
 
