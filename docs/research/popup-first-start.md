@@ -1,8 +1,12 @@
 # Popup already up when the advisor starts: why the gate stays closed, and a minimal proposal
 
-Status: proposal only, nothing here is implemented or accepted. It widens the
-D-073 click gate, so it needs a security review and a recorded user approval
-(rule 9) before any code. Written 2026-12-13 from a live result and the code at
+Status: the proposal of section 5 is implemented behind the flag
+`--popup-first-start` (default OFF; D-076, user decision 2026-12-13, branch
+`feature/popup-first-start`, security review pending). The head enables it only
+after the R1 experiment (`docs/phase0-recon.md` E7) is done and reviewed.
+Sections 1-4 and 6 are the original analysis (written at `8829851`); the
+blocker `game_process_changed` of section 3 is now `game_identity_unconfirmed`.
+Written 2026-12-13 from a live result and the code at
 `8829851`. Confirmed = read from code or the live heartbeat; [unverified] =
 needs the game.
 
@@ -156,3 +160,39 @@ the value of N, and whether the user runs the profile-switch experiment first
 (R1). If accepted: record the approval with a date, security review of
 `popup.rs`/`popup.ps1`/`act2.ps1`, tests for each condition (mutation table as in
 `the_gate_needs_every_condition`) and for the profile-switch scenario.
+
+## 7. As built (D-076)
+
+- Rust: `popup.rs` `FirstStartAnchor` (one `update` per heartbeat; the anchor
+  and its blockers are pure functions of the inputs, tested with mutation
+  tables) and `PopupGate.anchor_kind`; `main.rs` wires `--popup-first-start`,
+  the game identity (PID + creation time, read <= 3 s ago) and the one extra
+  `slot_quiet::other_slots_quiet(root, "profile_1", <game process creation
+  time>)` listing, which runs only with the flag on, a popup on screen and no
+  battle anchor. Names and times only; no new directory listing site.
+- Not relaxed: every D-073 condition. Differences on this path only: 15
+  heartbeats instead of 5; the raid file must be newer than the game process
+  and at most 30 min old (R2 bound); others quiet since the GAME process
+  start (not the advisor start); no battle-chain episode needed (there was no
+  battle).
+- One click per advisor run: the tracker SPENDS the anchor when it is lost for
+  any reason (popup gone, `none`/`unknown`, button or state change, identity
+  or file change) and never re-anchors in the run; `popup.ps1` additionally
+  refuses when the actions log holds a `POPUP_INTENT popup_since=<n>
+  anchor=process_save` line at or after the OS start time of the advisor
+  process (aborted tries count; read from the fixed prefix, so a free-text
+  reason cannot forge or hide it).
+- Heartbeat fields: `popup_anchor_kind` (`battle` | `process_save` | null),
+  `popup_first_start_enabled`, `popup_first_start_stable` (heartbeats in a
+  row), `popup_first_start_quiet_since_ms` (the game process creation time
+  when others were verified quiet since then, else null),
+  `popup_first_start_blockers`. `popup_anchor_ms`, `popup_game_pid` and
+  `popup_game_start_ms` now follow the active anchor kind.
+- Not mirrored in `popup.ps1`, by design: "the other slots are quiet" (this
+  helper must not list save folders; it requires the advisor's field to equal
+  the real process start time, within 2 s) and "the state signature is
+  unchanged" (the advisor's `popup_first_start_stable` carries it).
+- Residual risk, unchanged and now the reason for the flag: R1 (a profile
+  switch inside one game process that writes nothing before the popup).
+  Experiment E7 in `docs/phase0-recon.md` decides whether the path may be
+  enabled.
