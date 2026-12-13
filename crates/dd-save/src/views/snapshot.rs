@@ -193,12 +193,17 @@ impl SnapshotBuff {
 
     /// How long the entry still lasts; `None` when the stored `duration` /
     /// `duration_type` pair is not one this crate reads (unknown type, a
-    /// stored 0, a duration above 254, a missing field). `before_turn` /
+    /// stored 0 or below -1, a missing field, and for the timed types a
+    /// duration above 254; `combat_end` / `quest_end` need 1 or more, or -1).
+    /// `before_turn` /
     /// `after_turn` differ in when the game ticks the counter; the sim
     /// reads both as "owner turns left" [unverified].
     pub fn span(&self) -> Option<BuffSpan> {
         match self.duration_type.as_deref()? {
-            "combat_end" | "quest_end" => Some(BuffSpan::WholeBattle),
+            "combat_end" | "quest_end" => match self.duration? {
+                -1 | 1.. => Some(BuffSpan::WholeBattle),
+                _ => None,
+            },
             "after_turn" | "before_turn" | "round" => match self.duration? {
                 -1 => Some(BuffSpan::WholeBattle),
                 d @ 1..=254 => Some(BuffSpan::Rounds(d as u8)),
@@ -746,6 +751,9 @@ mod tests {
         assert_eq!(span("combat_end", 1), Some(BuffSpan::WholeBattle));
         assert_eq!(span("quest_end", -1), Some(BuffSpan::WholeBattle));
         // A stored 0, an out-of-range count and an unknown type are not read.
+        assert_eq!(span("combat_end", 0), None);
+        assert_eq!(span("quest_end", -2), None);
+        assert_eq!(span("combat_end", 300), Some(BuffSpan::WholeBattle));
         assert_eq!(span("after_turn", 0), None);
         assert_eq!(span("after_turn", 255), None);
         assert_eq!(span("after_turn", -2), None);

@@ -209,7 +209,7 @@ fn battle_state_copies_the_save_and_resumes_the_queue_after_the_actor() {
         [(SIDE + 2) as u8, 2, 3, (SIDE + 1) as u8, (SIDE + 3) as u8]
     );
     assert_eq!(s.queue_pos, 0);
-    assert!(live.omitted.contains(&"buffs"));
+    assert!(live.omitted.contains(&"monster buffs"));
     // Not the next actor -> refused.
     assert!(battle_state(&c, &snap, 0).is_err());
 }
@@ -1981,13 +1981,13 @@ fn a_buff_the_hero_already_has_decides_the_target_and_the_legality() {
 fn entries_that_do_not_map_are_listed_and_do_not_withdraw_the_knowledge() {
     let c = synthetic::supply_content();
     let district = || saved(12, "", 0.15, -1, "after_turn", "districts_library_1", 0);
-    // A conditional dodge entry is not evaluated: it neither counts as the
-    // active buff nor taints the stat.
-    let conditional = || saved(2, "defense_rating", 0.1, 4, "after_turn", "", 14);
+    // A conditional entry of ANOTHER stat (attack) is not evaluated and does
+    // not touch the dodge knowledge holy water needs.
+    let conditional_acc = || saved(2, "attack_rating", 0.1, 4, "after_turn", "", 14);
     let snap = effects_snapshot(
         [
             vec![district()],
-            vec![district(), conditional()],
+            vec![district(), conditional_acc()],
             vec![district()],
             vec![district()],
         ],
@@ -2006,16 +2006,21 @@ fn entries_that_do_not_map_are_listed_and_do_not_withdraw_the_knowledge() {
     assert!(
         live.effects_not_read
             .iter()
-            .any(|l| l.contains("conditional")),
+            .any(|l| l.contains("conditional") && l.contains("attack_rating")),
         "{:?}",
         live.effects_not_read
+    );
+    assert_eq!(live.item_state.library_buff_stats & StatKind::Acc.bit(), 0);
+    assert_ne!(
+        live.item_state.library_buff_stats & StatKind::Dodge.bit(),
+        0
     );
     // Nothing from those entries is in the state.
     assert!(
         live.state.buffs[1]
             .iter()
             .flatten()
-            .all(|b| b.stat != StatKind::Dodge)
+            .all(|b| b.stat != StatKind::Acc)
     );
     let (_, rec) = advise(&RuleBrain::default(), &c, &snap, opts());
     assert!(
@@ -2024,6 +2029,62 @@ fn entries_that_do_not_map_are_listed_and_do_not_withdraw_the_knowledge() {
             .any(|l| l.contains("districts_library_1"))
     );
     assert!(rec.to_json().contains("\"omitted_effects\":[\""));
+}
+
+/// QA A1 (rule 3): a conditional entry, or one whose rule is unreadable, of
+/// the stat an item buffs may or may not be active now: that stat is no
+/// longer known, so holy water is excluded rather than offered on a guess.
+#[test]
+fn a_conditional_or_rule_less_entry_of_the_items_stat_withdraws_that_stat() {
+    let c = synthetic::supply_content();
+    let conditional = saved(2, "defense_rating", 0.1, 4, "after_turn", "", 14);
+    let mut no_rule = saved(2, "defense_rating", 0.1, 4, "after_turn", "", 0);
+    no_rule.rule = None;
+    for (what, entry) in [("conditional", conditional), ("rule unreadable", no_rule)] {
+        let snap = effects_snapshot([Vec::new(), vec![entry], Vec::new(), Vec::new()], true);
+        let live = battle_state(&c, &snap, 1).expect("builds");
+        assert_eq!(
+            live.item_state.library_buff_stats & StatKind::Dodge.bit(),
+            0,
+            "{what}"
+        );
+        assert!(!offered(&c, &live, "holy_water"), "{what}");
+        assert!(listed(&live, "holy_water").is_some_and(|l| l.contains("buffs")));
+        assert!(
+            live.effects_not_read
+                .iter()
+                .any(|l| l.contains(what) && l.contains("defense_rating")),
+            "{what}: {:?}",
+            live.effects_not_read
+        );
+        // Not copied into the state either.
+        assert!(
+            live.state.buffs[1]
+                .iter()
+                .flatten()
+                .all(|b| b.stat != StatKind::Dodge)
+        );
+    }
+}
+
+/// QA A2: resistance sub-types that no fixture shows never count as known.
+#[test]
+fn resistance_stats_without_fixture_evidence_are_not_observable() {
+    let c = synthetic::supply_content();
+    let snap = effects_snapshot(none4(), true);
+    let live = battle_state(&c, &snap, 1).expect("builds");
+    let known = live.item_state.library_buff_stats;
+    for k in [
+        StatKind::ResMove,
+        StatKind::ResDeathblow,
+        StatKind::ResDebuff,
+        StatKind::ResDisease,
+    ] {
+        assert_eq!(known & k.bit(), 0, "{k:?}");
+    }
+    for k in [StatKind::ResStun, StatKind::ResBleed, StatKind::ResBlight] {
+        assert_ne!(known & k.bit(), 0, "{k:?}");
+    }
 }
 
 #[test]
@@ -2217,6 +2278,13 @@ fn hero_effects_change_the_state_hash() {
     );
     assert_ne!(state_hash(&with), state_hash(&longer));
     assert_eq!(state_hash(&with), state_hash(&with.clone()));
+    // The rule and the duration type are part of the hash too (QA A8).
+    let mut ruled = with.clone();
+    ruled.heroes[0].buffs[0].rule = Some(14);
+    assert_ne!(state_hash(&with), state_hash(&ruled));
+    let mut typed = with.clone();
+    typed.heroes[0].buffs[0].duration_type = Some("round".into());
+    assert_ne!(state_hash(&with), state_hash(&typed));
 }
 
 /// The real upstream fixture of build 21142+ (`otherFiles`, party = occultist

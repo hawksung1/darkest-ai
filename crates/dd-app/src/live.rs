@@ -304,8 +304,11 @@ pub fn inventory_entries(snap: &BattleSnapshot) -> Option<InventoryRead> {
 /// `dd_save::views::SnapshotBuff::library_stat_type`): the stats an item's
 /// library buff can be checked against. Max HP is applied through the max
 /// HP path, the stats with unsettled numbers (stress received, heal
-/// received, crit received, virtue chance) are not here.
-const SAVE_OBSERVABLE_STATS: [StatKind; 14] = [
+/// received, crit received, virtue chance) are not here, and neither are the
+/// resistances whose sub-type text no fixture shows (`debuff`, `move`,
+/// `death_blow`, `disease`; only `stun`, `bleed`, `poison` are seen): they
+/// can still enter the state by library name but never count as known.
+const SAVE_OBSERVABLE_STATS: [StatKind; 10] = [
     StatKind::Acc,
     StatKind::Dodge,
     StatKind::Prot,
@@ -316,10 +319,6 @@ const SAVE_OBSERVABLE_STATS: [StatKind; 14] = [
     StatKind::ResStun,
     StatKind::ResBlight,
     StatKind::ResBleed,
-    StatKind::ResDebuff,
-    StatKind::ResMove,
-    StatKind::ResDeathblow,
-    StatKind::ResDisease,
 ];
 
 /// What the save shows of the party's own effects (bleed/blight and buffs),
@@ -467,8 +466,17 @@ pub fn read_hero_effects(snap: &BattleSnapshot, dot_mapping_confirmed: bool) -> 
                 continue;
             }
             if !b.is_unconditional() {
+                // A conditional entry (or one whose rule is unreadable) is
+                // not evaluated, so whether this stat's buff is active now
+                // cannot be told: the stat is no longer known (rule 3).
+                stats_known &= !stat.bit();
+                let why = if b.rule.is_none() {
+                    "rule unreadable"
+                } else {
+                    "conditional (rule not evaluated)"
+                };
                 *skipped
-                    .entry(format!("{label}: conditional (rule not evaluated)"))
+                    .entry(format!("{label}: {why}, stat {sub} unknown"))
                     .or_default() += 1;
                 continue;
             }
@@ -541,6 +549,7 @@ pub fn battle_state_with(
 /// `dd_save::views::DOT_STAT_TYPES_CONFIRMED`; this exists so the confirmed
 /// path is tested and the one-line flip (after the measurement E-DOT in
 /// `docs/phase0-recon.md`) changes nothing else.
+#[doc(hidden)]
 pub fn battle_state_with_dot_mapping(
     c: &Content,
     snap: &BattleSnapshot,
@@ -804,9 +813,10 @@ pub fn battle_state_with_dot_mapping(
     s.actor = party_index as u8;
     s.outcome = Outcome::Ongoing;
     // Monsters' buffs and damage over time are never read; the heroes'
-    // damage over time only when their entry numbers are confirmed.
+    // damage over time only when their entry numbers are confirmed (hero
+    // entries not copied are "hero effects (some not read)").
     let mut omitted = vec![
-        "buffs",
+        "monster buffs",
         "monster cooldowns",
         if effects.dots_known {
             "monster bleed/blight"
@@ -1062,6 +1072,8 @@ pub fn state_hash(snap: &BattleSnapshot) -> u64 {
             eat(b.stat_sub_type.as_deref().unwrap_or("").as_bytes());
             eat(&opt_f(b.amount));
             eat(&opt_i(b.duration));
+            eat(&opt_i(b.rule));
+            eat(b.duration_type.as_deref().unwrap_or("").as_bytes());
             eat(b.id.as_deref().unwrap_or("").as_bytes());
         }
     }
