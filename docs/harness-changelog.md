@@ -2,6 +2,9 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-13 D-068 recorded: HUD scoring direction (docs only)
+- [meaning][user instruction] Action percents become "probability this is the button to press now" (sum 100 %), ranked by a whole-expedition value; the headline becomes P(clear expedition) and P(clear campaign), both "n/a" until the simulations exist. Design in `docs/design/hud-scoring.md`; pointer notes added to `docs/design/dd-hud.md` (history kept). No code, no harness behaviour changed.
+
 ## 2026-12-13 D-067 accepted: first-click raid-write check scoped to the advisor run
 - [meaning][head-approved under the user's standing delegation; user informed, may veto] The live run on build ccadf04 was blocked. The new advisor run's first click was refused: the last DONE in the actions log was `t02`, a target-only click of the previous advisor run that the game ignored, and it had no raid write after it. The head applied the user's earlier words as a general delegation: 00:08 KST "알아서 하라고" ("decide it on your own, I said") and 00:09 KST "다 허가할테니 알아서해" ("I'll permit all of it, so handle it on your own"), both recorded under D-064 for D-064 only; 01:09 KST "행동을 너가 하라고" ("you take the action, I said"), recorded under D-065.
   - Recorded as D-067: on the D-064 first-click path, the "raid write after our previous action" check counts only DONE lines at or after this advisor run's first-battle start.
