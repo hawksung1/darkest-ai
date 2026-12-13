@@ -18,6 +18,7 @@ One row per file in `docs/research/`. Status: `planned`, `in progress`, `done`. 
 | [advice-mode-playtest.md](advice-mode-playtest.md) | 2026-12-12 | Live play-test of advice mode on a spare slot: agreement, latency, overlay, bugs | partial (latest build not run live) |
 | [memory-reading.md](memory-reading.md) | 2026-12-12 | Read-only memory reader: rules, offset-free locator, fallback order, install/AV notes, measurements | tool built, not yet run live |
 | [modular-ai-architecture.md](modular-ai-architecture.md) | 2026-12-12 | One policy vs phase modules for the Brain: published evidence (NetHack, Dota, StarCraft, Slay the Spire, Pokémon, DD1 prior art), trade-offs, recommended `dd-brain` module layout and build order (D-053) | done |
+| [rules-coverage.md](rules-coverage.md) | 2026-12-13 | Matrix of every DD1 rule family vs dd-sim / advisor coverage with sources, Stygian priority and a 20-item backlog | done (several wiki pages failed to fetch; see section 1) |
 
 Related design doc (not research): [`../design/dd-sim.md`](../design/dd-sim.md) (2026-12-10) - `dd-sim` v0 design and fidelity ledger; it uses `training-speedup.md`, `prior-art-and-data-sources.md` and `darkest-format.md`.
 Related design doc (not research): [`../design/dd-hud.md`](../design/dd-hud.md) (2026-12-10) - HUD/overlay v0 (window strategy, normalized layout, software raster, i18n, hotkeys proposal, ConfirmGate interfaces); it uses `language-verification.md`.
