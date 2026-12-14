@@ -422,6 +422,15 @@ fn first_click_blockers_with_f10(
     d064
 }
 
+/// The D-064 other-slot listing (entry names and modification times only),
+/// allowed only before the D-064 exception expires (2026-12-26 00:00 KST, the
+/// same expiry as the other trial rules): at or after it nothing is listed
+/// and the answer is "not quiet", so every gate that needs it fails closed.
+fn other_slots_quiet_before_expiry(root: &Path, since_ms: u128, now_ms: u128) -> bool {
+    now_ms < FIRST_CLICK_EXPIRES_MS
+        && dd_app::slot_quiet::other_slots_quiet(root, "profile_1", since_ms)
+}
+
 /// D-064: the watched slot's parent folder, if it is the save folder of an
 /// account that Steam detection reports (canonical paths compared).
 /// Anything else (a copy, another folder) keeps the first-click gate shut.
@@ -1109,9 +1118,10 @@ impl Session {
             save_in_battle: self.save.as_ref().is_some_and(|w| w.snapshot.is_live()),
             raid_mtime_ms: raid_mtime,
             slot_root_detected: self.slot_root.is_some(),
-            other_slots_quiet: self.slot_root.as_deref().is_some_and(|root| {
-                dd_app::slot_quiet::other_slots_quiet(root, "profile_1", self.started_ms)
-            }),
+            other_slots_quiet: self
+                .slot_root
+                .as_deref()
+                .is_some_and(|root| other_slots_quiet_before_expiry(root, self.started_ms, now)),
             battle_seen_ms: self.battle_seen_ms,
             first_battle_ms: self.first_battle_ms,
         });
@@ -1200,9 +1210,10 @@ impl Session {
             identity_ok: identity.is_some() && identity == anchor_identity,
             raid_present: raid_mtime.is_some(),
             slot_root_detected: self.slot_root.is_some(),
-            other_slots_quiet: self.slot_root.as_deref().is_some_and(|root| {
-                dd_app::slot_quiet::other_slots_quiet(root, "profile_1", self.started_ms)
-            }),
+            other_slots_quiet: self
+                .slot_root
+                .as_deref()
+                .is_some_and(|root| other_slots_quiet_before_expiry(root, self.started_ms, now)),
             badge_shown_ms: self
                 .popup_display
                 .badge_since
@@ -1273,9 +1284,10 @@ impl Session {
             profile: self.profile,
             screen_is_dungeon: screen == "dungeon_explore",
             slot_root_detected: self.slot_root.is_some(),
-            other_slots_quiet: self.slot_root.as_deref().is_some_and(|root| {
-                dd_app::slot_quiet::other_slots_quiet(root, "profile_1", self.started_ms)
-            }),
+            other_slots_quiet: self
+                .slot_root
+                .as_deref()
+                .is_some_and(|root| other_slots_quiet_before_expiry(root, self.started_ms, now)),
         });
         let line = format!("{}{walk_fields}}}", line.trim_end_matches('}'));
         let line = format!("{}{popup_fields}}}", line.trim_end_matches('}'));
@@ -3254,6 +3266,54 @@ mod tests {
         let hb = f10_beat(&mut s, &dir, &w);
         assert_eq!(hb["f10_popup_latched"], false);
         cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn the_other_slot_listing_stops_at_the_d064_expiry() {
+        let (_s, dir, w, _stop) = f10_session("f10q", false);
+        let since = u128::from(w.game.1);
+        // Before the expiry the quiet answer is the real listing's.
+        assert!(other_slots_quiet_before_expiry(
+            &w.root,
+            since,
+            FIRST_CLICK_EXPIRES_MS - 1
+        ));
+        // At and after it nothing is listed: not quiet, so gates fail closed.
+        assert!(!other_slots_quiet_before_expiry(
+            &w.root,
+            since,
+            FIRST_CLICK_EXPIRES_MS
+        ));
+        assert!(!other_slots_quiet_before_expiry(
+            &w.root,
+            since,
+            FIRST_CLICK_EXPIRES_MS + 86_400_000
+        ));
+        // One expiry for all trial rules.
+        assert_eq!(FIRST_CLICK_EXPIRES_MS, dd_app::start::F10_EXPIRES_MS);
+        assert_eq!(FIRST_CLICK_EXPIRES_MS, dd_app::popup::POPUP_EXPIRES_MS);
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn every_other_slot_listing_in_the_binary_is_expiry_gated() {
+        // The production half of this file calls the listing in exactly
+        // three places: the helper (expiry inside), the D-076 first-start
+        // tracker (`first_start_listing_allowed` has the expiry) and the F10
+        // tracker (`need_quiet` has it). Any further call must be added here
+        // together with its expiry gate.
+        let src = include_str!("main.rs");
+        let prod = &src[..src.find("#[cfg(test)]\nmod tests").expect("test module")];
+        assert_eq!(prod.matches("slot_quiet::other_slots_quiet(").count(), 3);
+        assert!(
+            prod.contains(
+                "let need_quiet = on_start_screen && now < dd_app::start::F10_EXPIRES_MS;"
+            )
+        );
+        assert!(prod.contains(
+            "now_ms < FIRST_CLICK_EXPIRES_MS\n        && dd_app::slot_quiet::other_slots_quiet("
+        ));
+        assert!(prod.contains("let fs_quiet = fs_listing\n"));
     }
 
     #[test]

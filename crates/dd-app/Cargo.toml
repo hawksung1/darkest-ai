@@ -24,6 +24,9 @@ path = "src/bin/dd-hud-demo.rs"
 # Type-check the Windows-only demo path on another OS (check/clippy only;
 # never link with it off Windows). See dd-ui's feature of the same name.
 win32-typecheck = ["dd-ui/win32-typecheck"]
+# Tests only (self dev-dependency below): lets tests open the F10 popup latch
+# (`start::POPUP_F10_ANCHOR_LATCH`). CI checks it is in no normal build.
+test-support = []
 
 [dependencies]
 dd-core.workspace = true
@@ -34,6 +37,7 @@ dd-brain.workspace = true
 dd-ui.workspace = true
 
 [dev-dependencies]
+dd-app = { path = ".", features = ["test-support"] }
 # A hardware-press stand-in for the heartbeat tests (never in a release build).
 dd-ui = { workspace = true, features = ["test-support"] }
 # Only to check that the hand-written advice log lines are valid JSON.

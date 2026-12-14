@@ -116,7 +116,6 @@ setting-headline-campaign = 캠페인만
 
 f10-ready = F10을 눌러 시작 ({ $slot })
 f10-granted = F10 허용됨: 첫 클릭을 진행할 수 있습니다
-f10-refused = F10 거부됨: { $reason }
 f10-refused-expired = F10 거부됨: 시험 운용 기간이 끝났습니다
 f10-refused-stop-file = F10 거부됨: STOP 파일이 있습니다
 f10-refused-game-not-foreground = F10 거부됨: 게임 창이 앞에 있지 않습니다

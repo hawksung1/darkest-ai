@@ -114,7 +114,6 @@ setting-headline-campaign = Whole game only
 
 f10-ready = Press F10 to start ({ $slot })
 f10-granted = F10 accepted: the first click may go ahead
-f10-refused = F10 refused: { $reason }
 f10-refused-expired = F10 refused: the trial rules have expired
 f10-refused-stop-file = F10 refused: the STOP file exists
 f10-refused-game-not-foreground = F10 refused: the game is not in front

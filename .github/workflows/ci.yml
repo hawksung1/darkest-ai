@@ -162,6 +162,9 @@ jobs:
             if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "dd-ui feature \"test-support\""; then
               echo "::error::$p enables dd-ui/test-support in a normal (non-dev) build"; exit 1
             fi
+            if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "dd-app feature \"test-support\""; then
+              echo "::error::$p enables dd-app/test-support in a normal (non-dev) build"; exit 1
+            fi
           done
       # Windows is the product target: build the shipped exe and the verification tools.
       - if: matrix.os == 'windows-latest'

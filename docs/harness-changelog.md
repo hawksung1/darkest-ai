@@ -3,7 +3,7 @@
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
 ## 2026-12-14 CI: the dd-ui `test-support` feature must stay out of the release feature set (PR #75, same-meaning edit)
-- [format] `.github/workflows/ci.yml`: the existing "test-profile-0 is not in the release feature set" step also checks that `cargo tree -e normal` for dd-app does not contain `dd-ui feature "test-support"` (a dev-dependency feature that lets tests build a `StartPress`, which otherwise only the keyboard hook can mint). No rule, permission or guard weakened; one guard added.
+- [format] `.github/workflows/ci.yml`: the existing "test-profile-0 is not in the release feature set" step also checks that `cargo tree -e normal` for dd-app does not contain `dd-ui feature "test-support"` (a dev-dependency feature that lets tests build a `StartPress`, which otherwise only the keyboard hook can mint); the same step also checks dd-app's own dev-only `test-support` feature (opens the F10 popup latch in tests only). No rule, permission or guard weakened; one guard added.
 
 ## 2026-12-14 D-083 accepted (approved, NOT yet applied): dd-act SendInput exemption and reversible auto-play without the confirm key
 - [meaning][user-approved] The investor chose "둘 다 허락 (권장)" ("Allow both (recommended)") in the head-session chat, 2026-12-14 about 20:30 KST. Recorded as D-083 in `docs/decision-log.md`.

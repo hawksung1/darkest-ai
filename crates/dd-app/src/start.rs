@@ -57,6 +57,18 @@ use crate::screen::PopupButton;
 /// [`StartInput::popup_latch_open`] and `Session::f10_popup_latch`.
 pub const POPUP_F10_ANCHOR_LATCH: bool = false;
 
+/// Test-only override of the latch (defence in depth, review hardening 2):
+/// true only when dd-app itself is built with its dev-only `test-support`
+/// feature (a self dev-dependency; CI checks that no normal build has it).
+const POPUP_LATCH_TEST_OVERRIDE: bool = cfg!(feature = "test-support");
+
+/// Whether the popup route is open: what a caller asks for AND the compiled-in
+/// latch (or the test override). A caller passing `true` cannot open a route
+/// that [`POPUP_F10_ANCHOR_LATCH`] keeps shut.
+fn popup_route_open(requested: bool, test_override: bool) -> bool {
+    requested && (POPUP_F10_ANCHOR_LATCH || test_override)
+}
+
 /// Same expiry as the trial rules F10 builds on (2026-12-26 00:00 KST).
 pub const F10_EXPIRES_MS: u128 = POPUP_EXPIRES_MS;
 /// Heartbeats (2 s apart) the reading must have been stable: N = 5, 10 s.
@@ -205,6 +217,17 @@ pub struct StartInput<'a> {
 /// `stable` is the stable-heartbeat count including this one; `strict` means
 /// a press or grant needs the optional listing result.
 pub fn blockers(i: &StartInput, stable: u32, strict: bool) -> Vec<&'static str> {
+    blockers_with(i, stable, strict, POPUP_LATCH_TEST_OVERRIDE)
+}
+
+/// [`blockers`] with the test override of the popup latch spelled out, so a
+/// test can run it as the shipped build does (`false`).
+fn blockers_with(
+    i: &StartInput,
+    stable: u32,
+    strict: bool,
+    latch_override: bool,
+) -> Vec<&'static str> {
     let mut out = Vec::new();
     let mut need = |ok: bool, name: &'static str| {
         if !ok {
@@ -228,7 +251,10 @@ pub fn blockers(i: &StartInput, stable: u32, strict: bool) -> Vec<&'static str> 
     }
     match kind {
         Some(StartKind::Popup) => {
-            need(i.popup_latch_open, "popup_route_latched");
+            need(
+                popup_route_open(i.popup_latch_open, latch_override),
+                "popup_route_latched",
+            );
             need(!i.battle_anchor, "battle_anchor_owns_the_popup");
             need(
                 i.button.is_some() && i.button_verified,
@@ -398,7 +424,12 @@ impl StartConsent {
     /// The grant that may anchor a popup (D-081): a live POPUP grant, and
     /// only while the route's latch is open. A combat grant never is one.
     pub fn popup_anchor(&self, latch_open: bool) -> Option<&Grant> {
-        self.grant_of(StartKind::Popup).filter(|_| latch_open)
+        self.popup_anchor_with(latch_open, POPUP_LATCH_TEST_OVERRIDE)
+    }
+
+    fn popup_anchor_with(&self, latch_open: bool, latch_override: bool) -> Option<&Grant> {
+        self.grant_of(StartKind::Popup)
+            .filter(|_| popup_route_open(latch_open, latch_override))
     }
     pub fn stable(&self) -> u32 {
         self.stable
@@ -658,6 +689,34 @@ mod tests {
             assert_eq!(c.last_refusal(), [want], "{want} (combat={combat})");
             assert!(ALL_REASONS.contains(&want), "{want} has no HUD reason");
         }
+    }
+
+    #[test]
+    fn a_caller_passing_true_cannot_open_a_latched_route() {
+        // The shipped build: no override, the compiled-in latch decides.
+        assert!(!popup_route_open(true, false));
+        assert!(!popup_route_open(false, false));
+        // Only the test override lets a request through; never without a request.
+        assert!(popup_route_open(true, true));
+        assert!(!popup_route_open(false, true));
+        // This test build carries the override, as the other tests need.
+        assert!(std::hint::black_box(POPUP_LATCH_TEST_OVERRIDE));
+        // As the shipped build runs them (no override), a caller that says
+        // "open" (`popup_latch_open: true`, a live popup grant) gets no route.
+        let open = popup_in();
+        assert!(open.popup_latch_open);
+        assert!(
+            blockers_with(&open, F10_STABLE_HEARTBEATS, true, false)
+                .contains(&"popup_route_latched")
+        );
+        assert!(
+            !blockers_with(&open, F10_STABLE_HEARTBEATS, true, true)
+                .contains(&"popup_route_latched")
+        );
+        let c = run(popup_in());
+        assert!(c.grant_of(StartKind::Popup).is_some());
+        assert!(c.popup_anchor_with(true, false).is_none());
+        assert!(c.popup_anchor_with(true, true).is_some());
     }
 
     #[test]
