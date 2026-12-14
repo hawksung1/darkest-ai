@@ -1,0 +1,1055 @@
+//! Click targets: the inventory of every button the Actuator may ever
+//! click, and the verified-registry lookup that turns a target into a point
+//! in the normalized 1280x720 layout space.
+//!
+//! Two sources, one rule:
+//! - [`TargetId::Ui`]: an entry of the `dd-ui` clickable registry
+//!   (`dd_ui::clickables`). Its `verified` flag there is the only truth;
+//!   this crate never copies a coordinate or a flag.
+//! - [`TargetId::Own`]: a button of this crate's own inventory ([`Own`]).
+//!   Every one is **unmeasured**: [`Own::placement`] returns `None` for all
+//!   of them today, so [`Dd1Layout::resolve`] refuses them (fail closed).
+//!   A coordinate is added only together with a recorded measurement
+//!   (`docs/phase0-recon.md`, "User PC experiments for dd-act").
+//!
+//! A [`ClickTarget`] cannot be built outside this module, so holding one
+//! proves a layout resolved it as verified.
+
+use dd_core::Screen;
+use dd_ui::AnchorId;
+use dd_ui::clickables::{self, ScreenContext};
+
+use crate::error::Refusal;
+
+/// What a click does to the game, for the safety invariants of
+/// [`crate::plan::ClickPlan::validate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// Pure UI: select, open, close, navigate. Nothing changes in the game.
+    Ui,
+    /// Normal play inside the risk the ConfirmGate already accepts for the
+    /// auto-eligible kinds (a combat attack, a pass, a step down a hallway).
+    Play,
+    /// Spends or consumes something, removes a hero, leaves the dungeon or
+    /// makes a permanent choice. Only ever the **last** click of a plan,
+    /// and only in a plan whose kind the gate never runs unconfirmed.
+    Commit,
+}
+
+impl Effect {
+    /// The "irreversible" column of the inventory table.
+    pub fn irreversible(self) -> bool {
+        self == Effect::Commit
+    }
+}
+
+/// Which sub-screen a click needs, where the coarse [`Screen`] is not
+/// enough (the embark button and the proceed button can share a pixel in
+/// two stages, a building screen is still `Screen::Town`). No reader
+/// produces these yet; a target that needs one is refused until it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum SubScreen {
+    Hamlet,
+    Abbey,
+    Tavern,
+    Sanitarium,
+    Blacksmith,
+    Guild,
+    NomadWagon,
+    StageCoach,
+    Survivalist,
+    Graveyard,
+    Roster,
+    HeroDetail,
+    PrepQuest,
+    PrepParty,
+    PrepProvision,
+    CampMeal,
+    CampSkills,
+    Hallway,
+    Room,
+    MapPanel,
+    InventoryPanel,
+    PopupConfirm,
+    PopupChoice,
+    PopupLoot,
+    PopupInfo,
+}
+
+/// A button of this crate's own inventory (everything not already in the
+/// `dd-ui` registry). Indexed buttons take an index 1..=`max` in
+/// [`TargetId::Own`]. The spelling of [`Own::name`] is the stable id used
+/// by the HUD badge handshake and the docs table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Own {
+    PopupOk,
+    PopupConfirmYes,
+    PopupConfirmNo,
+    PopupChoice,
+    HallwayAhead,
+    HallwayBack,
+    Door,
+    BossDoor,
+    Curio,
+    Trap,
+    Obstacle,
+    DungeonHero,
+    PanelMap,
+    PanelInventory,
+    DungeonCamp,
+    DungeonRetreat,
+    DungeonRetreatConfirm,
+    LootItem,
+    CampMeal,
+    CampHero,
+    CampSkill,
+    CampTarget,
+    CampEnd,
+    TownAbbey,
+    TownTavern,
+    TownSanitarium,
+    TownBlacksmith,
+    TownGuild,
+    TownNomadWagon,
+    TownStageCoach,
+    TownSurvivalist,
+    TownGraveyard,
+    TownBuildingClose,
+    TownRosterOpen,
+    TownRosterHero,
+    TownHeroDismiss,
+    TownDismissConfirm,
+    TownTreatSlot,
+    TownTreatHero,
+    TownTreatActivity,
+    TownTreatConfirm,
+    TownUpgradeNode,
+    TownUpgradeConfirm,
+    TownRecruitCard,
+    TownRecruitConfirm,
+    TownSmithWeapon,
+    TownSmithArmour,
+    TownBuildingHero,
+    TownGuildSkill,
+    TownSpendConfirm,
+    TownStashItem,
+    TownSellConfirm,
+    PrepQuest,
+    PrepProceed,
+    PrepRosterCard,
+    PrepPartySlot,
+    PrepTrinketStash,
+    PrepTrinketSlot,
+    PrepProvisionBuy,
+    PrepProvisionSell,
+    PrepEmbark,
+}
+
+/// Static description of one [`Own`] button: one row of the inventory table
+/// in `docs/design/dd-act.md` (a test keeps the two in step).
+#[derive(Debug, Clone, Copy)]
+pub struct Spec {
+    /// Stable id, e.g. `town.stage_coach`.
+    pub name: &'static str,
+    pub screen: Screen,
+    pub effect: Effect,
+    /// Largest index (0 = the button is not indexed).
+    pub max_index: u8,
+    /// Measurement procedure id in `docs/phase0-recon.md`.
+    pub measure: &'static str,
+    /// Sub-screens where the click is valid (never empty for `Own`).
+    pub subs: &'static [SubScreen],
+}
+
+use Effect::{Commit, Play, Ui};
+use SubScreen as S;
+
+const fn sp(
+    name: &'static str,
+    screen: Screen,
+    effect: Effect,
+    max_index: u8,
+    measure: &'static str,
+    subs: &'static [SubScreen],
+) -> Spec {
+    Spec {
+        name,
+        screen,
+        effect,
+        max_index,
+        measure,
+        subs,
+    }
+}
+
+const TOWN_BUILDING_SUBS: &[SubScreen] = &[S::Hamlet];
+const TREAT_SUBS: &[SubScreen] = &[S::Abbey, S::Tavern, S::Sanitarium];
+
+impl Own {
+    /// Every button, for exhaustive tests and the docs parity check.
+    pub const ALL: &'static [Own] = &[
+        Own::PopupOk,
+        Own::PopupConfirmYes,
+        Own::PopupConfirmNo,
+        Own::PopupChoice,
+        Own::HallwayAhead,
+        Own::HallwayBack,
+        Own::Door,
+        Own::BossDoor,
+        Own::Curio,
+        Own::Trap,
+        Own::Obstacle,
+        Own::DungeonHero,
+        Own::PanelMap,
+        Own::PanelInventory,
+        Own::DungeonCamp,
+        Own::DungeonRetreat,
+        Own::DungeonRetreatConfirm,
+        Own::LootItem,
+        Own::CampMeal,
+        Own::CampHero,
+        Own::CampSkill,
+        Own::CampTarget,
+        Own::CampEnd,
+        Own::TownAbbey,
+        Own::TownTavern,
+        Own::TownSanitarium,
+        Own::TownBlacksmith,
+        Own::TownGuild,
+        Own::TownNomadWagon,
+        Own::TownStageCoach,
+        Own::TownSurvivalist,
+        Own::TownGraveyard,
+        Own::TownBuildingClose,
+        Own::TownRosterOpen,
+        Own::TownRosterHero,
+        Own::TownHeroDismiss,
+        Own::TownDismissConfirm,
+        Own::TownTreatSlot,
+        Own::TownTreatHero,
+        Own::TownTreatActivity,
+        Own::TownTreatConfirm,
+        Own::TownUpgradeNode,
+        Own::TownUpgradeConfirm,
+        Own::TownRecruitCard,
+        Own::TownRecruitConfirm,
+        Own::TownSmithWeapon,
+        Own::TownSmithArmour,
+        Own::TownBuildingHero,
+        Own::TownGuildSkill,
+        Own::TownSpendConfirm,
+        Own::TownStashItem,
+        Own::TownSellConfirm,
+        Own::PrepQuest,
+        Own::PrepProceed,
+        Own::PrepRosterCard,
+        Own::PrepPartySlot,
+        Own::PrepTrinketStash,
+        Own::PrepTrinketSlot,
+        Own::PrepProvisionBuy,
+        Own::PrepProvisionSell,
+        Own::PrepEmbark,
+    ];
+
+    /// The row of the inventory table.
+    pub fn spec(self) -> Spec {
+        use Screen::{Camp, DungeonExplore as D, Popup, Prep, Town};
+        match self {
+            Own::PopupOk => sp("popup.ok", Popup, Ui, 0, "M-ACT-2", &[S::PopupInfo]),
+            Own::PopupConfirmYes => sp(
+                "popup.confirm_yes",
+                Popup,
+                Commit,
+                0,
+                "M-ACT-2",
+                &[S::PopupConfirm],
+            ),
+            Own::PopupConfirmNo => sp(
+                "popup.confirm_no",
+                Popup,
+                Ui,
+                0,
+                "M-ACT-2",
+                &[S::PopupConfirm],
+            ),
+            Own::PopupChoice => sp(
+                "popup.choice",
+                Popup,
+                Commit,
+                4,
+                "M-ACT-2",
+                &[S::PopupChoice],
+            ),
+            Own::HallwayAhead => sp(
+                "dungeon.hallway_ahead",
+                D,
+                Play,
+                0,
+                "M-ACT-3",
+                &[S::Hallway],
+            ),
+            Own::HallwayBack => sp("dungeon.hallway_back", D, Play, 0, "M-ACT-3", &[S::Hallway]),
+            Own::Door => sp(
+                "dungeon.door",
+                D,
+                Play,
+                0,
+                "M-ACT-3",
+                &[S::Hallway, S::Room],
+            ),
+            Own::BossDoor => sp(
+                "dungeon.boss_door",
+                D,
+                Commit,
+                0,
+                "M-ACT-3",
+                &[S::Hallway, S::Room],
+            ),
+            Own::Curio => sp(
+                "dungeon.curio",
+                D,
+                Commit,
+                0,
+                "M-ACT-4",
+                &[S::Hallway, S::Room],
+            ),
+            Own::Trap => sp("dungeon.trap", D, Commit, 0, "M-ACT-4", &[S::Hallway]),
+            Own::Obstacle => sp("dungeon.obstacle", D, Commit, 0, "M-ACT-4", &[S::Hallway]),
+            Own::DungeonHero => sp(
+                "dungeon.hero",
+                D,
+                Ui,
+                4,
+                "M-ACT-5",
+                &[S::Hallway, S::Room, S::InventoryPanel],
+            ),
+            Own::PanelMap => sp(
+                "dungeon.panel_map",
+                D,
+                Ui,
+                0,
+                "M-ACT-3",
+                &[S::InventoryPanel],
+            ),
+            Own::PanelInventory => sp(
+                "dungeon.panel_inventory",
+                D,
+                Ui,
+                0,
+                "M-ACT-5",
+                &[S::MapPanel],
+            ),
+            Own::DungeonCamp => sp(
+                "dungeon.camp",
+                D,
+                Play,
+                0,
+                "M-ACT-7",
+                &[S::Hallway, S::Room],
+            ),
+            Own::DungeonRetreat => sp(
+                "dungeon.retreat",
+                D,
+                Commit,
+                0,
+                "M-ACT-6",
+                &[S::Hallway, S::Room, S::MapPanel],
+            ),
+            Own::DungeonRetreatConfirm => sp(
+                "dungeon.retreat_confirm",
+                Popup,
+                Commit,
+                0,
+                "M-ACT-6",
+                &[S::PopupConfirm],
+            ),
+            Own::LootItem => sp("loot.item", Popup, Play, 8, "M-ACT-4", &[S::PopupLoot]),
+            Own::CampMeal => sp("camp.meal", Camp, Commit, 4, "M-ACT-7", &[S::CampMeal]),
+            Own::CampHero => sp("camp.hero", Camp, Ui, 4, "M-ACT-7", &[S::CampSkills]),
+            Own::CampSkill => sp("camp.skill", Camp, Commit, 7, "M-ACT-7", &[S::CampSkills]),
+            Own::CampTarget => sp("camp.target", Camp, Ui, 4, "M-ACT-7", &[S::CampSkills]),
+            Own::CampEnd => sp(
+                "camp.end",
+                Camp,
+                Commit,
+                0,
+                "M-ACT-7",
+                &[S::CampMeal, S::CampSkills],
+            ),
+            Own::TownAbbey => sp("town.abbey", Town, Ui, 0, "M-ACT-8", TOWN_BUILDING_SUBS),
+            Own::TownTavern => sp("town.tavern", Town, Ui, 0, "M-ACT-8", TOWN_BUILDING_SUBS),
+            Own::TownSanitarium => sp(
+                "town.sanitarium",
+                Town,
+                Ui,
+                0,
+                "M-ACT-8",
+                TOWN_BUILDING_SUBS,
+            ),
+            Own::TownBlacksmith => sp(
+                "town.blacksmith",
+                Town,
+                Ui,
+                0,
+                "M-ACT-8",
+                TOWN_BUILDING_SUBS,
+            ),
+            Own::TownGuild => sp("town.guild", Town, Ui, 0, "M-ACT-8", TOWN_BUILDING_SUBS),
+            Own::TownNomadWagon => sp(
+                "town.nomad_wagon",
+                Town,
+                Ui,
+                0,
+                "M-ACT-8",
+                TOWN_BUILDING_SUBS,
+            ),
+            Own::TownStageCoach => sp(
+                "town.stage_coach",
+                Town,
+                Ui,
+                0,
+                "M-ACT-8",
+                TOWN_BUILDING_SUBS,
+            ),
+            Own::TownSurvivalist => sp(
+                "town.survivalist",
+                Town,
+                Ui,
+                0,
+                "M-ACT-8",
+                TOWN_BUILDING_SUBS,
+            ),
+            Own::TownGraveyard => sp("town.graveyard", Town, Ui, 0, "M-ACT-8", TOWN_BUILDING_SUBS),
+            Own::TownBuildingClose => sp(
+                "town.building_close",
+                Town,
+                Ui,
+                0,
+                "M-ACT-8",
+                &[
+                    S::Abbey,
+                    S::Tavern,
+                    S::Sanitarium,
+                    S::Blacksmith,
+                    S::Guild,
+                    S::NomadWagon,
+                    S::StageCoach,
+                    S::Survivalist,
+                    S::Graveyard,
+                    S::Roster,
+                    S::HeroDetail,
+                ],
+            ),
+            Own::TownRosterOpen => sp(
+                "town.roster_open",
+                Town,
+                Ui,
+                0,
+                "M-ACT-11",
+                TOWN_BUILDING_SUBS,
+            ),
+            Own::TownRosterHero => sp("town.roster_hero", Town, Ui, 24, "M-ACT-11", &[S::Roster]),
+            Own::TownHeroDismiss => sp(
+                "town.hero_dismiss",
+                Town,
+                Commit,
+                0,
+                "M-ACT-11",
+                &[S::HeroDetail],
+            ),
+            Own::TownDismissConfirm => sp(
+                "town.dismiss_confirm",
+                Popup,
+                Commit,
+                0,
+                "M-ACT-11",
+                &[S::PopupConfirm],
+            ),
+            Own::TownTreatSlot => sp("town.treat_slot", Town, Ui, 3, "M-ACT-9", TREAT_SUBS),
+            Own::TownTreatHero => sp("town.treat_hero", Town, Ui, 24, "M-ACT-9", TREAT_SUBS),
+            Own::TownTreatActivity => sp("town.treat_activity", Town, Ui, 4, "M-ACT-9", TREAT_SUBS),
+            Own::TownTreatConfirm => {
+                sp("town.treat_confirm", Town, Commit, 0, "M-ACT-9", TREAT_SUBS)
+            }
+            Own::TownUpgradeNode => sp(
+                "town.upgrade_node",
+                Town,
+                Ui,
+                40,
+                "M-ACT-10",
+                &[S::Abbey, S::Tavern, S::Sanitarium, S::Blacksmith, S::Guild],
+            ),
+            Own::TownUpgradeConfirm => sp(
+                "town.upgrade_confirm",
+                Town,
+                Commit,
+                0,
+                "M-ACT-10",
+                &[S::Abbey, S::Tavern, S::Sanitarium, S::Blacksmith, S::Guild],
+            ),
+            Own::TownRecruitCard => sp(
+                "town.recruit_card",
+                Town,
+                Ui,
+                9,
+                "M-ACT-8",
+                &[S::StageCoach],
+            ),
+            Own::TownRecruitConfirm => sp(
+                "town.recruit_confirm",
+                Town,
+                Commit,
+                0,
+                "M-ACT-8",
+                &[S::StageCoach],
+            ),
+            Own::TownSmithWeapon => sp(
+                "town.smith_weapon",
+                Town,
+                Commit,
+                0,
+                "M-ACT-10",
+                &[S::Blacksmith],
+            ),
+            Own::TownSmithArmour => sp(
+                "town.smith_armour",
+                Town,
+                Commit,
+                0,
+                "M-ACT-10",
+                &[S::Blacksmith],
+            ),
+            Own::TownBuildingHero => sp(
+                "town.building_hero",
+                Town,
+                Ui,
+                24,
+                "M-ACT-10",
+                &[S::Blacksmith, S::Guild],
+            ),
+            Own::TownGuildSkill => sp("town.guild_skill", Town, Commit, 7, "M-ACT-10", &[S::Guild]),
+            Own::TownSpendConfirm => sp(
+                "town.spend_confirm",
+                Town,
+                Commit,
+                0,
+                "M-ACT-10",
+                &[S::Blacksmith, S::Guild],
+            ),
+            Own::TownStashItem => sp(
+                "town.stash_item",
+                Town,
+                Ui,
+                16,
+                "M-ACT-10",
+                &[S::NomadWagon],
+            ),
+            Own::TownSellConfirm => sp(
+                "town.sell_confirm",
+                Town,
+                Commit,
+                0,
+                "M-ACT-10",
+                &[S::NomadWagon],
+            ),
+            Own::PrepQuest => sp("prep.quest", Prep, Ui, 9, "M-ACT-12", &[S::PrepQuest]),
+            Own::PrepProceed => sp(
+                "prep.proceed",
+                Prep,
+                Ui,
+                0,
+                "M-ACT-12",
+                &[S::PrepQuest, S::PrepParty],
+            ),
+            Own::PrepRosterCard => sp(
+                "prep.roster_card",
+                Prep,
+                Ui,
+                24,
+                "M-ACT-12",
+                &[S::PrepParty],
+            ),
+            Own::PrepPartySlot => sp("prep.party_slot", Prep, Ui, 4, "M-ACT-12", &[S::PrepParty]),
+            Own::PrepTrinketStash => sp(
+                "prep.trinket_stash",
+                Prep,
+                Ui,
+                16,
+                "M-ACT-12",
+                &[S::PrepParty],
+            ),
+            Own::PrepTrinketSlot => sp(
+                "prep.trinket_slot",
+                Prep,
+                Ui,
+                8,
+                "M-ACT-12",
+                &[S::PrepParty],
+            ),
+            Own::PrepProvisionBuy => sp(
+                "prep.provision_buy",
+                Prep,
+                Commit,
+                12,
+                "M-ACT-12",
+                &[S::PrepProvision],
+            ),
+            Own::PrepProvisionSell => sp(
+                "prep.provision_sell",
+                Prep,
+                Commit,
+                12,
+                "M-ACT-12",
+                &[S::PrepProvision],
+            ),
+            Own::PrepEmbark => sp(
+                "prep.embark",
+                Prep,
+                Commit,
+                0,
+                "M-ACT-12",
+                &[S::PrepProvision],
+            ),
+        }
+    }
+
+    /// The stable id (`Spec::name`).
+    pub fn name(self) -> &'static str {
+        self.spec().name
+    }
+
+    /// The measured position of the button (center and size on the
+    /// 1280x720 client), `None` while unmeasured. **Every button is
+    /// unmeasured today**; this is the one place a measurement is recorded.
+    pub fn placement(self, _index: u8) -> Option<Placement> {
+        None
+    }
+}
+
+/// A measured rectangle on the 1280x720 layout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    pub cx: f32,
+    pub cy: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// What to click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TargetId {
+    /// An entry of the `dd-ui` registry for a screen context.
+    Ui(ScreenContext, AnchorId),
+    /// A button of this crate's inventory; `index` is 1-based for indexed
+    /// buttons and 0 otherwise.
+    Own(Own, u8),
+}
+
+impl TargetId {
+    /// The unindexed own button.
+    pub fn own(b: Own) -> TargetId {
+        TargetId::Own(b, 0)
+    }
+
+    /// The `index`-th (1-based) button of an indexed group.
+    pub fn nth(b: Own, index: u8) -> TargetId {
+        TargetId::Own(b, index)
+    }
+
+    /// Stable id shown on the badge and logged (the registry's short name
+    /// for `Ui`, `<name>` or `<name>#<index>` for `Own`).
+    pub fn badge_key(&self) -> String {
+        match *self {
+            TargetId::Ui(ctx, id) => clickables::registry(ctx)
+                .into_iter()
+                .find(|k| k.id == id)
+                .map_or_else(|| format!("ui.{id:?}"), |k| format!("ui.{}", k.name)),
+            TargetId::Own(b, 0) => b.name().to_string(),
+            TargetId::Own(b, i) => format!("{}#{i}", b.name()),
+        }
+    }
+
+    /// The coarse screen the click needs (`None` for an unknown context).
+    pub fn screen(&self) -> Option<Screen> {
+        match *self {
+            TargetId::Ui(ctx, _) => ctx_screen(ctx),
+            TargetId::Own(b, _) => Some(b.spec().screen),
+        }
+    }
+
+    /// The effect of clicking.
+    pub fn effect(&self) -> Effect {
+        match *self {
+            TargetId::Own(b, _) => b.spec().effect,
+            TargetId::Ui(_, AnchorId::RetreatButton) => Effect::Commit,
+            TargetId::Ui(_, AnchorId::SkillSlot(_))
+            | TargetId::Ui(_, AnchorId::MoveButton)
+            | TargetId::Ui(_, AnchorId::PassButton)
+            | TargetId::Ui(_, AnchorId::EnemyRank(_))
+            | TargetId::Ui(_, AnchorId::WalkMapTarget(_)) => Effect::Play,
+            TargetId::Ui(..) => Effect::Ui,
+        }
+    }
+}
+
+/// A resolved, verified click point in the 1280x720 layout space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClickTarget {
+    id: TargetId,
+    screen: Screen,
+    cx: f32,
+    cy: f32,
+    w: f32,
+    h: f32,
+    subs: &'static [SubScreen],
+}
+
+impl ClickTarget {
+    pub fn id(&self) -> TargetId {
+        self.id
+    }
+
+    /// The coarse screen the click needs.
+    pub fn screen(&self) -> Screen {
+        self.screen
+    }
+
+    /// The point to click (center of the rect), layout space.
+    pub fn point(&self) -> (f32, f32) {
+        (self.cx, self.cy)
+    }
+
+    /// The rect (center and size), layout space.
+    pub fn size(&self) -> (f32, f32) {
+        (self.w, self.h)
+    }
+
+    /// Sub-screens where the click is valid (empty = the coarse screen is
+    /// enough, legacy measured registry entries only).
+    pub fn subs(&self) -> &'static [SubScreen] {
+        self.subs
+    }
+}
+
+/// The source of verified targets.
+pub trait Layout: Send + Sync {
+    /// The verified target, or why it is refused. Never a guess.
+    fn resolve(&self, id: TargetId) -> Result<ClickTarget, Refusal>;
+}
+
+/// Whether the map-to-screen transform of the dungeon map has been measured
+/// (`docs/research/dungeon-walk-measurements.md` M2). Until then the
+/// `WalkMapTarget` entries, whose rect is the whole map panel, are refused
+/// even if a registry flag were flipped. Same switch as dd-app's
+/// `MAP_TRANSFORM_CALIBRATED`; flipping it needs a recorded measurement.
+pub const WALK_MAP_TRANSFORM_CALIBRATED: bool = false;
+
+/// Registry entries that are a point to press. `MapPanel` is a region (the
+/// middle of it is not a button), so it is never a target.
+fn ui_clickable(id: AnchorId) -> bool {
+    !matches!(id, AnchorId::MapPanel)
+}
+
+fn ctx_screen(ctx: ScreenContext) -> Option<Screen> {
+    match ctx {
+        ScreenContext::Combat => Some(Screen::Combat),
+        ScreenContext::DungeonExplore => Some(Screen::DungeonExplore),
+        ScreenContext::Popup => Some(Screen::Popup),
+        ScreenContext::Town => Some(Screen::Town),
+        ScreenContext::Unknown => None,
+    }
+}
+
+/// The production layout: the `dd-ui` registry plus [`Own`] (all unmeasured).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Dd1Layout;
+
+impl Layout for Dd1Layout {
+    fn resolve(&self, id: TargetId) -> Result<ClickTarget, Refusal> {
+        match id {
+            TargetId::Ui(ctx, a) => {
+                let screen = ctx_screen(ctx).ok_or(Refusal::UnknownTarget)?;
+                if !ui_clickable(a) {
+                    return Err(Refusal::UnknownTarget);
+                }
+                if matches!(a, AnchorId::WalkMapTarget(_)) && !WALK_MAP_TRANSFORM_CALIBRATED {
+                    return Err(Refusal::TargetUnverified(id.badge_key()));
+                }
+                let k = clickables::registry(ctx)
+                    .into_iter()
+                    .find(|k| k.id == a)
+                    .ok_or(Refusal::UnknownTarget)?;
+                if !k.verified {
+                    return Err(Refusal::TargetUnverified(id.badge_key()));
+                }
+                Ok(ClickTarget {
+                    id,
+                    screen,
+                    cx: k.cx,
+                    cy: k.cy,
+                    w: k.w,
+                    h: k.h,
+                    subs: &[],
+                })
+            }
+            TargetId::Own(b, index) => {
+                let spec = b.spec();
+                let ok_index = if spec.max_index == 0 {
+                    index == 0
+                } else {
+                    (1..=spec.max_index).contains(&index)
+                };
+                if !ok_index {
+                    return Err(Refusal::UnknownTarget);
+                }
+                let p = b
+                    .placement(index)
+                    .ok_or_else(|| Refusal::TargetUnverified(id.badge_key()))?;
+                Ok(ClickTarget {
+                    id,
+                    screen: spec.screen,
+                    cx: p.cx,
+                    cy: p.cy,
+                    w: p.w,
+                    h: p.h,
+                    subs: spec.subs,
+                })
+            }
+        }
+    }
+}
+
+/// A layout built from explicit entries, for tests only: proves the click
+/// path works end to end once a measurement exists.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct TestLayout {
+    entries: Vec<(TargetId, Placement)>,
+}
+
+#[cfg(test)]
+impl TestLayout {
+    /// Every target of `ids` verified at the same point.
+    pub(crate) fn with(ids: &[TargetId]) -> Self {
+        TestLayout {
+            entries: ids
+                .iter()
+                .map(|&i| {
+                    (
+                        i,
+                        Placement {
+                            cx: 640.0,
+                            cy: 360.0,
+                            w: 40.0,
+                            h: 40.0,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Layout for TestLayout {
+    fn resolve(&self, id: TargetId) -> Result<ClickTarget, Refusal> {
+        let p = self
+            .entries
+            .iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, p)| *p)
+            .ok_or_else(|| Refusal::TargetUnverified(id.badge_key()))?;
+        let (screen, subs): (Screen, &'static [SubScreen]) = match id {
+            TargetId::Own(b, _) => (b.spec().screen, b.spec().subs),
+            TargetId::Ui(ctx, _) => (ctx_screen(ctx).ok_or(Refusal::UnknownTarget)?, &[]),
+        };
+        Ok(ClickTarget {
+            id,
+            screen,
+            cx: p.cx,
+            cy: p.cy,
+            w: p.w,
+            h: p.h,
+            subs,
+        })
+    }
+}
+
+/// One row of the inventory table of `docs/design/dd-act.md`.
+pub fn inventory_row(b: Own) -> String {
+    let s = b.spec();
+    let idx = if s.max_index == 0 {
+        "-".to_string()
+    } else {
+        format!("1-{}", s.max_index)
+    };
+    let subs: Vec<String> = s.subs.iter().map(|x| format!("{x:?}")).collect();
+    format!(
+        "| `{}` | {} | {} | {} | {} | {} |",
+        s.name,
+        s.screen.name(),
+        match s.effect {
+            Effect::Ui => "ui",
+            Effect::Play => "play",
+            Effect::Commit => "COMMIT",
+        },
+        idx,
+        s.measure,
+        subs.join(", ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `cargo test -p dd-act print_inventory -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn print_inventory() {
+        for &b in Own::ALL {
+            println!("{}", inventory_row(b));
+        }
+    }
+
+    #[test]
+    fn the_design_doc_and_the_recon_doc_list_every_button_and_procedure() {
+        let design = include_str!("../../../docs/design/dd-act.md");
+        let recon = include_str!("../../../docs/phase0-recon.md");
+        for &b in Own::ALL {
+            let row = inventory_row(b);
+            assert!(design.contains(&row), "design doc lacks the row: {row}");
+            let m = b.spec().measure;
+            assert!(
+                recon.contains(&format!("**{m}")),
+                "phase0-recon.md lacks the procedure {m}"
+            );
+        }
+        for m in ["M-ACT-0", "M-ACT-1"] {
+            assert!(recon.contains(&format!("**{m}")), "{m}");
+        }
+    }
+
+    #[test]
+    fn every_own_button_is_unmeasured_and_refused() {
+        for &b in Own::ALL {
+            let spec = b.spec();
+            assert!(!spec.subs.is_empty(), "{}", spec.name);
+            for index in 0..=spec.max_index.max(1) {
+                assert!(b.placement(index).is_none(), "{}", spec.name);
+            }
+            let id = if spec.max_index == 0 {
+                TargetId::own(b)
+            } else {
+                TargetId::nth(b, 1)
+            };
+            assert!(
+                matches!(Dd1Layout.resolve(id), Err(Refusal::TargetUnverified(_))),
+                "{}",
+                spec.name
+            );
+        }
+    }
+
+    #[test]
+    fn names_are_unique_and_screens_match_their_prefix() {
+        let mut seen = std::collections::BTreeSet::new();
+        for &b in Own::ALL {
+            let s = b.spec();
+            assert!(seen.insert(s.name), "duplicate {}", s.name);
+            let prefix = s.name.split('.').next().unwrap_or("");
+            let ok = match s.screen {
+                Screen::Town => prefix == "town",
+                Screen::Prep => prefix == "prep",
+                Screen::Camp => prefix == "camp",
+                Screen::DungeonExplore => prefix == "dungeon",
+                // popups, the loot window and the confirm dialogs that
+                // belong to a building or the dungeon
+                Screen::Popup => ["popup", "loot", "dungeon", "town"].contains(&prefix),
+                _ => false,
+            };
+            assert!(ok, "{} on {:?}", s.name, s.screen);
+        }
+        assert_eq!(seen.len(), Own::ALL.len());
+    }
+
+    #[test]
+    fn index_bounds_are_enforced() {
+        let t = TestLayout::with(&[TargetId::nth(Own::DungeonHero, 1)]);
+        assert!(t.resolve(TargetId::nth(Own::DungeonHero, 1)).is_ok());
+        // the production layout refuses an out-of-range or missing index
+        // as unknown, before it even looks at the measurement
+        assert_eq!(
+            Dd1Layout.resolve(TargetId::nth(Own::DungeonHero, 5)),
+            Err(Refusal::UnknownTarget)
+        );
+        assert_eq!(
+            Dd1Layout.resolve(TargetId::nth(Own::DungeonHero, 0)),
+            Err(Refusal::UnknownTarget)
+        );
+        assert_eq!(
+            Dd1Layout.resolve(TargetId::nth(Own::PopupOk, 1)),
+            Err(Refusal::UnknownTarget)
+        );
+    }
+
+    #[test]
+    fn the_registry_flag_is_the_only_truth_for_ui_targets() {
+        use ScreenContext::*;
+        // measured in the registry
+        for id in [
+            TargetId::Ui(Combat, AnchorId::SkillSlot(1)),
+            TargetId::Ui(Combat, AnchorId::PassButton),
+            TargetId::Ui(Combat, AnchorId::EnemyRank(1)),
+            TargetId::Ui(Popup, AnchorId::PopupDismissClose),
+            TargetId::Ui(Popup, AnchorId::LootTakeAll),
+        ] {
+            assert!(Dd1Layout.resolve(id).is_ok(), "{id:?}");
+        }
+        // unverified in the registry
+        for id in [
+            TargetId::Ui(Combat, AnchorId::RetreatButton),
+            TargetId::Ui(Combat, AnchorId::EnemyRank(4)),
+            TargetId::Ui(Combat, AnchorId::InventorySlot(1)),
+            TargetId::Ui(DungeonExplore, AnchorId::InventorySlot(9)),
+            TargetId::Ui(Popup, AnchorId::PopupDismissContinue),
+            TargetId::Ui(DungeonExplore, AnchorId::WalkMapTarget(1)),
+        ] {
+            assert!(
+                matches!(Dd1Layout.resolve(id), Err(Refusal::TargetUnverified(_))),
+                "{id:?}"
+            );
+        }
+        // a region is not a button, a missing entry is unknown
+        assert_eq!(
+            Dd1Layout.resolve(TargetId::Ui(DungeonExplore, AnchorId::MapPanel)),
+            Err(Refusal::UnknownTarget)
+        );
+        assert_eq!(
+            Dd1Layout.resolve(TargetId::Ui(Popup, AnchorId::SkillSlot(1))),
+            Err(Refusal::UnknownTarget)
+        );
+        assert_eq!(
+            Dd1Layout.resolve(TargetId::Ui(Unknown, AnchorId::PassButton)),
+            Err(Refusal::UnknownTarget)
+        );
+    }
+
+    #[test]
+    fn the_map_transform_switch_stays_off_until_a_measurement_is_recorded() {
+        // Flipping it needs the M2 measurement of dungeon-walk-measurements.md
+        // (and the registry flags); a review must see this test change.
+        const { assert!(!WALK_MAP_TRANSFORM_CALIBRATED) };
+    }
+
+    #[test]
+    fn badge_keys_are_stable_and_distinct() {
+        assert_eq!(
+            TargetId::Ui(ScreenContext::Combat, AnchorId::SkillSlot(2)).badge_key(),
+            "ui.skill_2"
+        );
+        assert_eq!(TargetId::own(Own::Door).badge_key(), "dungeon.door");
+        assert_eq!(TargetId::nth(Own::CampMeal, 3).badge_key(), "camp.meal#3");
+    }
+}

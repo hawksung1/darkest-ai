@@ -2,6 +2,9 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-14 dd-act CI guard change (PROPOSED, needs security sign-off and the head's record; not yet applied as a decision)
+- [meaning][proposed] `.github/workflows/ci.yml` "input-sending APIs only where exempted": `SendInput` moves from "allowed nowhere" to "allowed only in `crates/dd-act/src/win/input.rs`" (the Actuator's mouse backend, `feature/dd-act`, design `docs/design/dd-act.md` P-2). New guards in the same step: keyboard and hardware input structures (`INPUT_KEYBOARD`, `KEYBDINPUT`, `KEYEVENTF_*`, ...) allowed nowhere; `impl InputBackend for` only in `dd-act/src/win/input.rs` and the dd-ui control tests; `install_with_backend` only in dd-ui, dd-act and the dd-app entry point. The Linux type-check line gains `-p dd-act --features dd-act/win32-typecheck`. All other exemptions unchanged. No agent tool list, permission setting or rule 1-9 text changed. Until the head records approval after the independent security review, the PR must not be merged.
+
 ## 2026-12-13 D-068 recorded: HUD scoring direction (docs only)
 - [meaning][user instruction] Action percents become "probability this is the button to press now" (sum 100 %), ranked by a whole-expedition value; the headline becomes P(clear expedition) and P(clear campaign), both "n/a" until the simulations exist. Design in `docs/design/hud-scoring.md`; pointer notes added to `docs/design/dd-hud.md` (history kept). No code, no harness behaviour changed.
 

@@ -1424,3 +1424,58 @@ fn slot_control_arms_through_dd_save_detection() {
     t.root.slot.arm(&cfg, ProfileId(1)).expect("arm");
     t.root.slot.disarm();
 }
+
+// ---------------------------------------------------------------------------
+// External input backend (`SafetyRoot::install_with_backend`, dd-act).
+
+/// An externally supplied backend sees events only from a permitted
+/// execution, and never a forbidden key.
+#[test]
+fn an_external_backend_gets_events_only_through_a_permitted_execution() {
+    use super::exec::{Backend, External};
+
+    struct Ext(Arc<Recording>);
+    impl InputBackend for Ext {
+        fn send(&self, ev: InputEvent) -> Result<(), String> {
+            Backend::send(&*self.0, ev)
+        }
+    }
+
+    let os = Arc::new(FakeOs::default());
+    let rec = Arc::new(Recording::default());
+    let root = SafetyRoot::build(
+        GateConfig::default(),
+        Arc::new(Env::fake(os.clone())),
+        Arc::new(External(Arc::new(Ext(rec.clone())))),
+    );
+    let mut t = T { root, os, rec };
+    t.ready();
+    // nothing is sent without a permit
+    assert!(t.rec.take().is_empty());
+    t.auto();
+    let legal = t.legal(skill());
+    let p = t.allow(&legal);
+    let mut act = Clicker::default();
+    actuate(t.gate(), &mut act, p, &legal).expect("permitted click");
+    let ev = t.rec.take();
+    assert_eq!(
+        ev,
+        vec![
+            InputEvent::MoveTo { x: 10, y: 20 },
+            InputEvent::ButtonDown(MouseButton::Left),
+            InputEvent::ButtonUp(MouseButton::Left),
+        ]
+    );
+    // a forbidden key never reaches the external backend either
+    struct Keys;
+    impl Actuator for Keys {
+        fn perform(&mut self, exec: &Execution<'_>) -> Result<(), ActuateError> {
+            exec.send(InputEvent::KeyDown(VK_F9))
+        }
+    }
+    t.beat(Phase::Combat);
+    let legal = t.legal(skill());
+    let p = t.allow(&legal);
+    assert!(actuate(t.gate(), &mut Keys, p, &legal).is_err());
+    assert!(t.rec.take().is_empty());
+}

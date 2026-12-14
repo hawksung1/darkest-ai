@@ -95,7 +95,36 @@ pub(crate) trait Backend: Send + Sync {
     fn send(&self, ev: InputEvent) -> Result<(), String>;
 }
 
-/// This build's backend: no input, ever.
+/// An externally supplied input backend (the `dd-act` crate's Win32
+/// Win32 mouse-injection implementation). The trait is public only so that one other
+/// crate can implement it; the gate keeps the only handle to the backend,
+/// and the only call site is [`Execution::send`], which runs the stop,
+/// mode-generation, precondition and forbidden-key checks first. There is
+/// no way to call `send` on a backend from outside this module.
+/// [`super::SafetyRoot::install_with_backend`] is the only place that
+/// accepts one. CI limits implementations of this trait to `dd-ui` tests and `dd-act`.
+pub trait InputBackend: Send + Sync {
+    /// Performs one event (a click is `MoveTo`, `ButtonDown`, `ButtonUp`).
+    /// Must refuse (return `Err`) anything it does not implement.
+    fn send(&self, ev: InputEvent) -> Result<(), String>;
+}
+
+/// Adapter: the sealed internal trait over an external backend.
+pub(crate) struct External(pub(crate) Arc<dyn InputBackend>);
+
+impl std::fmt::Debug for External {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("External(..)")
+    }
+}
+
+impl Backend for External {
+    fn send(&self, ev: InputEvent) -> Result<(), String> {
+        self.0.send(ev)
+    }
+}
+
+/// This build's default backend: no input, ever.
 #[derive(Debug)]
 pub(crate) struct NoInput;
 
