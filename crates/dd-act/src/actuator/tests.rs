@@ -46,9 +46,21 @@ struct FakeConsent {
 impl StartConsent for FakeConsent {
     fn consume(&self, kind: ActionKind, badge_key: &str, _version: StateVersion) -> bool {
         self.asked.lock().unwrap().push((kind, badge_key.into()));
-        self.grants
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |g| g.checked_sub(1))
-            .is_ok()
+        // a compare-exchange loop (the std helper's name differs between
+        // toolchains)
+        loop {
+            let g = self.grants.load(Ordering::SeqCst);
+            if g == 0 {
+                return false;
+            }
+            if self
+                .grants
+                .compare_exchange(g, g - 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return true;
+            }
+        }
     }
 }
 
