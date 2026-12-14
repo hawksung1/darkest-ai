@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use dd_core::StateClock;
 
 use super::env::{Env, HotkeyService, ScreenReporter};
-use super::exec::{Backend, NoInput};
+use super::exec::{Backend, External, InputBackend, NoInput};
 use super::gate::{Gate, GateConfig};
 use super::gesture::{GESTURE_MAX_AGE, GestureFilter, GestureKind, GestureShared, UserGesture};
 use super::scaled;
@@ -210,6 +210,22 @@ impl SafetyRoot {
             return Err(AlreadyInstalled);
         }
         let root = SafetyRoot::build(config, Arc::new(Env::live()), Arc::new(NoInput));
+        install_panic_stop(&root.stop);
+        Ok(root)
+    }
+
+    /// Like [`SafetyRoot::install`], with an input backend supplied by the
+    /// caller (`dd-act`'s Win32 backend). Everything else is identical: the
+    /// same gate, stop, preconditions and release logic stand between any
+    /// action and the backend. A second call in the same process fails.
+    pub fn install_with_backend(
+        config: GateConfig,
+        backend: Arc<dyn InputBackend>,
+    ) -> Result<SafetyRoot, AlreadyInstalled> {
+        if SAFETY_ROOT_INSTALLED.swap(true, Ordering::SeqCst) {
+            return Err(AlreadyInstalled);
+        }
+        let root = SafetyRoot::build(config, Arc::new(Env::live()), Arc::new(External(backend)));
         install_panic_stop(&root.stop);
         Ok(root)
     }

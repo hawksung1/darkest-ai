@@ -11,7 +11,9 @@ pub mod legal;
 pub mod score;
 pub mod state;
 
-pub use action::{Action, ActionKind, ParamValue, RankedAction};
+pub use action::{
+    AUTO_NAVIGATE_PANELS, AUTO_NAVIGATE_SCREENS, Action, ActionKind, ParamValue, RankedAction,
+};
 pub use io::{Brain, Output, StateSource};
 pub use legal::{
     LegalAction, LegalRanked, StateClock, StateVersion, StateWatch, enforce_legal, enforce_legal_at,

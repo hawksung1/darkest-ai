@@ -25,6 +25,48 @@ jobs:
               echo "::error::$p enables dd-save/test-profile-0 in a normal (non-dev) build"; exit 1
             fi
           done
+      # The fake-OS harness (dd-ui `test-support`) must not be in any shipped
+      # build either.
+      - name: test-support is not in the release feature set
+        shell: bash
+        run: |
+          for p in dd-app dd-data dd-save dd-memscan dd-act dd-ui; do
+            if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "test-support"; then
+              echo "::error::$p enables dd-ui/test-support in a normal (non-dev) build"; exit 1
+            fi
+          done
+      # `cargo tree -p dd-app` never prints the root package's own feature
+      # nodes, so dd-app enabling its own `test-support` is invisible above:
+      # invert the tree on dd-app (same guard as ci.yml; the positive control
+      # makes an empty or changed output fail).
+      - name: dd-app's own test-support feature is off in a normal build
+        shell: bash
+        run: |
+          out=$(cargo tree --locked -p dd-app -e normal,features --target all -i dd-app)
+          echo "$out"
+          if ! grep -q 'dd-app feature "default"' <<<"$out"; then
+            echo "::error::inverted dd-app tree changed shape (no default feature node)"; exit 1
+          fi
+          if grep -q 'dd-app feature "test-support"' <<<"$out"; then
+            echo "::error::dd-app enables its own test-support feature in a normal (non-dev) build"; exit 1
+          fi
+      # Static twin of the dd-ui and dd-app guards: test-support may appear only
+      # in dd-ui (the definition), dd-act (dev-dependency) and dd-app (the empty
+      # feature and two dev-dependency lines).
+      - name: test-support appears only in dev-dependency lines
+        shell: bash
+        run: |
+          bad=0
+          if git grep -nE "test-support" -- '*Cargo.toml' ':!crates/dd-ui/Cargo.toml' ':!crates/dd-act/Cargo.toml' ':!crates/dd-app/Cargo.toml'; then
+            echo "::error::test-support enabled outside the dd-act and dd-app dev-dependencies"; bad=1
+          fi
+          if git grep -nE "test-support" -- crates/dd-app/Cargo.toml | grep -vE '^crates/dd-app/Cargo.toml:[0-9]+:(test-support = \[\]|dd-app = \{ path = "\.", features = \["test-support"\] \}|dd-ui = \{ workspace = true, features = \["test-support"\] \})[[:space:]]*$'; then
+            echo "::error::dd-app/Cargo.toml mentions test-support other than the empty feature and the two dev-dependency lines"; bad=1
+          fi
+          if git grep -nE "test-support" -- crates/dd-act/Cargo.toml | grep -vE "dd-ui = \{ workspace = true, features = \[\"test-support\"\] \}"; then
+            echo "::error::dd-act may only enable test-support on dd-ui, in [dev-dependencies]"; bad=1
+          fi
+          exit $bad
       - name: Build release binaries
         run: cargo build --release --locked -p dd-app -p dd-data -p dd-save
       - name: Package zip and checksums

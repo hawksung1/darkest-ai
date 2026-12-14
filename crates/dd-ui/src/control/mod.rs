@@ -59,6 +59,8 @@ mod policy;
 mod slot;
 mod start_key;
 mod stop;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 
@@ -67,7 +69,8 @@ pub use env::{
     GAME_PROCESS_NAMES, HEARTBEAT_MAX_AGE, HotkeyService, SCREEN_MAX_AGE, ScreenReporter,
 };
 pub use exec::{
-    ActuateError, Actuator, Execution, InputEvent, MouseButton, PERFORM_DEADLINE, actuate,
+    ActuateError, Actuator, Execution, InputBackend, InputEvent, MouseButton, PERFORM_DEADLINE,
+    SendToken, actuate,
 };
 pub use gate::{
     ConfirmRequest, DEFAULT_TTL, Gate, GateConfig, GateDecision, GateError, GateView,
