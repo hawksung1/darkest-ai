@@ -23,7 +23,7 @@ path = "src/bin/dd-hud-demo.rs"
 [features]
 # Type-check the Windows-only demo path on another OS (check/clippy only;
 # never link with it off Windows). See dd-ui's feature of the same name.
-win32-typecheck = ["dd-ui/win32-typecheck"]
+win32-typecheck = ["dd-ui/win32-typecheck", "dd-act/win32-typecheck"]
 # Tests only (self dev-dependency below): lets tests open the F10 popup latch
 # (`start::POPUP_F10_ANCHOR_LATCH`). CI checks it is in no normal build.
 test-support = []
@@ -35,6 +35,12 @@ dd-save.workspace = true
 dd-sim.workspace = true
 dd-brain.workspace = true
 dd-ui.workspace = true
+dd-plan.workspace = true
+# The Actuator (docs/design/dd-act.md). Reachable ONLY from this crate (CI
+# guard: no other Cargo.toml names it, and `dd_act` appears only in dd-act and
+# in this crate's `main.rs` and `actwire.rs`). A path dependency, not a
+# workspace dependency, so no other crate can say `dd-act.workspace = true`.
+dd-act = { path = "../dd-act" }
 
 [dev-dependencies]
 dd-app = { path = ".", features = ["test-support"] }

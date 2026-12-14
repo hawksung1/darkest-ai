@@ -59,11 +59,11 @@ mod policy;
 mod slot;
 mod start_key;
 mod stop;
-mod user_mouse;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 #[cfg(test)]
 mod tests;
+mod user_mouse;
 
 pub use dd_core::{LegalAction, StateVersion};
 pub use env::{
@@ -81,11 +81,11 @@ pub use gesture::{GESTURE_MAX_AGE, GestureFilter, GestureKind, OUR_EXTRA_INFO_TA
 pub use policy::{KindClass, KindPolicy};
 pub use slot::{SlotControl, SlotError};
 pub use start_key::{START_PRESS_MAX_AGE, StartKeyEvent, StartPress};
-pub use user_mouse::{MOUSE_HOOK_BEAT_MAX, UserMouseWatch};
 pub use stop::{
     AlreadyInstalled, EmergencyStop, RESET_MIN_DELAY, ResetError, ResetTicket, SafetyRoot,
     StopEpoch, StopReset,
 };
+pub use user_mouse::{MOUSE_HOOK_BEAT_MAX, UserMouseWatch};
 
 // Used by the Win32 hook and hotkey layer (and the unit tests).
 #[cfg(any(windows, feature = "win32-typecheck"))]

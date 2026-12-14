@@ -82,7 +82,9 @@ impl UserMouseWatch {
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(idle: Duration) -> Self {
         let w = UserMouseWatch(Arc::new(Shared {
-            since: Instant::now().checked_sub(idle).unwrap_or_else(Instant::now),
+            since: Instant::now()
+                .checked_sub(idle)
+                .unwrap_or_else(Instant::now),
             last_ms: AtomicU64::new(NEVER),
             installed: AtomicBool::new(true),
             beat_ms: AtomicU64::new(0),
@@ -140,7 +142,9 @@ impl UserMouseWatch {
 
     /// The hook thread is alive now.
     pub(crate) fn beat(&self) {
-        self.0.beat_ms.store(self.ms(Instant::now()), Ordering::SeqCst);
+        self.0
+            .beat_ms
+            .store(self.ms(Instant::now()), Ordering::SeqCst);
     }
 
     /// Whether the hook is installed and its thread woke up recently.
@@ -256,7 +260,11 @@ mod tests {
         let now = Instant::now();
         w.feed(ev(false, 0, now));
         let a = w.0.last_ms.load(Ordering::SeqCst);
-        w.feed(ev(false, 0, now.checked_sub(Duration::from_secs(5)).unwrap_or(now)));
+        w.feed(ev(
+            false,
+            0,
+            now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
+        ));
         assert_eq!(w.0.last_ms.load(Ordering::SeqCst), a);
         // an event stamped an hour ahead is treated as now, not as a long
         // quiet or a negative idle time

@@ -1122,6 +1122,12 @@ pub struct LoggedAction {
     pub item_target: Option<i64>,
     /// `enemy` / `ally` for targeted skills.
     pub side: Option<String>,
+    /// The `dd_core` action this row stands for (the Brain's own output,
+    /// already through `enforce_legal`): what an actuator would carry out.
+    pub action: dd_core::Action,
+    /// Skill-bar slot 1-4 of a skill row (the first click of the row), from
+    /// the same table that places the badge; `None` for other rows.
+    pub slot: Option<u8>,
     /// The Brain's score (rule score for the rule Brain).
     pub score: f32,
     /// P(win | this action now) from rollouts, when computed (diagnostic
@@ -1203,6 +1209,9 @@ pub struct AdviceRecord {
     pub unsupported: usize,
     pub approximated: usize,
     pub observation: Option<Observation>,
+    /// Every legal action of that observation (the list `enforce_legal`
+    /// filters against); empty when there is no observation.
+    pub legal: Vec<dd_core::Action>,
     /// `save` (save files only) or `screen+save` (acting hero and HP bars
     /// from the screen, the rest from the last save).
     pub source: &'static str,
@@ -1501,6 +1510,7 @@ pub fn advise_live<B: Brain + ?Sized>(
         unsupported: 0,
         approximated: 0,
         observation: None,
+        legal: Vec::new(),
         source: if screen.is_some() {
             "screen+save"
         } else {
@@ -1588,6 +1598,7 @@ pub fn advise_live<B: Brain + ?Sized>(
         rec.screen_notes = apply_screen_hp(&mut live.state, r);
     }
     rec.observation = Some(observation(c, &live.state));
+    rec.legal = dd_sim::legal_core_actions(c, &live.state);
     rec.omitted = live.omitted.clone();
     rec.omitted_items = live.omitted_items.clone();
     rec.omitted_effects = live.effects_not_read.clone();
@@ -1639,6 +1650,14 @@ pub fn advise_live<B: Brain + ?Sized>(
                     None
                 },
                 side,
+                action: r.action.clone(),
+                slot: details
+                    .all_rows
+                    .get(i)
+                    .and_then(|row| match row.highlights.first() {
+                        Some(dd_ui::AnchorId::SkillSlot(n)) if r.action.kind == "skill" => Some(*n),
+                        _ => None,
+                    }),
                 score: r.score,
                 best_p: details.best_p.get(i).copied().flatten(),
                 pct: details.all_rows.get(i).and_then(|row| row.pct),

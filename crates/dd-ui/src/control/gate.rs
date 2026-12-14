@@ -65,6 +65,12 @@ impl GateConfig {
     pub fn ttl(&self) -> Duration {
         self.ttl
     }
+
+    /// The kind policy (read-only: tests of the wiring pin that the
+    /// opt-in reversible tier is off).
+    pub fn policy(&self) -> &KindPolicy {
+        &self.policy
+    }
 }
 
 /// Why the gate refused.
