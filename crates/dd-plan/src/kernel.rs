@@ -367,11 +367,15 @@ impl KernelTable {
 
     /// Adds (or replaces) the samples of a key. Refused: no samples, more
     /// than `u16::MAX` samples, a party that is empty or has more than four
-    /// heroes, a sample whose hero count differs from the party label's.
+    /// heroes, a sample whose hero count differs from the party label's, an
+    /// encounter id or party label over 4096 bytes (the reader's cap).
     pub fn insert(&mut self, key: KernelKey, samples: Vec<FightSample>) -> Result<(), KernelError> {
         let n = label_len(&key.party);
         if n == 0 || n > MAX_PARTY {
             return Err(KernelError::Invalid("party size"));
+        }
+        if key.encounter.len() > MAX_STR || key.party.len() > MAX_STR {
+            return Err(KernelError::Invalid("string longer than 4096 bytes"));
         }
         if samples.is_empty() || samples.len() > usize::from(u16::MAX) {
             return Err(KernelError::Invalid("sample count"));
@@ -389,8 +393,13 @@ impl KernelTable {
         self.entries.get(key).map(Vec::as_slice)
     }
 
-    /// Serialises the table.
-    pub fn to_bytes(&self) -> Vec<u8> {
+    /// Serialises the table. `Err(Invalid)` when a stamp id is longer than
+    /// 4096 bytes (the reader refuses longer strings, so the table would not
+    /// load); entry strings are checked by [`insert`](Self::insert).
+    pub fn to_bytes(&self) -> Result<Vec<u8>, KernelError> {
+        if self.stamp.content_id.len() > MAX_STR || self.stamp.policy_id.len() > MAX_STR {
+            return Err(KernelError::Invalid("stamp string longer than 4096 bytes"));
+        }
         let mut b = Vec::new();
         b.extend_from_slice(MAGIC);
         b.extend_from_slice(&self.stamp.format.to_le_bytes());
@@ -417,7 +426,7 @@ impl KernelTable {
         }
         let sum = fnv1a(&b);
         b.extend_from_slice(&sum.to_le_bytes());
-        b
+        Ok(b)
     }
 
     /// The stamp stored in `bytes` without reading the entries (the checksum
@@ -441,6 +450,7 @@ impl KernelTable {
         }
         let n = r.u32()? as usize;
         let mut t = KernelTable::new(found);
+        let mut prev: Option<KernelKey> = None;
         for _ in 0..n {
             let encounter = r.string()?;
             let party = r.string()?;
@@ -479,6 +489,12 @@ impl KernelTable {
                 hp,
                 mode,
             };
+            // The writer emits keys in strictly increasing order; anything
+            // else is a duplicate or a reordered (damaged) file.
+            if prev.as_ref().is_some_and(|p| *p >= key) {
+                return Err(KernelError::Corrupt("duplicate or out-of-order key"));
+            }
+            prev = Some(key.clone());
             t.insert(key, samples)
                 .map_err(|_| KernelError::Corrupt("entry"))?;
         }
@@ -702,10 +718,10 @@ mod tests {
     fn round_trip_is_exact() {
         let t = demo::table();
         assert_eq!(t.len(), 15 * 5 * 3);
-        let bytes = t.to_bytes();
+        let bytes = t.to_bytes().unwrap();
         let back = KernelTable::from_bytes(&bytes, t.stamp()).unwrap();
         assert_eq!(back, t);
-        assert_eq!(back.to_bytes(), bytes, "serialisation is stable");
+        assert_eq!(back.to_bytes().unwrap(), bytes, "serialisation is stable");
         assert_eq!(KernelTable::peek_stamp(&bytes).unwrap(), *t.stamp());
         let key = t.keys().next().unwrap().clone();
         assert_eq!(back.samples(&key), t.samples(&key));
@@ -714,7 +730,7 @@ mod tests {
     #[test]
     fn stamp_mismatch_is_refused() {
         let t = demo::table();
-        let bytes = t.to_bytes();
+        let bytes = t.to_bytes().unwrap();
         for other in [
             KernelStamp::new("demo-v2", "demo-policy-v1"),
             KernelStamp::new("demo-v1", "demo-policy-v2"),
@@ -736,7 +752,7 @@ mod tests {
     #[test]
     fn damaged_bytes_are_errors_never_panics() {
         let t = demo::table();
-        let bytes = t.to_bytes();
+        let bytes = t.to_bytes().unwrap();
         // Every truncation.
         for n in (0..bytes.len()).step_by(97).chain([bytes.len() - 1]) {
             assert!(KernelTable::from_bytes(&bytes[..n], t.stamp()).is_err());
@@ -809,5 +825,104 @@ mod tests {
         assert_eq!(party_label(&["a", "b"]), "a+b");
         assert_eq!(label_len("a+b+c"), 3);
         assert_eq!(label_len(""), 0);
+    }
+
+    #[test]
+    fn long_strings_are_refused_not_truncated() {
+        let mut t = KernelTable::new(stamp());
+        let key = |enc: String, party: &str| KernelKey {
+            encounter: enc,
+            party: party.into(),
+            light: LightBand::Dim,
+            hp: HpBand::Full,
+            mode: ModeKey::Base,
+        };
+        let s = FightSample {
+            result: FightResult::Win,
+            rounds: 1,
+            heroes: vec![HeroDelta {
+                loss_permille: 0,
+                stress: 0,
+                died: false,
+            }],
+        };
+        assert!(
+            t.insert(key("e".repeat(MAX_STR), "a"), vec![s.clone()])
+                .is_ok()
+        );
+        assert!(
+            t.insert(key("e".repeat(MAX_STR + 1), "a"), vec![s.clone()])
+                .is_err()
+        );
+        assert!(
+            t.insert(key("e".into(), &"p".repeat(MAX_STR + 1)), vec![s])
+                .is_err()
+        );
+        // A table at the cap still round-trips.
+        let bytes = t.to_bytes().unwrap();
+        assert_eq!(KernelTable::from_bytes(&bytes, &stamp()).unwrap(), t);
+        // An oversized stamp string is refused by the writer.
+        let long = KernelStamp::new(&"c".repeat(MAX_STR + 1), "p");
+        assert!(matches!(
+            KernelTable::new(long).to_bytes(),
+            Err(KernelError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn duplicate_or_out_of_order_keys_are_corrupt() {
+        let sample = FightSample {
+            result: FightResult::Win,
+            rounds: 1,
+            heroes: vec![HeroDelta {
+                loss_permille: 0,
+                stress: 0,
+                died: false,
+            }],
+        };
+        let one = |enc: &str| {
+            let mut t = KernelTable::new(stamp());
+            t.insert(
+                KernelKey {
+                    encounter: enc.into(),
+                    party: "a".into(),
+                    light: LightBand::Dim,
+                    hp: HpBand::Full,
+                    mode: ModeKey::Base,
+                },
+                vec![sample.clone()],
+            )
+            .unwrap();
+            t.to_bytes().unwrap()
+        };
+        // Header = magic, format, two stamp strings, then the u32 count.
+        let st = stamp();
+        let head = 4 + 2 + (2 + st.content_id.len()) + (2 + st.policy_id.len());
+        let entry = |b: &[u8]| b[head + 4..b.len() - 8].to_vec();
+        let build = |b: &[u8], entries: &[Vec<u8>]| {
+            let mut out = b[..head].to_vec();
+            out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+            for e in entries {
+                out.extend_from_slice(e);
+            }
+            let sum = fnv1a(&out);
+            out.extend_from_slice(&sum.to_le_bytes());
+            out
+        };
+        let (a, b) = (one("a_enc"), one("b_enc"));
+        let (ea, eb) = (entry(&a), entry(&b));
+        // Sanity: the in-order pair loads.
+        let ok = build(&a, &[ea.clone(), eb.clone()]);
+        assert_eq!(KernelTable::from_bytes(&ok, &st).unwrap().len(), 2);
+        let dup = build(&a, &[ea.clone(), ea.clone()]);
+        assert_eq!(
+            KernelTable::from_bytes(&dup, &st),
+            Err(KernelError::Corrupt("duplicate or out-of-order key"))
+        );
+        let swapped = build(&a, &[eb, ea]);
+        assert_eq!(
+            KernelTable::from_bytes(&swapped, &st),
+            Err(KernelError::Corrupt("duplicate or out-of-order key"))
+        );
     }
 }

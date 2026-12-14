@@ -211,6 +211,9 @@ fn gen_combo(
     let mut starts = Vec::with_capacity(n);
     for (i, start) in compiled.template.hp.iter_mut().take(n).enumerate() {
         let max = compiled.template.max_hp[i];
+        if max < 1 {
+            return Err(GenError::Config("a hero has max HP below 1"));
+        }
         let hp = ((f64::from(max) * c.hp.representative_fraction()).round() as i16).clamp(1, max);
         *start = hp;
         starts.push((hp, max, compiled.template.stress[i]));

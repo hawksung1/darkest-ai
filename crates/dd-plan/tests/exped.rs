@@ -210,6 +210,68 @@ fn light_arithmetic_by_mode() {
     assert_eq!(ok(&base.run(&spec, 1)).kind, ExpedKind::Clear);
 }
 
+fn walk_only_spec(steps: &[(u16, u16)], torches: u32) -> ExpedSpec {
+    ExpedSpec {
+        party: party(),
+        supplies: Supplies {
+            food: Some(0),
+            torches: Some(torches),
+            firewood: None,
+        },
+        route: steps
+            .iter()
+            .map(|&(n, e)| Step::Walk {
+                new_areas: n,
+                explored_areas: e,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn torches_are_used_after_the_light_loss_and_counted() {
+    let kernel = demo::table();
+    let sim = ExpedSim::new(&kernel, meals(), ExpedRules::default());
+    // 100 -42 = 58 (above 50: none); 58 -42 = 16: two torches 16 -> 41 -> 66.
+    let o = *ok(&sim.run(&walk_only_spec(&[(6, 6), (6, 6)], 5), 1));
+    assert_eq!((o.light, o.torches), (66, 3));
+    // Stock of one: 16 -> 41 and no more.
+    let o = *ok(&sim.run(&walk_only_spec(&[(6, 6), (6, 6)], 1), 1));
+    assert_eq!((o.light, o.torches), (41, 0));
+    // No torches: the light just falls.
+    let o = *ok(&sim.run(&walk_only_spec(&[(6, 6), (6, 6)], 0), 1));
+    assert_eq!((o.light, o.torches), (16, 0));
+}
+
+#[test]
+fn light_exactly_on_the_threshold_uses_a_torch() {
+    let kernel = demo::table();
+    let sim = ExpedSim::new(&kernel, meals(), ExpedRules::default());
+    // 100 - 50 = 50: at the threshold, so one torch (50 -> 75).
+    let o = *ok(&sim.run(&walk_only_spec(&[(0, 50)], 3), 1));
+    assert_eq!((o.light, o.torches), (75, 2));
+    // 100 - 49 = 51: above the threshold, none.
+    let o = *ok(&sim.run(&walk_only_spec(&[(0, 49)], 3), 1));
+    assert_eq!((o.light, o.torches), (51, 3));
+}
+
+#[test]
+fn a_torch_policy_that_cannot_settle_is_na_in_runs_and_dry_runs() {
+    let kernel = demo::table();
+    let mut rules = ExpedRules::default();
+    rules.light.torch_gain = 0;
+    let sim = ExpedSim::new(&kernel, meals(), rules.clone());
+    let e = sim
+        .run(&walk_only_spec(&[(6, 6), (6, 6)], 5), 1)
+        .unwrap_err();
+    assert_eq!(e.mechanic, Mechanic::TorchUse);
+    assert_eq!(sim.counters().get(Mechanic::TorchUse), 1);
+    let route = walk_only_spec(&[(6, 6), (6, 6)], 0).route;
+    let m = ProvisionRules::default();
+    let e = rule_provisions(&route, 4, &meals(), &rules, &m).unwrap_err();
+    assert_eq!(e.mechanic, Mechanic::TorchUse);
+}
+
 #[test]
 fn hunger_eat_and_refuse() {
     let kernel = demo::table();
@@ -477,9 +539,30 @@ fn batch_estimate_is_withheld_when_any_run_is_na() {
 }
 
 #[test]
+fn one_na_run_in_a_batch_withholds_the_estimate() {
+    let kernel = demo::table();
+    let sim = ExpedSim::new(&kernel, meals(), ExpedRules::default());
+    let s = spec_with(Provisions {
+        food: 10,
+        torches: 5,
+    });
+    let mut rs = sim.run_batch(&s, 0..9, 1);
+    let mut bad = s.clone();
+    bad.route.insert(0, Step::Curio);
+    rs.push(sim.run(&bad, 9));
+    let sum = BatchSummary::from_results(&rs);
+    assert_eq!((sum.runs, sum.na), (10, 1));
+    assert!(sum.clear + sum.retreat + sum.wipe == 9);
+    assert!(sum.clear_estimate().is_none());
+    // Without the n/a run the same nine give an estimate.
+    let sum = BatchSummary::from_results(&rs[..9]);
+    assert!(sum.clear_estimate().is_some());
+}
+
+#[test]
 fn kernel_table_in_bytes_gives_the_same_runs() {
     let kernel = demo::table();
-    let bytes = kernel.to_bytes();
+    let bytes = kernel.to_bytes().unwrap();
     let back = KernelTable::from_bytes(&bytes, kernel.stamp()).unwrap();
     let spec = spec_with(Provisions {
         food: 2,

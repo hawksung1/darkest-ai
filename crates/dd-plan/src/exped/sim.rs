@@ -240,7 +240,7 @@ impl<'k> ExpedSim<'k> {
                     return Err(na(Mechanic::VoluntaryRetreat, NaReason::Unsupported));
                 }
             };
-            done += 1;
+            done = done.saturating_add(1);
             if let Flow::Ended(k) = flow {
                 kind = k;
                 break;
@@ -277,7 +277,7 @@ impl<'k> ExpedSim<'k> {
         let loss = u32::from(new_areas) * u32::from(l.new_area_loss)
             + u32::from(explored) * u32::from(l.explored_loss);
         run.light = run.light.saturating_sub(loss.min(255) as u8);
-        let used = use_torches(&mut run.light, Some(run.torches), l);
+        let used = use_torches(&mut run.light, Some(run.torches), l)?;
         run.torches -= used;
         Ok(())
     }

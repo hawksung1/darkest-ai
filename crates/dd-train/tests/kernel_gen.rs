@@ -79,7 +79,7 @@ fn generates_every_key_and_round_trips() {
         "different seeds give different fights"
     );
     // Round trip and stamp refusal.
-    let bytes = t.to_bytes();
+    let bytes = t.to_bytes().unwrap();
     assert_eq!(KernelTable::from_bytes(&bytes, t.stamp()).unwrap(), t);
     let other = KernelStamp::new("synthetic-v1", "scripted-v2");
     assert!(matches!(
@@ -95,11 +95,11 @@ fn generation_is_identical_at_1_and_4_threads() {
             .num_threads(threads)
             .build()
             .unwrap()
-            .install(|| make(4).to_bytes())
+            .install(|| make(4).to_bytes().unwrap())
     };
     let one = run(1);
     assert_eq!(one, run(4));
-    assert_eq!(one, make(4).to_bytes(), "and on the global pool");
+    assert_eq!(one, make(4).to_bytes().unwrap(), "and on the global pool");
 }
 
 #[test]

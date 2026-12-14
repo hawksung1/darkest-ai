@@ -111,7 +111,7 @@ pub fn rule_provisions(
                 let loss = u32::from(*new_areas) * u32::from(l.new_area_loss)
                     + u32::from(*explored_areas) * u32::from(l.explored_loss);
                 light = light.saturating_sub(loss.min(255) as u8);
-                torches += use_torches(&mut light, None, l);
+                torches += use_torches(&mut light, None, l)?;
             }
             Step::Corridor { reentry } => {
                 if buffer > 0 {
@@ -403,6 +403,32 @@ mod tests {
             torches: 2,
         };
         assert_eq!(cost(&torches_only, &no_food_price), Some(150));
+    }
+
+    #[test]
+    fn newcombe_matches_a_known_value() {
+        // Newcombe (1998) paired example: a=12 (both), b=9 (A only),
+        // c=2 (B only), d=4 (neither); method 10 gives about 0.0315 to
+        // 0.4521 for the difference 7/27. The sign of the correlation term
+        // matters: the wrong sign gives a visibly different interval.
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        for (n, x, y) in [
+            (12, true, true),
+            (9, true, false),
+            (2, false, true),
+            (4, false, false),
+        ] {
+            for _ in 0..n {
+                a.push(Some(x));
+                b.push(Some(y));
+            }
+        }
+        let d = paired_difference(&a, &b).unwrap();
+        assert_eq!((d.n, d.a_successes, d.b_successes), (27, 21, 14));
+        assert!((d.delta - 7.0 / 27.0).abs() < 1e-12);
+        assert!((d.lo - 0.0315).abs() < 2e-3, "lo {}", d.lo);
+        assert!((d.hi - 0.4521).abs() < 2e-3, "hi {}", d.hi);
     }
 
     #[test]

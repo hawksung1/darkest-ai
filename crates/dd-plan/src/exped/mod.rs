@@ -204,7 +204,7 @@ pub const LEDGER: [LedgerEntry; Mechanic::COUNT] = [
         "exped::sim",
         Approximated,
         "[wiki] torch +25; cap 100 is [unverified]",
-        "the party uses a torch before a walk when light is at or below a policy threshold [design]",
+        "at the end of a walk step, after its light loss, the party uses torches while light is at or below a policy threshold [design]; a zero torch gain or a threshold at or above the cap returns n/a",
     ),
     row(
         Mechanic::LightBands,
@@ -468,7 +468,11 @@ pub enum Step {
     VoluntaryRetreat,
 }
 
-/// A run to simulate.
+/// A run to simulate, **from the start of an expedition only**: the starting
+/// light (`LightRules::start`) and the fresh hunger buffer are rule values,
+/// not read values, so this spec must not be reused mid-expedition (a mid-run
+/// planner needs current light and buffer as `Option` inputs; that is not
+/// supported in v0).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpedSpec {
     /// The party, front rank first (1 to 4 heroes).
@@ -495,8 +499,8 @@ pub struct LightRules {
     pub torch_gain: u8,
     /// Highest light [unverified cap].
     pub cap: u8,
-    /// Policy [design]: use a torch before a walk while light is at or below
-    /// this and torches remain.
+    /// Policy [design]: at the end of a walk step, after its light loss, use
+    /// torches while light is at or below this and torches remain.
     pub torch_use_at_or_below: u8,
 }
 
@@ -598,14 +602,34 @@ impl Default for ExpedRules {
 /// time, as long as `available` allows and the light is below the cap.
 /// Returns how many were used. Shared by the simulator and the provisioning
 /// dry run so that the two cannot disagree.
-pub(crate) fn use_torches(light: &mut u8, available: Option<u32>, r: &LightRules) -> u32 {
+///
+/// n/a (`Invalid`) when the torch gain is 0 or the threshold is at or above
+/// the cap: the policy would never settle (an unbounded dry run when
+/// `available` is `None`).
+pub(crate) fn use_torches(
+    light: &mut u8,
+    available: Option<u32>,
+    r: &LightRules,
+) -> Result<u32, Na> {
+    if r.torch_gain == 0 {
+        return Err(Na {
+            mechanic: Mechanic::TorchUse,
+            why: NaReason::Invalid("torch gain is 0"),
+        });
+    }
+    if r.torch_use_at_or_below >= r.cap {
+        return Err(Na {
+            mechanic: Mechanic::TorchUse,
+            why: NaReason::Invalid("torch threshold at or above the cap"),
+        });
+    }
     let mut used = 0u32;
     while *light <= r.torch_use_at_or_below && *light < r.cap && available.is_none_or(|a| used < a)
     {
         *light = (*light).saturating_add(r.torch_gain).min(r.cap);
         used += 1;
     }
-    used
+    Ok(used)
 }
 
 /// How a run ended.
@@ -681,16 +705,36 @@ mod tests {
         let r = LightRules::for_mode(ModeKey::Base);
         let mut light = 10u8;
         // 10 -> 35 -> 60 (above 50): two torches.
-        assert_eq!(use_torches(&mut light, None, &r), 2);
+        assert_eq!(use_torches(&mut light, None, &r), Ok(2));
         assert_eq!(light, 60);
         let mut light = 10u8;
-        assert_eq!(use_torches(&mut light, Some(1), &r), 1);
+        assert_eq!(use_torches(&mut light, Some(1), &r), Ok(1));
         assert_eq!(light, 35);
         let mut light = 10u8;
-        assert_eq!(use_torches(&mut light, Some(0), &r), 0);
+        assert_eq!(use_torches(&mut light, Some(0), &r), Ok(0));
         assert_eq!(light, 10);
         let mut light = 51u8;
-        assert_eq!(use_torches(&mut light, None, &r), 0);
+        assert_eq!(use_torches(&mut light, None, &r), Ok(0));
+        // Exactly on the threshold counts as at or below.
+        let mut light = 50u8;
+        assert_eq!(use_torches(&mut light, None, &r), Ok(1));
+        assert_eq!(light, 75);
+    }
+
+    #[test]
+    fn torch_policy_that_cannot_settle_is_na() {
+        let mut r = LightRules::for_mode(ModeKey::Base);
+        r.torch_gain = 0;
+        let mut light = 10u8;
+        let e = use_torches(&mut light, None, &r).unwrap_err();
+        assert_eq!(
+            (e.mechanic, e.why),
+            (Mechanic::TorchUse, NaReason::Invalid("torch gain is 0"))
+        );
+        let mut r = LightRules::for_mode(ModeKey::Base);
+        r.torch_use_at_or_below = r.cap;
+        assert!(use_torches(&mut light, None, &r).is_err());
+        assert_eq!(light, 10);
     }
 
     #[test]
