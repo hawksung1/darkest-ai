@@ -34,9 +34,9 @@ jobs:
         run: cargo clippy -p dd-ui -p dd-app -p dd-memscan -p dd-save -p dd-act --features dd-ui/win32-typecheck,dd-app/win32-typecheck,dd-memscan/win32-typecheck,dd-save/win32-typecheck,dd-act/win32-typecheck --all-targets -- -D warnings
       - run: cargo test --workspace --locked
       # Input-sending and input-hooking APIs (review P15; SendInput exemption for
-      # dd-act's mouse backend: proposal P-2, approved by the investor in the
-      # head-session chat on 2026-12-14, recording as D-083 pending, independent
-      # security re-review pending): matched as bare
+      # dd-act's mouse backend: proposal P-2, approved by the investor, recorded as
+      # D-083 in docs/decision-log.md, 2026-12-14; independent security
+      # re-review pending): matched as bare
       # identifiers (word boundaries, so imports, aliases and comments count
       # too) plus any DllImport `EntryPoint =` renaming. Forbidden
       # everywhere, with two exemptions per call and per named file:
