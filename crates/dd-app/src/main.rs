@@ -57,7 +57,14 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
                      popup that is already up when no battle was played be
                      anchored by the game process and the profile_1 save
                      (30 s stable, one click per advisor run; see
-                     docs/research/popup-first-start.md)";
+                     docs/research/popup-first-start.md)
+  --no-f10           D-081: do not listen for the user's F10 (then no first
+                     click of a run can start: fail closed)
+  --auto-first-click
+                     D-081 (default OFF): restore the D-064 automatic first
+                     combat click that needs no F10. Without this flag the
+                     first combat click of a run needs the user's F10 press
+                     (docs/design/f10-start.md)";
 
 #[derive(Debug)]
 struct Args {
@@ -86,6 +93,11 @@ struct Args {
     capture_in_background: bool,
     /// `--popup-first-start` (D-076, default off).
     popup_first_start: bool,
+    /// `--no-f10` (D-081): no F10 listener (fail closed).
+    no_f10: bool,
+    /// `--auto-first-click` (D-081, default off): the D-064 first click
+    /// needs no F10 (the behaviour before D-081).
+    auto_first_click: bool,
 }
 
 /// The game install from `$DD_GAME_DIR`, else Steam detection (registry +
@@ -189,6 +201,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         dump_frames: 0,
         capture_in_background: false,
         popup_first_start: false,
+        no_f10: false,
+        auto_first_click: false,
     };
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -233,6 +247,8 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--no-screen" => a.screen = false,
             "--capture-in-background" => a.capture_in_background = true,
             "--popup-first-start" => a.popup_first_start = true,
+            "--no-f10" => a.no_f10 = true,
+            "--auto-first-click" => a.auto_first_click = true,
             "--dump-frames" => {
                 a.dump_frames = val("--dump-frames")?
                     .parse()
@@ -390,6 +406,20 @@ fn first_click_blockers(f: &FirstClick) -> Vec<&'static str> {
         "save_written_in_battle",
     );
     out
+}
+
+/// D-081: the first combat click of a run needs the user's F10 grant on top
+/// of every D-064/D-065 gate (default); `--auto-first-click` restores the
+/// behaviour before D-081. The D-064 blockers are never reduced.
+fn first_click_blockers_with_f10(
+    mut d064: Vec<&'static str>,
+    needs_f10: bool,
+    combat_grant: bool,
+) -> Vec<&'static str> {
+    if needs_f10 && !combat_grant {
+        d064.push("f10_not_pressed");
+    }
+    d064
 }
 
 /// D-064: the watched slot's parent folder, if it is the save folder of an
@@ -684,6 +714,20 @@ struct Session {
     /// until E7 is reviewed); a field only so tests can flip it.
     first_start_latch: bool,
     first_start: dd_app::popup::FirstStartAnchor,
+    /// D-081: the F10 consent tracker, whether the key listener runs (the
+    /// overlay installs it), the press and stop-chord events waiting for the
+    /// next heartbeat, the STOP file path, whether the game was in front at
+    /// the last poll, how long a combat badge has been presented, and the
+    /// `--auto-first-click` switch (default off: the first combat click
+    /// needs the F10 grant).
+    start: dd_app::start::StartConsent,
+    f10_listening: bool,
+    f10_press_pending: Option<u128>,
+    f10_cancel_pending: bool,
+    stop_path: Option<PathBuf>,
+    foreground: Option<(bool, Instant)>,
+    combat_badge_since: Option<Instant>,
+    auto_first_click: bool,
     /// Followed Darkest process (id, creation unix ms) and when it was read.
     game_identity: Option<(dd_app::popup::GameIdentity, Instant)>,
     /// The overlay's popup state (button, anchor, badge clock) and the
@@ -809,6 +853,14 @@ impl Session {
             popup_first_start: args.popup_first_start,
             first_start_latch: dd_app::popup::POPUP_FIRST_START_LATCH,
             first_start: dd_app::popup::FirstStartAnchor::default(),
+            start: dd_app::start::StartConsent::default(),
+            f10_listening: false,
+            f10_press_pending: None,
+            f10_cancel_pending: false,
+            stop_path: dd_app::start::stop_file_path(),
+            foreground: None,
+            combat_badge_since: None,
+            auto_first_click: args.auto_first_click,
             game_identity: None,
             popup_display: dd_app::popup::PopupDisplay::default(),
             presented_badges: Vec::new(),
@@ -1039,7 +1091,7 @@ impl Session {
             self.last_streak_sig.as_deref(),
         );
         self.last_streak_sig = self.first_party_sig.clone();
-        let blockers = first_click_blockers(&FirstClick {
+        let d064_blockers = first_click_blockers(&FirstClick {
             now_ms: now,
             uptime_ms: self.started_at.elapsed().as_millis(),
             profile: self.profile,
@@ -1058,7 +1110,6 @@ impl Session {
             battle_seen_ms: self.battle_seen_ms,
             first_battle_ms: self.first_battle_ms,
         });
-        let first_click_ok = blockers.is_empty();
         // D-073 (proposed): the popup-dismiss fields. The button comes
         // from the fresh screen reading, its position and verified flag
         // from the clickable registry (never from the helper).
@@ -1076,8 +1127,38 @@ impl Session {
                 .into_iter()
                 .find(|k| k.id == id)
         });
-        // The battle anchor wins; the process_save anchor (D-076) exists
-        // only without one (the first-start tracker is blind to it).
+        let popup_badge_ms = self
+            .popup_display
+            .badge_since
+            .filter(|_| self.visible && self.popup_view && screen == "popup")
+            .map(|t| t.elapsed().as_millis());
+        // D-081: the F10 consent (the press itself came from the key hook
+        // on the overlay thread). Computed before the anchors below.
+        self.update_f10(
+            now,
+            screen,
+            identity,
+            pbtn,
+            target.is_some_and(|k| k.verified),
+            popup_badge_ms,
+            d064_blockers.is_empty(),
+        );
+        let f10_popup = self
+            .start
+            .grant_of(dd_app::start::StartKind::Popup)
+            .copied();
+        // F10 requirement of the first combat click (D-081; default on).
+        let blockers = first_click_blockers_with_f10(
+            d064_blockers.clone(),
+            !self.auto_first_click,
+            self.start
+                .grant_of(dd_app::start::StartKind::Combat)
+                .is_some(),
+        );
+        let first_click_ok = blockers.is_empty();
+        // The battle anchor wins; an F10 grant (D-081) is next; the
+        // process_save anchor (D-076) exists only without either (the
+        // first-start tracker is blind to them).
         let (anchor_kind, anchor_ms, episode_ok, anchor_identity) =
             if let Some(a) = self.popup_chain.anchor_ms() {
                 (
@@ -1085,6 +1166,13 @@ impl Session {
                     Some(a),
                     self.popup_chain.episode_ok(),
                     self.popup_chain.identity(),
+                )
+            } else if let Some(g) = f10_popup {
+                (
+                    Some(dd_app::popup::AnchorKind::F10Start),
+                    Some(g.press_ms),
+                    true,
+                    g.identity(),
                 )
             } else if let Some(a) = self.first_start.anchor_ms() {
                 (
@@ -1119,11 +1207,6 @@ impl Session {
                 .filter(|_| self.visible && self.popup_view && screen == "popup")
                 .map(|t| t.elapsed().as_millis()),
         });
-        let popup_badge_ms = self
-            .popup_display
-            .badge_since
-            .filter(|_| self.visible && self.popup_view && screen == "popup")
-            .map(|t| t.elapsed().as_millis());
         let fs_quiet_since = identity.filter(|_| fs_quiet).map(|(_, c)| c);
         let popup_fields = format!(
             ",\"popup_dismiss_ok\":{},\"popup_anchor_ms\":{},\"popup_anchor_kind\":{},\"popup_episode_ok\":{},\"popup_game_pid\":{},\"popup_game_start_ms\":{},\"popup_blockers\":[{}],\"popup_badge_ms\":{},\"popup_streak\":{},\"popup_since_ms\":{},\"popup_button\":{},\"popup_first_start_enabled\":{},\"popup_first_start_stable\":{},\"popup_first_start_quiet_since_ms\":{},\"popup_first_start_blockers\":[{}]",
@@ -1194,6 +1277,8 @@ impl Session {
         });
         let line = format!("{}{walk_fields}}}", line.trim_end_matches('}'));
         let line = format!("{}{popup_fields}}}", line.trim_end_matches('}'));
+        let f10_fields = self.f10_fields();
+        let line = format!("{}{f10_fields}}}", line.trim_end_matches('}'));
         if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
         }
@@ -1666,6 +1751,11 @@ impl Session {
         ) {
             Some((pm, badges)) => {
                 self.presented_badges = badges;
+                if !self.popup_view && !self.presented_badges.is_empty() {
+                    self.combat_badge_since.get_or_insert_with(Instant::now);
+                } else {
+                    self.combat_badge_since = None;
+                }
                 if self.popup_view {
                     self.popup_display.on_presented(&self.presented_badges);
                 } else {
@@ -1686,7 +1776,130 @@ impl Session {
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn note_overlay_hidden(&mut self) {
         self.presented_badges.clear();
+        self.combat_badge_since = None;
         self.popup_display.on_hidden();
+    }
+
+    /// D-081: a hardware F10 press (OS event time `at`) reached the overlay
+    /// loop. It waits for the next heartbeat, which decides whether it mints
+    /// a grant (`dd_app::start`); the first one pending is kept.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn f10_press(&mut self, at: Instant) {
+        let ms = unix_ms().saturating_sub(at.elapsed().as_millis());
+        self.start.note_key(ms);
+        self.f10_press_pending.get_or_insert(ms);
+    }
+
+    /// D-081: any other hardware F10 event (release, repeat, refused press).
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn f10_key(&mut self, at: Instant) {
+        self.start
+            .note_key(unix_ms().saturating_sub(at.elapsed().as_millis()));
+    }
+
+    /// D-081: an emergency-stop chord was seen: F10 is off for this run.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn f10_cancel(&mut self) {
+        self.f10_cancel_pending = true;
+    }
+
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn set_f10_listening(&mut self, on: bool) {
+        self.f10_listening = on;
+    }
+
+    /// Whether the game window was in front at the last poll.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn note_foreground(&mut self, in_front: bool) {
+        self.foreground = Some((in_front, Instant::now()));
+    }
+
+    /// D-081: feeds this heartbeat's facts to the F10 consent tracker.
+    #[allow(clippy::too_many_arguments)]
+    fn update_f10(
+        &mut self,
+        now: u128,
+        screen: &str,
+        identity: Option<dd_app::popup::GameIdentity>,
+        button: Option<screen::PopupButton>,
+        button_verified: bool,
+        popup_badge_ms: Option<u128>,
+        d064_gates_open: bool,
+    ) {
+        let press = self.f10_press_pending.take();
+        let cancel = std::mem::take(&mut self.f10_cancel_pending);
+        let on_start_screen = matches!(screen, "popup" | "combat");
+        // The extra other-slot listing (names and times only, the D-064
+        // module) runs only for a press or a live grant, before expiry.
+        let need_quiet = on_start_screen
+            && (press.is_some() || self.start.grant().is_some())
+            && now < dd_app::start::F10_EXPIRES_MS;
+        let quiet = if need_quiet {
+            identity.and_then(|(_, created)| {
+                self.slot_root.as_deref().map(|root| {
+                    dd_app::slot_quiet::other_slots_quiet(root, "profile_1", u128::from(created))
+                })
+            })
+        } else {
+            None
+        };
+        let in_combat_view = self.visible && !self.popup_view && screen == "combat";
+        let input = dd_app::start::StartInput {
+            now_ms: now,
+            uptime_ms: self.started_at.elapsed().as_millis(),
+            press_ms: press,
+            cancel,
+            stop_file_present: dd_app::start::stop_file_present(self.stop_path.as_deref()),
+            game_foreground: self
+                .foreground
+                .is_some_and(|(f, at)| f && at.elapsed() < Duration::from_secs(2)),
+            screen,
+            sig: self.state_sig.map(|(s, _)| s),
+            button,
+            button_verified,
+            identity,
+            profile: self.profile,
+            slot_root_detected: self.slot_root.is_some(),
+            others_quiet_since_game_start: quiet,
+            raid_mtime_ms: self.save.as_ref().and_then(|w| w.raid_mtime_ms),
+            battle_anchor: self.popup_chain.anchor_ms().is_some(),
+            popup_badge_ms,
+            ranked_action: in_combat_view && !self.model.actions.is_empty(),
+            combat_badge_ms: self
+                .combat_badge_since
+                .filter(|_| in_combat_view)
+                .map(|t| t.elapsed().as_millis()),
+            d064_gates_open,
+        };
+        self.start.update(&input);
+    }
+
+    /// The `f10_*` heartbeat fields (D-081), as `,"key":value` pairs.
+    fn f10_fields(&self) -> String {
+        let list = |l: &[&str]| {
+            l.iter()
+                .map(|b| format!("\"{b}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let g = self.start.grant();
+        let num = |v: Option<u128>| v.map_or("null".to_string(), |v| v.to_string());
+        format!(
+            ",\"f10_enabled\":{},\"f10_grant_kind\":{},\"f10_press_ms\":{},\"f10_grant_expires_ms\":{},\"f10_quiet_since_ms\":{},\"f10_last_key_ms\":{},\"f10_last_press_ms\":{},\"f10_stable\":{},\"f10_blockers\":[{}],\"f10_last_refusal\":[{}],\"first_click_needs_f10\":{}",
+            self.f10_listening,
+            g.map_or("null".into(), |g| format!("\"{}\"", g.kind.name())),
+            num(g.map(|g| g.press_ms)),
+            num(g.map(dd_app::start::Grant::expires_ms)),
+            // A live grant means every other slot was verified quiet since
+            // the game process start at this heartbeat (names and times).
+            num(g.and_then(|g| g.identity()).map(|(_, c)| u128::from(c))),
+            num(self.start.last_key_ms()),
+            num(self.start.last_press_ms()),
+            self.start.stable(),
+            list(self.start.blockers()),
+            list(self.start.last_refusal()),
+            !self.auto_first_click,
+        )
     }
 
     /// The followed Darkest process, read every 2 s by the overlay loop.
@@ -1867,10 +2080,41 @@ fn overlay(
     // "combat" (it falls back to "none" after 2 s).
     let mut last_frame_hash: Option<u64> = None;
     let tick_session = Rc::clone(&session);
+    // D-081: the user's F10 (and any stop chord) through a listen-only
+    // low-level hook on this thread, which the overlay loop pumps. Without
+    // it no first click of a run can start (fail closed).
+    let mut f10_hook = if args.no_f10 {
+        None
+    } else {
+        match win32::safety::StartKeyHook::install() {
+            Ok(h) => Some(h),
+            Err(e) => {
+                eprintln!(
+                    "warning: the F10 listener could not be installed ({e}); the first click of a run cannot start"
+                );
+                None
+            }
+        }
+    };
+    session.borrow_mut().set_f10_listening(f10_hook.is_some());
     // Each poll: the save watcher, then (game in front only) one read-only
     // capture of the client area through the screen reader.
     let tick = move || -> Option<bool> {
         tick_session.borrow_mut().flush_unrendered();
+        if let Some(h) = f10_hook.as_mut() {
+            for ev in h.poll() {
+                let mut s = tick_session.borrow_mut();
+                match ev {
+                    dd_ui::control::StartKeyEvent::Press(p) => s.f10_press(p.at()),
+                    dd_ui::control::StartKeyEvent::F10Other { at } => s.f10_key(at),
+                    dd_ui::control::StartKeyEvent::Cancel { .. } => s.f10_cancel(),
+                }
+            }
+        }
+        let geom = gw.geometry();
+        tick_session.borrow_mut().note_foreground(
+            geom.is_some_and(|g| g.state.foreground_is_game && !g.minimized && g.state.visible),
+        );
         let mut dirty = save_tick()?;
         // The followed window must still belong to DD1 (a closed game's
         // window handle can be reused by another program).
@@ -1890,7 +2134,7 @@ fn overlay(
         if !use_screen {
             return Some(dirty);
         }
-        let Some(g) = gw.geometry() else {
+        let Some(g) = geom else {
             return Some(dirty);
         };
         // Normally only while the game is in front. With
@@ -2668,6 +2912,250 @@ mod tests {
             }
         }
         cleanup(&dir, &w);
+    }
+
+    /// D-081 helpers: a session whose F10 listener "runs" and whose STOP
+    /// file path is a scratch file (absent unless a test creates it).
+    fn f10_session(
+        tag: &str,
+        other_write_after_game_start: bool,
+    ) -> (Session, PathBuf, FirstStartWorld, PathBuf) {
+        let (mut s, dir, w) = first_start_session(tag, false, other_write_after_game_start, false);
+        s.set_f10_listening(true);
+        let stop = w.root.join("STOP-file");
+        let _ = std::fs::remove_file(&stop);
+        s.stop_path = Some(stop.clone());
+        (s, dir, w, stop)
+    }
+
+    /// One heartbeat with the game in front.
+    fn f10_beat(s: &mut Session, dir: &Path, w: &FirstStartWorld) -> serde_json::Value {
+        s.note_foreground(true);
+        fs_beat(s, dir, w, popup_read())
+    }
+
+    /// `n` stable popup heartbeats, then returns the last line.
+    fn f10_warm(s: &mut Session, dir: &Path, w: &FirstStartWorld, n: u32) -> serde_json::Value {
+        let mut hb = serde_json::Value::Null;
+        for _ in 0..n {
+            hb = f10_beat(s, dir, w);
+        }
+        hb
+    }
+
+    #[test]
+    fn an_f10_press_on_a_stable_popup_opens_the_popup_gate_with_anchor_f10() {
+        let (mut s, dir, w, _stop) = f10_session("f10a", false);
+        let hb = f10_warm(&mut s, &dir, &w, 4);
+        assert_eq!(hb["f10_enabled"], true);
+        assert_eq!(hb["popup_dismiss_ok"], false);
+        assert!(hb["f10_grant_kind"].is_null() && hb["popup_anchor_kind"].is_null());
+        // Without a press nothing opens, however long the popup stays.
+        let hb = f10_warm(&mut s, &dir, &w, 6);
+        assert_eq!(hb["popup_dismiss_ok"], false, "{hb}");
+        assert_eq!(hb["f10_blockers"], serde_json::json!([]));
+        // The press.
+        s.f10_press(Instant::now());
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert_eq!(hb["popup_dismiss_ok"], true, "{hb}");
+        assert_eq!(hb["popup_anchor_kind"], "f10");
+        assert_eq!(hb["f10_grant_kind"], "popup");
+        assert_eq!(hb["popup_blockers"], serde_json::json!([]));
+        assert_eq!(hb["popup_game_pid"], w.game.0);
+        assert_eq!(hb["popup_game_start_ms"], w.game.1);
+        assert_eq!(hb["popup_anchor_ms"], hb["f10_press_ms"]);
+        assert!(hb["f10_grant_expires_ms"].as_u64() > hb["f10_press_ms"].as_u64());
+        assert!(hb["f10_last_key_ms"].is_u64());
+        assert_eq!(hb["f10_quiet_since_ms"], w.game.1);
+        // A repeated press does not move the grant.
+        let press = hb["f10_press_ms"].clone();
+        s.f10_press(Instant::now());
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert_eq!(hb["f10_press_ms"], press);
+        assert_eq!(
+            hb["f10_last_refusal"],
+            serde_json::json!(["grant_already_live"])
+        );
+        assert_eq!(hb["popup_dismiss_ok"], true);
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn an_f10_press_is_refused_when_a_gate_it_does_not_satisfy_fails() {
+        // (name, expected refusal) per scenario; each builds its own world.
+        // 1. Another slot was written after the game started.
+        let (mut s, dir, w, _stop) = f10_session("f10b", true);
+        f10_warm(&mut s, &dir, &w, 4);
+        s.f10_press(Instant::now());
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert!(hb["f10_grant_kind"].is_null(), "{hb}");
+        assert_eq!(hb["popup_dismiss_ok"], false);
+        assert_eq!(
+            hb["f10_last_refusal"],
+            serde_json::json!(["other_slots_not_quiet_since_game_start"])
+        );
+        cleanup(&dir, &w);
+        // 2. The watched slot is not profile_1 (F10 on profile_0).
+        let (mut s, dir, w, _stop) = f10_session("f10c", false);
+        s.profile = Some(0);
+        f10_warm(&mut s, &dir, &w, 4);
+        s.f10_press(Instant::now());
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert!(hb["f10_grant_kind"].is_null() && hb["popup_dismiss_ok"] == false);
+        assert_eq!(hb["f10_last_refusal"], serde_json::json!(["not_profile_1"]));
+        cleanup(&dir, &w);
+        // 3. The STOP file exists.
+        let (mut s, dir, w, stop) = f10_session("f10d", false);
+        std::fs::write(&stop, b"").unwrap();
+        f10_warm(&mut s, &dir, &w, 4);
+        s.f10_press(Instant::now());
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert!(hb["f10_grant_kind"].is_null() && hb["popup_dismiss_ok"] == false);
+        assert_eq!(hb["f10_last_refusal"], serde_json::json!(["stop_file"]));
+        // Removing STOP afterwards does not revive that press.
+        std::fs::remove_file(&stop).unwrap();
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert!(hb["f10_grant_kind"].is_null() && hb["popup_dismiss_ok"] == false);
+        cleanup(&dir, &w);
+        // 4. The game is not in front at the heartbeat.
+        let (mut s, dir, w, _stop) = f10_session("f10e", false);
+        f10_warm(&mut s, &dir, &w, 4);
+        s.f10_press(Instant::now());
+        s.foreground = Some((false, Instant::now()));
+        s.set_game_identity(Some(w.game));
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        s.last_heartbeat = None;
+        s.heartbeat();
+        let hb = last_heartbeat(&dir);
+        assert!(hb["f10_grant_kind"].is_null());
+        assert!(
+            hb["f10_last_refusal"]
+                .to_string()
+                .contains("game_not_foreground")
+        );
+        cleanup(&dir, &w);
+        // 5. An unstable reading (only 3 beats before the press).
+        let (mut s, dir, w, _stop) = f10_session("f10f", false);
+        f10_warm(&mut s, &dir, &w, 2);
+        s.f10_press(Instant::now());
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert!(hb["f10_grant_kind"].is_null());
+        assert_eq!(
+            hb["f10_last_refusal"],
+            serde_json::json!(["screen_unstable"])
+        );
+        cleanup(&dir, &w);
+        // 6. A popup with no known button.
+        let (mut s, dir, w, _stop) = f10_session("f10g", false);
+        let none_btn = ScreenRead {
+            popup_button: None,
+            ..popup_read()
+        };
+        for _ in 0..4 {
+            s.note_foreground(true);
+            fs_beat(&mut s, &dir, &w, none_btn);
+        }
+        s.f10_press(Instant::now());
+        s.note_foreground(true);
+        let hb = fs_beat(&mut s, &dir, &w, none_btn);
+        assert!(hb["f10_grant_kind"].is_null() && hb["popup_dismiss_ok"] == false);
+        assert!(
+            hb["f10_last_refusal"]
+                .to_string()
+                .contains("popup_button_unknown_or_unverified")
+        );
+        cleanup(&dir, &w);
+    }
+
+    fn last_heartbeat(dir: &Path) -> serde_json::Value {
+        let log = std::fs::read_to_string(dir.join("advice.jsonl")).unwrap();
+        log.lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .rfind(|v| v["kind"] == "heartbeat")
+            .expect("a heartbeat line")
+    }
+
+    #[test]
+    fn a_live_f10_grant_is_voided_by_stop_chord_stop_file_or_change() {
+        let (mut s, dir, w, stop) = f10_session("f10h", false);
+        f10_warm(&mut s, &dir, &w, 4);
+        s.f10_press(Instant::now());
+        assert_eq!(f10_beat(&mut s, &dir, &w)["popup_dismiss_ok"], true);
+        // The STOP file appears: the grant and the popup gate close.
+        std::fs::write(&stop, b"").unwrap();
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert!(hb["f10_grant_kind"].is_null() && hb["popup_dismiss_ok"] == false);
+        std::fs::remove_file(&stop).unwrap();
+        // No revival without a new press, which needs a fresh stable run.
+        assert_eq!(f10_beat(&mut s, &dir, &w)["popup_dismiss_ok"], false);
+        f10_warm(&mut s, &dir, &w, 5);
+        s.f10_press(Instant::now());
+        assert_eq!(f10_beat(&mut s, &dir, &w)["popup_dismiss_ok"], true);
+        // A stop chord closes F10 for the rest of the run.
+        s.f10_cancel();
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert!(hb["f10_grant_kind"].is_null() && hb["popup_dismiss_ok"] == false);
+        s.f10_press(Instant::now());
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert!(hb["f10_grant_kind"].is_null());
+        assert!(
+            hb["f10_last_refusal"]
+                .to_string()
+                .contains("cancelled_by_stop_chord")
+        );
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn without_a_listener_or_press_nothing_starts_and_the_default_needs_f10() {
+        // --no-f10 style: no listener, nobody calls f10_press.
+        let (mut s, dir, w, _stop) = f10_session("f10i", false);
+        s.set_f10_listening(false);
+        let hb = f10_warm(&mut s, &dir, &w, 12);
+        assert_eq!(hb["f10_enabled"], false);
+        assert_eq!(hb["popup_dismiss_ok"], false);
+        assert_eq!(hb["first_click_needs_f10"], true);
+        assert!(!s.auto_first_click);
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn the_first_combat_click_needs_f10_on_top_of_every_d064_gate() {
+        // Default: the F10 blocker is added, nothing is removed.
+        assert_eq!(
+            first_click_blockers_with_f10(vec![], true, false),
+            vec!["f10_not_pressed"]
+        );
+        assert_eq!(
+            first_click_blockers_with_f10(vec!["raid_age"], true, false),
+            vec!["raid_age", "f10_not_pressed"]
+        );
+        // A grant satisfies only the F10 blocker: D-064 failures stay.
+        assert!(first_click_blockers_with_f10(vec![], true, true).is_empty());
+        assert_eq!(
+            first_click_blockers_with_f10(vec!["party_mismatch"], true, true),
+            vec!["party_mismatch"]
+        );
+        // --auto-first-click is the old behaviour, and still no relaxation.
+        assert!(first_click_blockers_with_f10(vec![], false, false).is_empty());
+        assert_eq!(
+            first_click_blockers_with_f10(vec!["raid_age"], false, true),
+            vec!["raid_age"]
+        );
+    }
+
+    #[test]
+    fn the_flags_parse_and_default_to_f10_required() {
+        let base = ["--save-dir", "X:/s/profile_1"].map(String::from);
+        let a = parse(base.iter().cloned()).unwrap();
+        assert!(!a.no_f10 && !a.auto_first_click);
+        let a = parse(
+            base.iter()
+                .cloned()
+                .chain(["--no-f10", "--auto-first-click"].map(String::from)),
+        )
+        .unwrap();
+        assert!(a.no_f10 && a.auto_first_click);
     }
 
     #[test]
