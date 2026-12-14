@@ -14,11 +14,13 @@ pub mod camp;
 pub mod campaign;
 pub mod decision;
 pub mod dungeon;
+pub mod economy;
 pub mod exped;
 pub mod kernel;
 pub mod party;
 pub mod prep;
 pub mod provision;
+pub mod quirks;
 pub mod town;
 pub mod world;
 
