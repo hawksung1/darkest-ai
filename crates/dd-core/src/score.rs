@@ -162,10 +162,14 @@ pub enum HeadlineKind {
 
 /// Why a headline has no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Unavailable {
     /// The simulation that would produce it does not exist yet ("n/a: no
     /// expedition/campaign simulation yet").
     NoSimulation,
+    /// The simulation exists but does not model a mechanic this value
+    /// depends on; that is not the same as "no simulation".
+    Unsupported,
     /// An input the estimate needs could not be read (a `None` upstream).
     MissingInput,
     /// The estimator returned something unusable (no rollouts, more
@@ -199,8 +203,10 @@ impl Estimate {
         let half = z * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt() / denom;
         Some(Self {
             p,
-            lo: (centre - half).clamp(0.0, 1.0),
-            hi: (centre + half).clamp(0.0, 1.0),
+            // Rounding can put a bound ~1e-16 on the wrong side of p (p = 0 or
+            // 1); the interval must contain p exactly.
+            lo: (centre - half).clamp(0.0, 1.0).min(p),
+            hi: (centre + half).clamp(0.0, 1.0).max(p),
             rollouts,
         })
     }
@@ -478,5 +484,50 @@ mod tests {
         let n = Headline::unavailable(HeadlineKind::ClearGame, Unavailable::NoSimulation);
         assert_eq!(n.kind, HeadlineKind::ClearGame);
         assert!(n.estimate().is_none() && !n.is_calibrated());
+    }
+
+    #[test]
+    fn wilson_interval_contains_p_exactly() {
+        for n in 1..=10_000u32 {
+            for s in [0, n] {
+                let e = Estimate::from_counts(s, n).unwrap();
+                let (lo, hi) = e.ci95();
+                assert!(lo <= e.p() && e.p() <= hi, "n={n} s={s} {lo} {hi}");
+                assert!((0.0..=1.0).contains(&lo) && (0.0..=1.0).contains(&hi));
+            }
+        }
+        for n in [2u32, 3, 7, 10, 50, 100, 997, 10_000] {
+            for k in 0..=20u32 {
+                let s = (u64::from(n) * u64::from(k) / 20) as u32;
+                let e = Estimate::from_counts(s, n).unwrap();
+                let (lo, hi) = e.ci95();
+                assert!(lo <= e.p() && e.p() <= hi, "n={n} s={s} {lo} {hi}");
+                // The clamp must not move interior bounds beyond float noise.
+                let nf = f64::from(n);
+                let z2 = 1.96_f64 * 1.96;
+                let d = 1.0 + z2 / nf;
+                let c = (e.p() + z2 / (2.0 * nf)) / d;
+                let h = 1.96 * (e.p() * (1.0 - e.p()) / nf + z2 / (4.0 * nf * nf)).sqrt() / d;
+                if s > 0 && s < n {
+                    assert!((lo - (c - h)).abs() < 1e-12 && (hi - (c + h)).abs() < 1e-12);
+                }
+            }
+        }
+        // The cases from the review.
+        let (_, hi) = Estimate::from_counts(6, 6).unwrap().ci95();
+        assert_eq!(hi, 1.0);
+        let (lo, _) = Estimate::from_counts(0, 11).unwrap().ci95();
+        assert_eq!(lo, 0.0);
+    }
+
+    #[test]
+    fn unsupported_is_distinct_from_no_simulation() {
+        let u = Headline::unavailable(HeadlineKind::ClearDungeon, Unavailable::Unsupported);
+        assert_eq!(
+            u.value,
+            HeadlineValue::Unavailable(Unavailable::Unsupported)
+        );
+        assert_ne!(Unavailable::Unsupported, Unavailable::NoSimulation);
+        assert!(u.estimate().is_none() && !u.is_calibrated());
     }
 }
