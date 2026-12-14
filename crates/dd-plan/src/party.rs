@@ -16,8 +16,11 @@
 //! A hero below the minimum is excluded too, conservatively: the "20 stress
 //! per level gap" rule is [unverified], so the planner does not rely on it.
 //! "A quest requires a trinket class" has no DD1 source known to this repo; it
-//! is a hook for quest data ([`QuestInfo::required_trinket_classes`]), empty
-//! unless the data says otherwise, `None` (unread) blocks the quest.
+//! is a hook for quest data ([`QuestInfo::required_trinket_classes`]). It is
+//! `None` (unread, blocks the quest) until the data is read. `Some(vec![])`
+//! ("no requirement") may only be set from an explicit sourced decision
+//! recorded in the decision log (for example "DD1 quests carry no
+//! trinket-class requirement"), never as a default.
 
 use std::collections::BTreeMap;
 
@@ -52,8 +55,12 @@ pub struct HeroInfo {
 
 impl HeroInfo {
     /// Fraction of the equipped combat skills that can be launched from
-    /// `rank` (1-4); `None` when the skills were not read.
+    /// `rank` (1-4); `None` when the skills were not read or `rank` is not a
+    /// party rank (0 or above 8 would overflow the mask shift).
     pub fn rank_fit(&self, rank: usize) -> Option<f64> {
+        if !(1..=8).contains(&rank) {
+            return None;
+        }
         let masks = self.skill_launch_masks.as_ref()?;
         if masks.is_empty() {
             return Some(0.0);
@@ -84,7 +91,9 @@ pub struct QuestInfo {
     pub bracket: Option<LevelBracket>,
     /// Class ids of trinkets the party must be able to field: for each class
     /// a party hero of that class must carry (or be able to equip from the
-    /// stash) a trinket restricted to that class. Empty = no requirement.
+    /// stash) a trinket restricted to that class. `Some(vec![])` = no
+    /// requirement, to be set only from a sourced, logged decision; `None` =
+    /// not read.
     pub required_trinket_classes: Option<Vec<String>>,
     /// Caller-normalised worth of the quest (reward or campaign priority);
     /// same unit as the other utility terms. `None` blocks the quest.
@@ -123,6 +132,8 @@ pub enum QuestBlock {
     NoEligibleHero,
     /// The listed trinket class cannot be fielded by any party.
     RequirementUnmet(String),
+    /// The quest value was read but is negative or not finite.
+    InvalidValue,
     /// More ordered parties than the enumeration cap allows.
     SpaceTooLarge,
 }
@@ -173,6 +184,9 @@ pub fn hero_eligibility(hero: &HeroInfo, quest: &QuestInfo) -> Result<(), HeroEx
         .in_treatment
         .ok_or(HeroExclusion::Unread("hero.in_treatment"))?;
     let level = hero.level.ok_or(HeroExclusion::Unread("hero.level"))?;
+    if hero.class.is_none() {
+        return Err(HeroExclusion::Unread("hero.class"));
+    }
     if hero.stress.is_none() {
         return Err(HeroExclusion::Unread("hero.stress"));
     }
@@ -262,7 +276,11 @@ pub fn plan_trinkets(
                     used[si] = true;
                     free[hi] -= 1;
                     equips[hi].push(t.clone());
-                    rating += f.rating.unwrap_or(0.0);
+                    // An unrated reserved trinket adds nothing to the sum (never a 0 guess
+                    // standing for a rating).
+                    if let Some(r) = f.rating {
+                        rating += r;
+                    }
                     done = true;
                     break 'heroes;
                 }
@@ -456,6 +474,9 @@ mod tests {
         assert_eq!(h.rank_fit(2), Some(0.5));
         assert_eq!(h.rank_fit(3), Some(0.5));
         assert_eq!(h.rank_fit(4), Some(0.25));
+        assert_eq!(h.rank_fit(0), None);
+        assert_eq!(h.rank_fit(9), None);
+        assert!(h.rank_fit(8).is_some());
         let mut u = h;
         u.skill_launch_masks = None;
         assert_eq!(u.rank_fit(1), None);
@@ -485,6 +506,7 @@ mod tests {
                 (|h: &mut HeroInfo| h.in_treatment = None) as fn(&mut HeroInfo),
             ),
             ("hero.level", |h| h.level = None),
+            ("hero.class", |h| h.class = None),
             ("hero.stress", |h| h.stress = None),
             ("hero.equipped", |h| h.equipped = None),
             ("hero.skill_launch_masks", |h| h.skill_launch_masks = None),
@@ -544,6 +566,32 @@ mod tests {
             party_is_legal(&[&a], &qu, &bk, &stash),
             Err(PartyIllegal::Requirement)
         );
+    }
+
+    #[test]
+    fn unrated_reserved_trinket_adds_nothing_to_the_rating() {
+        let mut qr = quest("q", 1, 6);
+        qr.required_trinket_classes = Some(vec!["crusader".into()]);
+        let a = hero("a", "crusader", 3, 0, &[1]);
+        let mut bk = book();
+        bk.insert(
+            "crusader_unknown".into(),
+            TrinketFact {
+                classes: vec!["crusader".into()],
+                rating: None,
+            },
+        );
+        let stash = vec!["crusader_unknown".to_string()];
+        let p = plan_trinkets(
+            &[&a],
+            qr.required_trinket_classes.as_deref().unwrap(),
+            &bk,
+            &stash,
+            false,
+        )
+        .unwrap();
+        assert_eq!(p.equips[0], vec!["crusader_unknown".to_string()]);
+        assert_eq!(p.rating, 0.0);
     }
 
     #[test]

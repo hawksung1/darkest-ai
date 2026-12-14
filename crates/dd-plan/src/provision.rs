@@ -168,8 +168,9 @@ pub struct ProvisionLine {
     pub want: u32,
     /// Units to buy now (never more than the budget and slots allow).
     pub buy: u32,
-    /// Gold per unit.
-    pub unit_price: u64,
+    /// Gold per unit; `None` when the item is not in the shop (nothing is
+    /// bought then, the price is unknown, never shown as 0).
+    pub unit_price: Option<u64>,
     /// `buy * unit_price`.
     pub cost: u64,
     /// Units wanted but not bought (budget or slots).
@@ -309,24 +310,30 @@ pub fn provision_plan(input: &ProvisionInput<'_>) -> Resolved<ProvisionPlan> {
     }
 
     let slots = input.shop.inventory_slots;
-    let mut slots_left = slots.map(|s| {
-        let used: u32 = input
-            .current
-            .iter()
-            .map(|(id, n)| match input.shop.items.get(id) {
-                Some(it) => div_ceil(*n, it.stack),
-                None => 0,
-            })
-            .sum();
-        s.saturating_sub(used)
-    });
+    // A cart item the shop does not list has an unknown stack size: the slots
+    // it occupies cannot be counted, so the plan is unresolved (never 0 slots).
+    let mut slots_left = match slots {
+        None => None,
+        Some(s) => {
+            let mut used = 0u32;
+            for (id, n) in input.current {
+                let it = input
+                    .shop
+                    .items
+                    .get(id)
+                    .ok_or(Unresolved::MissingInput("shop.stack"))?;
+                used = used.saturating_add(div_ceil(*n, it.stack));
+            }
+            Some(s.saturating_sub(used))
+        }
+    };
     let mut budget_left = input.budget;
     let mut lines = Vec::new();
     for (item, want) in wants {
         let have = input.current.get(&item).copied().unwrap_or(0);
         let to_buy = want.saturating_sub(have);
         if to_buy == 0 {
-            let unit_price = input.shop.items.get(&item).map_or(0, |s| s.unit_price);
+            let unit_price = input.shop.items.get(&item).map(|s| s.unit_price);
             lines.push(ProvisionLine {
                 item,
                 have,
@@ -369,7 +376,7 @@ pub fn provision_plan(input: &ProvisionInput<'_>) -> Resolved<ProvisionPlan> {
             have,
             want,
             buy,
-            unit_price: shop_item.unit_price,
+            unit_price: Some(shop_item.unit_price),
             cost,
             shortfall: to_buy - buy,
         });
@@ -615,6 +622,60 @@ mod tests {
     }
 
     #[test]
+    fn unknown_cart_item_is_unresolved_when_slots_are_enforced() {
+        let mut cart = BTreeMap::new();
+        cart.insert("mystery_item".to_string(), 3);
+        let run = |slots: Option<u32>, shop_items: &Shop| {
+            let mut s = shop_items.clone();
+            s.inventory_slots = slots;
+            provision_plan(&ProvisionInput {
+                length: QuestLength::Short,
+                party_size: 4,
+                light: LightRules::for_mode(Mode::Stygian),
+                profile: &profiles()[&QuestLength::Short],
+                policy: &policy(),
+                shop: &s,
+                current: &cart,
+                budget: 1000,
+            })
+        };
+        assert_eq!(
+            run(Some(16), &shop()),
+            Err(Unresolved::MissingInput("shop.stack"))
+        );
+        // Slots not enforced: the plan says so and still resolves.
+        assert!(!run(None, &shop()).unwrap().slots_enforced);
+    }
+
+    #[test]
+    fn nothing_to_buy_for_an_unlisted_item_shows_no_price() {
+        // The shop lists no shovel, the cart already holds enough of it.
+        let mut s = shop();
+        s.items.remove("shovel");
+        s.inventory_slots = None;
+        let mut p = profiles();
+        p.get_mut(&QuestLength::Short)
+            .unwrap()
+            .extras
+            .insert("shovel".into(), 1);
+        let mut cart = BTreeMap::new();
+        cart.insert("shovel".to_string(), 1);
+        let plan = provision_plan(&ProvisionInput {
+            length: QuestLength::Short,
+            party_size: 4,
+            light: LightRules::for_mode(Mode::Stygian),
+            profile: &p[&QuestLength::Short],
+            policy: &policy(),
+            shop: &s,
+            current: &cart,
+            budget: 1000,
+        })
+        .unwrap();
+        let l = plan.lines.iter().find(|l| l.item == "shovel").unwrap();
+        assert_eq!((l.buy, l.unit_price), (0, None));
+    }
+
+    #[test]
     fn items_in_the_cart_reduce_the_purchase() {
         let mut cart = BTreeMap::new();
         cart.insert("food".to_string(), 4);
@@ -682,7 +743,7 @@ mod tests {
                     plan.total_cost,
                     plan.lines
                         .iter()
-                        .map(|l| l.buy as u64 * l.unit_price)
+                        .map(|l| l.buy as u64 * l.unit_price.unwrap_or(0))
                         .sum::<u64>()
                 );
                 for l in &plan.lines {

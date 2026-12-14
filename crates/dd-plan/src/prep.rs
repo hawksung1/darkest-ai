@@ -241,7 +241,11 @@ pub struct PrepOutput {
     /// The same entries with labels and flags, best first.
     pub entries: Vec<PrepEntry>,
     /// Whether trinket choices could be made; `Err` = "n/a" with the reason
-    /// (for example "trinket effects unknown"). Then no `equip` step exists.
+    /// (for example "trinket effects unknown"). Then no *fill* equip exists
+    /// (nothing is equipped for its rating). An `equip` step can still exist
+    /// when the quest requires a trinket class: a required-class trinket is
+    /// reserved even when its effect is unknown, because the requirement is a
+    /// legality rule, not a rating choice.
     pub trinkets: Resolved<()>,
     /// Candidate plans, best first.
     pub plans: Vec<PlanSummary>,
@@ -293,14 +297,19 @@ fn dot(w: &[f64; 5], t: &[f64; 5]) -> f64 {
 /// Terms 0..=2 and 4 of a party (the trinket term is added later).
 fn base_terms(heroes: &[&HeroInfo], value: f64, shortfall: f64) -> [f64; 5] {
     let k = heroes.len() as f64;
+    // Callers pass only heroes that passed `hero_eligibility`, which proves
+    // `skill_launch_masks` and `stress` are read; a failure here is a bug.
     let fit: f64 = heroes
         .iter()
         .enumerate()
-        .map(|(i, h)| h.rank_fit(i + 1).unwrap_or(0.0))
+        .map(|(i, h)| {
+            h.rank_fit(i + 1)
+                .expect("eligible hero has skill_launch_masks read")
+        })
         .sum();
     let stress: f64 = heroes
         .iter()
-        .map(|h| f64::from(h.stress.unwrap_or(0)) / 100.0)
+        .map(|h| f64::from(h.stress.expect("eligible hero has stress read")) / 100.0)
         .sum();
     // Terms carry their sign through the weights, so all are non-negative.
     [value, fit / k, stress / k, 0.0, shortfall]
@@ -318,7 +327,8 @@ fn prepare_quest(
     let length = q.length.ok_or(QuestBlock::Unread("quest.length"))?;
     let value = q.value.ok_or(QuestBlock::Unread("quest.value"))?;
     if !value.is_finite() || value < 0.0 {
-        return Err(QuestBlock::Unread("quest.value"));
+        // Read, but not a usable worth: a different reason from "unread".
+        return Err(QuestBlock::InvalidValue);
     }
     let required = q
         .required_trinket_classes
@@ -417,35 +427,95 @@ fn same_action(a: &Action, b: &Action) -> bool {
 }
 
 /// The first step of the plan not yet done on screen (planner.md 3.2).
-fn next_action(c: &Candidate, prepared: &[Prepared], input: &PrepInput, sel: &Selection) -> Action {
+///
+/// `None` = n/a: the plan cannot be advanced safely. That is the case when
+/// the plan is done except that a party slot outside the plan (index at or
+/// above the party size) is still occupied, or a planned slot holds another
+/// hero. There is no "clear slot" action kind, so no click is proposed and,
+/// above all, no irreversible `embark` (it would take the wrong party).
+fn next_action(
+    c: &Candidate,
+    prepared: &[Prepared],
+    input: &PrepInput,
+    sel: &Selection,
+) -> Option<Action> {
     let p = &prepared[c.prepared];
     let quest = &input.quests[p.qi];
     if sel.quest.as_deref() != Some(quest.id.as_str()) {
-        return Action::new(ActionKind::ChooseQuest.name()).with("quest", quest.id.as_str());
+        return Some(Action::new(ActionKind::ChooseQuest.name()).with("quest", quest.id.as_str()));
     }
     for (slot, &hi) in c.order.iter().enumerate() {
         let hero = &input.heroes[hi];
         if sel.party[slot].as_deref() != Some(hero.id.as_str()) {
-            return Action::new(ActionKind::SetParty.name())
-                .with("hero", hero.id.as_str())
-                .with("slot", slot as i64 + 1);
+            return Some(
+                Action::new(ActionKind::SetParty.name())
+                    .with("hero", hero.id.as_str())
+                    .with("slot", slot as i64 + 1),
+            );
         }
     }
     for (slot, &hi) in c.order.iter().enumerate() {
         if let Some(t) = c.equips[slot].first() {
-            return Action::new(ActionKind::Equip.name())
-                .with("hero", input.heroes[hi].id.as_str())
-                .with("trinket", t.as_str());
+            return Some(
+                Action::new(ActionKind::Equip.name())
+                    .with("hero", input.heroes[hi].id.as_str())
+                    .with("trinket", t.as_str()),
+            );
         }
     }
     for l in &p.provision.lines {
         if l.buy > 0 {
-            return Action::new(ActionKind::Provision.name())
-                .with("item", l.item.as_str())
-                .with("count", i64::from(l.buy));
+            return Some(
+                Action::new(ActionKind::Provision.name())
+                    .with("item", l.item.as_str())
+                    .with("count", i64::from(l.buy)),
+            );
         }
     }
-    Action::new(ActionKind::Embark.name())
+    // Embark takes the party as it stands: every slot must be exactly the
+    // planned hero, and every slot beyond the plan must be empty.
+    for (slot, have) in sel.party.iter().enumerate() {
+        let want = c.order.get(slot).map(|&hi| input.heroes[hi].id.as_str());
+        if have.as_deref() != want {
+            return None;
+        }
+    }
+    Some(Action::new(ActionKind::Embark.name()))
+}
+
+/// Sums the weights of plans that share the same next step (planner.md 3.2);
+/// plans without a step (`None`) are dropped. Order: first appearance.
+fn aggregate_steps(items: impl IntoIterator<Item = (Option<Action>, f64)>) -> Vec<(Action, f64)> {
+    let mut steps: Vec<(Action, f64)> = Vec::new();
+    for (a, p) in items {
+        let Some(a) = a else { continue };
+        match steps.iter_mut().find(|(s, _)| same_action(s, &a)) {
+            Some((_, w)) => *w += p,
+            None => steps.push((a, p)),
+        }
+    }
+    steps
+}
+
+/// The class a `RequirementUnmet` names: the first required class that no
+/// eligible hero plus the stash can field on its own; when each can be
+/// fielded alone (the classes compete for slots or party seats), the first
+/// required class.
+fn unfieldable_class(
+    input: &PrepInput,
+    eligible: &[usize],
+    required: &[String],
+    stash: &[String],
+) -> String {
+    let all: Vec<&HeroInfo> = eligible.iter().map(|&i| &input.heroes[i]).collect();
+    required
+        .iter()
+        .find(|c| {
+            plan_trinkets(&all, std::slice::from_ref(*c), &input.book, stash, false).is_none()
+        })
+        .or_else(|| required.first())
+        .cloned()
+        .expect("no eligible party implies a non-empty requirement list")
 }
 
 fn step(clickable: String) -> ClickStep {
@@ -554,9 +624,12 @@ pub fn plan(
                     let tops =
                         top_parties(input, &p, &mean_w, config.max_candidates, required, stash);
                     if tops.is_empty() {
-                        analysis.block = Some(QuestBlock::RequirementUnmet(
-                            required.first().cloned().unwrap_or_default(),
-                        ));
+                        analysis.block = Some(QuestBlock::RequirementUnmet(unfieldable_class(
+                            input,
+                            &p.eligible,
+                            required,
+                            stash,
+                        )));
                     } else {
                         let shortfall = p.provision.shortfall_fraction();
                         for (_, order) in tops {
@@ -614,13 +687,18 @@ pub fn plan(
         .ok_or(Unresolved::BadWeights)?;
 
     // Steps shared by several plans add their probabilities (planner.md 3.2).
-    let mut steps: Vec<(Action, f64)> = Vec::new();
-    for (c, p) in candidates.iter().zip(&ranking.p) {
-        let a = next_action(c, &prepared, input, selection);
-        match steps.iter_mut().find(|(s, _)| same_action(s, &a)) {
-            Some((_, w)) => *w += p,
-            None => steps.push((a, *p)),
-        }
+    // A plan with no safe next step is left out (the rest renormalise).
+    let steps = aggregate_steps(
+        candidates
+            .iter()
+            .zip(&ranking.p)
+            .map(|(c, p)| (next_action(c, &prepared, input, selection), *p)),
+    );
+    let total: f64 = steps.iter().map(|(_, w)| *w).sum();
+    if total.is_nan() || total <= 0.0 {
+        return Err(Unresolved::Pending(
+            "a party slot holds a hero outside the plan and there is no clear-slot action",
+        ));
     }
     let tasks: Vec<(Task, f64)> = steps
         .into_iter()
@@ -1148,6 +1226,166 @@ mod tests {
         assert!(needs_confirm(&Action::new("teleport")));
     }
 
+    /// Everything but the party is done: quest chosen, party as given.
+    fn state_with_party(i: &mut PrepInput, party: [Option<&str>; 4]) {
+        i.selection = Some(Selection {
+            quest: Some("q1".into()),
+            party: party.map(|h| h.map(String::from)),
+            ..Selection::default()
+        });
+    }
+
+    #[test]
+    fn embark_is_never_proposed_while_a_slot_outside_the_plan_is_occupied() {
+        // Only two heroes are eligible (d, e); a (level 1, under bracket 3..=4)
+        // is left in slot 3 from an earlier attempt.
+        let mut i = base_input();
+        i.quests.truncate(1);
+        i.heroes[0].level = Some(1);
+        for h in &mut i.heroes[1..3] {
+            h.in_treatment = Some(true);
+        }
+        let w = world(100_000, 5, &["q1"]);
+        let first = plan(&w, &i, &PrepConfig::default(), &all_actions(&i, &w)).unwrap();
+        let best = first.plans[0].party.clone();
+        assert_eq!(best.len(), 2);
+        // Provisions already in the cart, so only embark would be left.
+        let mut provisions = BTreeMap::new();
+        for l in &first.plans[0].provision.lines {
+            provisions.insert(l.item.clone(), l.want);
+        }
+        i.trinket_stash = Some(vec![]);
+        state_with_party(&mut i, [Some(&best[0]), Some(&best[1]), Some("a"), None]);
+        i.selection.as_mut().unwrap().provisions = provisions.clone();
+        let r = plan(&w, &i, &PrepConfig::default(), &all_actions(&i, &w));
+        match r {
+            Ok(o) => assert!(o.entries.iter().all(|e| e.task.action.kind != "embark")),
+            Err(e) => assert!(matches!(e, Unresolved::Pending(_)), "{e:?}"),
+        }
+        // Slot cleaned: embark is the step.
+        state_with_party(&mut i, [Some(&best[0]), Some(&best[1]), None, None]);
+        i.selection.as_mut().unwrap().provisions = provisions;
+        let o = plan(&w, &i, &PrepConfig::default(), &all_actions(&i, &w)).unwrap();
+        assert_eq!(o.entries[0].task.action.kind, "embark");
+    }
+
+    #[test]
+    fn a_planned_slot_holding_another_hero_is_never_embarked() {
+        // d and e are the only eligible heroes; slot 2 holds the ineligible a
+        // instead of the planned hero.
+        let mut i = base_input();
+        i.quests.truncate(1);
+        i.heroes[0].level = Some(1);
+        for h in &mut i.heroes[1..3] {
+            h.in_treatment = Some(true);
+        }
+        let w = world(100_000, 5, &["q1"]);
+        let best = plan(&w, &i, &PrepConfig::default(), &all_actions(&i, &w))
+            .unwrap()
+            .plans[0]
+            .clone();
+        let mut provisions = BTreeMap::new();
+        for l in &best.provision.lines {
+            provisions.insert(l.item.clone(), l.want);
+        }
+        i.trinket_stash = Some(vec![]);
+        state_with_party(&mut i, [Some(&best.party[0]), Some("a"), None, None]);
+        i.selection.as_mut().unwrap().provisions = provisions;
+        match plan(&w, &i, &PrepConfig::default(), &all_actions(&i, &w)) {
+            Ok(o) => assert!(o.entries.iter().all(|e| e.task.action.kind != "embark")),
+            Err(e) => assert!(matches!(e, Unresolved::Pending(_)), "{e:?}"),
+        }
+    }
+
+    #[test]
+    fn aggregation_sums_shared_next_steps_exactly() {
+        let a = Action::new("set_party")
+            .with("hero", "x")
+            .with("slot", 1i64);
+        let b = Action::new("set_party")
+            .with("hero", "y")
+            .with("slot", 1i64);
+        let out = aggregate_steps([
+            (Some(a.clone()), 0.25),
+            (Some(b.clone()), 0.5),
+            (Some(a.clone()), 0.125),
+            (None, 0.0625),
+            (Some(a.clone()), 0.0625),
+        ]);
+        assert_eq!(out, vec![(a, 0.25 + 0.125 + 0.0625), (b, 0.5)]);
+    }
+
+    #[test]
+    fn entry_weights_are_the_sum_of_plan_probabilities_per_first_step() {
+        // Quest chosen, no party yet: the next step of a plan is
+        // set_party(its front hero, slot 1); parties share it by front hero.
+        let mut i = base_input();
+        i.quests.truncate(1);
+        state_with_party(&mut i, [None; 4]);
+        let w = world(5000, 5, &["q1"]);
+        let o = plan(&w, &i, &PrepConfig::default(), &all_actions(&i, &w)).unwrap();
+        let mut by_front: BTreeMap<String, f64> = BTreeMap::new();
+        for p in &o.plans {
+            *by_front.entry(p.party[0].clone()).or_default() += p.p;
+        }
+        assert!(
+            by_front.len() < o.plans.len(),
+            "the hand case needs parties sharing the first step"
+        );
+        assert_eq!(o.entries.len(), by_front.len());
+        for e in &o.entries {
+            let hero = match e.task.action.params.get("hero") {
+                Some(dd_core::ParamValue::Str(h)) => h.clone(),
+                other => panic!("no hero param: {other:?}"),
+            };
+            let expect = 100.0 * by_front[&hero];
+            // Largest-remainder rounding moves an entry by less than 1.
+            assert!(
+                (f64::from(e.percent) - expect).abs() < 1.0,
+                "{hero}: {} vs {expect}",
+                e.percent
+            );
+        }
+        // next_click_percents is the per-click sum of the entry percents.
+        let mut expect: BTreeMap<&str, u32> = BTreeMap::new();
+        for e in &o.entries {
+            *expect
+                .entry(e.task.plan.next().unwrap().clickable.as_str())
+                .or_insert(0) += e.percent;
+        }
+        assert_eq!(o.decision.next_click_percents(), expect);
+    }
+
+    #[test]
+    fn negative_or_nan_quest_value_has_its_own_reason() {
+        for v in [-1.0, f64::NAN, f64::INFINITY] {
+            let mut i = base_input();
+            i.quests[0].value = Some(v);
+            let o = run(&world(2000, 5, &["q1", "q2"]), &i, &legal_for(&i)).unwrap();
+            assert_eq!(o.quests[0].block, Some(QuestBlock::InvalidValue));
+        }
+    }
+
+    #[test]
+    fn unmet_requirement_names_the_class_that_failed() {
+        let mut i = base_input();
+        i.book.insert(
+            "crusader_charm".into(),
+            TrinketFact {
+                classes: vec!["crusader".into()],
+                rating: Some(2.0),
+            },
+        );
+        // The crusader has a charm available; the vestal does not.
+        i.trinket_stash = Some(vec!["crusader_charm".into()]);
+        i.quests[0].required_trinket_classes = Some(vec!["crusader".into(), "vestal".into()]);
+        let o = run(&world(2000, 5, &["q1", "q2"]), &i, &legal_for(&i)).unwrap();
+        assert_eq!(
+            o.quests[0].block,
+            Some(QuestBlock::RequirementUnmet("vestal".into()))
+        );
+    }
+
     /// Random worlds: the invariants hold whatever the roster looks like.
     #[test]
     fn property_random_worlds() {
@@ -1171,6 +1409,9 @@ mod tests {
                 hero.in_treatment = [Some(false), Some(true), None][rng.below(3) as usize];
                 if rng.below(10) == 0 {
                     hero.level = None;
+                }
+                if rng.below(8) == 0 {
+                    hero.class = None;
                 }
                 i.heroes.push(hero);
             }
@@ -1227,6 +1468,7 @@ mod tests {
                 );
                 for h in &party {
                     assert_ne!(h.in_treatment, Some(true));
+                    assert!(h.class.is_some(), "case {case}: unread class in a plan");
                 }
             }
         }
