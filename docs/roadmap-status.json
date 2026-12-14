@@ -26,7 +26,7 @@
       "id": "M3",
       "title": "Combat auto-play on a spare slot",
       "status": "not started",
-      "next": "safety-gate re-review; investor approval for input beyond helper scopes"
+      "next": "safety-gate re-review; investor approval for input beyond helper scopes; D-081: start automatic or F10 (feature/f10-start, needs security review)"
     }
   ],
   "phases": [
@@ -63,13 +63,14 @@
     {
       "id": "P5",
       "title": "Town management and embark",
-      "status": "not started",
-      "note": "planner design (PR #43) and dd-plan S0 skeleton (PR #53); nothing else"
+      "status": "in progress",
+      "note": "rule phases merged, advice-only, unwired, no click: prep #64 (A3 partial), town #68 (A4), camp #71 (A6), router/plan_live #70 (A9/A10 partial)"
     },
     {
       "id": "P6",
       "title": "Unattended campaign",
-      "status": "not started"
+      "status": "not started",
+      "note": "campaign simulator and headline numbers merged (#67, uncalibrated); no unattended play"
     },
     {
       "id": "P7",
@@ -80,7 +81,7 @@
       "id": "S",
       "title": "Simulator and self-play track",
       "status": "in progress",
-      "note": "dd-sim: trinkets/hero level (#44), mode overlays (#45), supplies from data (#54, D-077), validation harness (#61), rules batch-1 research (#59)"
+      "note": "dd-sim: trinkets/hero level (#44), mode overlays (#45), supplies from data (#54, D-077), validation harness (#61), rules batch-1 research (#59); affliction (#65, D-080, off by default); expedition sim (#66)"
     },
     {
       "id": "L",
@@ -94,7 +95,7 @@
       "note": "CI windows-tools artifact; README and release zip (PR #39); LICENSE and memscan-in-zip open"
     }
   ],
-  "open_prs": [60],
+  "open_prs": [],
   "top_risks": [
     "R-04",
     "R-05",
