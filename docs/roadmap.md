@@ -7,19 +7,19 @@ Everything below is planned; nothing is implemented yet.
 
 **Test-slot rule (Phases 3-7):** every auto-play development run and every completion test runs on a **spare or new save slot**, never on the user's real campaign. DD1 has permadeath and autosave.
 
-## Status (docs-lead, 2026-12-14; mirrors `docs/roadmap-status.json`, plan text below belongs to `pm`)
+## Status (docs-lead, 2026-12-14, after PR #71; mirrors `docs/roadmap-status.json`, plan text below belongs to `pm`)
 | Item | Status | Note |
 |---|---|---|
 | M1 Advice HUD in a real fight | in progress | advice mode merged (PR #8, #12 ...); live agreement 7/10, click-to-advice 3-12 s; HUD scoring phase 1 merged (#46); live run 2026-12-14 stuck on a first-start popup (FB-010) |
 | M2 Trained combat model beats rule Brain | not started | B3/B4 benchmarks not run |
-| M3 Combat auto-play on a spare slot | not started | helper scopes only (D-061..D-067, D-073, D-076); no Actuator |
+| M3 Combat auto-play on a spare slot | not started | helper scopes only (D-061..D-067, D-073, D-076); no Actuator; D-081: start by automatic or F10, `feature/f10-start` pending security review |
 | P0 Reconnaissance | in progress | E7 and E-ITEM open; E3/E4 partial; E5/E6 open |
 | P1 Foundation | in progress | out-of-combat loaders merged (#49); Windows unverified |
 | P2 Observation and advice HUD | in progress | popup handling, HUD scoring, ko catalog merged |
 | P3 Safety and combat auto-play | in progress | item use (#51), supplies (#54), hero effects from save (#58); safety gate needs re-review |
 | P4 Dungeon auto-play | in progress | walk v0 closed end to end (#48), measurements M1-M7 pending |
-| P5-P7 | not started | planner design (#43) and `dd-plan` S0 (#53) only |
-| S Simulator track | in progress | trinkets/hero level, mode overlays, supplies; validation harness (#61), rules batch-1 research (#59) |
+| P5-P7 | in progress (rule phases only, no click) | `dd-plan` rule phases merged: prep #64 (A3 partial), expedition sim #66, campaign sim #67, town #68 (A4), camp #71 (A6), router/plan_live #70 (A9/A10 partial); all advice-only and unwired; P6/P7 not started |
+| S Simulator track | in progress | trinkets/hero level, mode overlays, supplies; affliction (#65, off by default); validation harness (#61), rules batch-1 research (#59) |
 | D Distribution track | in progress | README and release zip (#39) |
 
 ## Phase 0 - Reconnaissance and decisions

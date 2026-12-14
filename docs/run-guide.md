@@ -61,6 +61,10 @@ Stop the advisor with Ctrl+C or by closing its window. It prints `watching <fold
 
 So at home you should expect: a panel in battles, nothing outside battles, and no AI playing the game by itself.
 
+Pending work, not in any verified build yet:
+- PR #75 (F10 start, pending independent security review) is intended to replace the manual first click with pressing F10 once. It is pending and NOT in any verified build; until it is reviewed and merged, the manual first click described above still applies.
+- PR #76 (`dd-act` input module) is pending, so `dd-advisor.exe` still sends no input today.
+
 ## 4. Gate blockers in the heartbeat
 
 Every 2 seconds the advisor writes a `heartbeat` line to `advice.jsonl` (in the output folder). `first_click_blockers` and `popup_blockers` / `popup_first_start_blockers` list the conditions that are currently failing. An empty list means that gate is open. A blocker is not an error: it says why no helper click is allowed. A closed gate is the safe default.

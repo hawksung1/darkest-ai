@@ -4,6 +4,22 @@ Date: 2026-12-13. Author: pm. Status: **proposal for CEO approval** (the CEO own
 Goal (fixed by the user, D-057): the AI clears the game (Stygian, Bloodmoon if Stygian with all DLCs is not allowed; all story DLCs, Butcher's Circus excluded) fully automatically; every action reaches a click only through the badge-before-click gate with percents.
 Cycle: test -> feedback -> planning selects -> dev builds. This file is the "planning selects" step.
 
+## Status (docs-lead, 2026-12-14; the plan text below is pm's and unchanged)
+| Item | Status | Evidence |
+|---|---|---|
+| A0 hero effects from save | done | PR #58 (D-078) |
+| A1 core types, score | done | PR #60 (D-079), estimate fixes PR #69 |
+| A2 expedition simulator v0, fight kernel | merged, v0 | PR #66 |
+| A3 prep logic | partial: rule phase done | PR #64; acceptance (1) needs A2 rollout scoring wired |
+| A4 town logic | rule phase done | PR #68; "done in town" is an explicit reversible `navigate` entry (no `Pending`); planner arm of the A5 A/B not wired |
+| A5 campaign sim, headline | rule phase done | PR #67; uncalibrated, planner-town arm pending |
+| A6 camp logic | rule phase done | PR #71; E-CAMP open |
+| A7a affliction and virtue | merged, off by default | PR #65 (D-080); enable gate open |
+| A8 validation harness | done (synthetic content only) | PR #61 |
+| A9 `plan_live`, A10 router | merged pure modules, partial; wiring pending | PR #70 (D-082); built in `dd-plan`; wiring blockers listed in D-082 |
+| A11, A12, A7b-A7j (except A7a) | A12 batch 1 merged (PR #59); others not started | - |
+Feedback backlog: now exists as `docs/status/feedback-backlog.md` (FB-001..FB-013).
+
 ## 0. Baseline and caveats (read first)
 - Baseline used: the `feature/dd-plan-s0` snapshot (dd-plan skeleton with `town/prep/dungeon/camp/campaign` stubs, `WorldView`, `decision.rs`, campaign clock predicates; dd-sim modules `camp.rs`, `obstacle.rs`, `surprise.rs`, `stall.rs`, `mode.rs`; dd-data `trinkets.rs`, `outofcombat.rs`, `modes.rs`; dd-save `views/walk.rs`; dd-app `walk.rs`, `walk_plan.rs`, `popup.rs`), plus `docs/design/planner.md`, `docs/design/dungeon-walk.md`, `docs/research/rules-coverage.md`, `docs/HANDOFF.md` (dated 2026-12-12, stale), `docs/company.md`. Item sizes use the rules-coverage scale (S < ~150 lines, M ~150-500, L ~500-1500, XL > 1500, rough).
 - **Not found on this host: `docs/status/feedback-backlog.md`.** Feedback items were therefore not mapped one by one. The CEO or docs-lead should check each backlog row against the item table below; an unmapped row becomes a new item, not a silent drop. [unconfirmed gap]
@@ -131,5 +147,5 @@ Only item the user must act on: the slot-proof run (or closing the tutorial popu
 
 ## 6. Open questions
 - Where the week counter, hero-death counter and boss progress live in the save (blocks real clock readings in A5/A9; research first).
-- Whether the feedback backlog contains rows not covered above (file not found here).
+- Whether every backlog row (`docs/status/feedback-backlog.md`, FB-001..FB-013) maps to an item: FB-007..FB-009 map to A3/A4/A6/A10 wiring; FB-010..FB-013 to the popup/capture work (B1); mapping check by `pm` pending.
 - Whether `exped` should use real combat rollouts for boss fights in v0 or only the kernel (default: kernel, bosses flagged "n/a" until A7e).

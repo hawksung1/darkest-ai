@@ -45,6 +45,14 @@ Sources are session reports; per-frame refs were not provided to this role, so t
 | FB-012 | 2026-12-14 | capture | P2 | no | Same digest: the game window in the background reads `screen=none` until `focus.ps1` brings it forward (D-062 is needed whenever the Claude app is in front). | The screen read does not depend on foreground state, or the dependency is documented and handled. | unaddressed (workaround: D-062 focus helper) | Same screen state read with the game in front and in background gives the same screen kind, or the background case is reported as "unreadable" and not as `none`. |
 | FB-013 | 2026-12-14 | capture | P2 | no | Same digest: the same popup read `screen=popup` or `screen=none` depending only on foreground state. | Consistent read; see FB-012. | unaddressed (same cause as FB-012 suspected `[guess]`) | Same as FB-012; add the popup case to the screen-read test set. |
 
+Update 2026-12-14 (docs-lead, from merged PRs #58-#71 and D-081; statuses in the table above are the feedback role's and are not rewritten):
+- FB-002: PR #58 (D-078) makes library-buff supplies legal live; torch outside combat still not covered.
+- FB-007, FB-009: planner rule phases merged but not wired, no click path: prep PR #64 (A3, partial), router/plan_live PR #70 (A9/A10, partial; wiring blockers in D-082). Still unaddressed for play.
+- FB-008: town PR #68 (A4) and camp PR #71 (A6) rule phases merged, no click path; still unaddressed for play.
+- FB-001: depends on FB-008/FB-009 wiring; the rule-phase planners exist but nothing selects heal skills live.
+- FB-003, FB-010: D-081 (accepted 2026-12-14 19:43 KST): the user must not do a manual first click; start is automatic or F10. Implementation pending in `feature/f10-start` with independent security review; D-076 latch unchanged.
+- Merged PRs #58-#71 cover no other FB row.
+
 ## 4. Questions for the planner
 Unaddressed P0/P1 items, in priority order toward "AI clears the game". The P0 order reflects the dependency chain `[guess: order is the feedback role's proposal; the planner decides]`.
 
