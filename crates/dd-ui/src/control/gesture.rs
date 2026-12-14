@@ -114,11 +114,11 @@ const VK_RMENU: u16 = 0xA5;
 /// Modifier keys currently down, left and right separately (the generic
 /// codes count as left), so releasing one Ctrl keeps the other one down.
 #[derive(Debug, Default, Clone)]
-struct Mods(BTreeSet<u16>);
+pub(super) struct Mods(BTreeSet<u16>);
 
 impl Mods {
     /// Records a modifier event; `false` if `vk` is not a modifier.
-    fn update(&mut self, vk: u16, down: bool) -> bool {
+    pub(super) fn update(&mut self, vk: u16, down: bool) -> bool {
         let key = match vk {
             VK_SHIFT => VK_LSHIFT,
             VK_CONTROL => VK_LCONTROL,
@@ -144,11 +144,11 @@ impl Mods {
         self.0.contains(&VK_LMENU) || self.0.contains(&VK_RMENU)
     }
 
-    fn exactly(&self, c: &Chord) -> bool {
+    pub(super) fn exactly(&self, c: &Chord) -> bool {
         self.ctrl() == c.ctrl && self.shift() == c.shift && self.alt() == c.alt
     }
 
-    fn at_least(&self, c: &Chord) -> bool {
+    pub(super) fn at_least(&self, c: &Chord) -> bool {
         (!c.ctrl || self.ctrl()) && (!c.shift || self.shift()) && (!c.alt || self.alt())
     }
 }

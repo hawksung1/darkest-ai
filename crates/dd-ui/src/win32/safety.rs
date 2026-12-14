@@ -49,7 +49,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::control::{
-    EmergencyStop, Env, GAME_PROCESS_NAMES, GestureFilter, HotkeyService, RawKeyEvent, UserGesture,
+    EmergencyStop, Env, GAME_PROCESS_NAMES, GestureFilter, HotkeyService, RawKeyEvent,
+    StartKeyEvent, StartKeyFilter, UserGesture,
 };
 use crate::hotkeys::{DEFAULT_HOTKEYS, HotkeyAction};
 
@@ -310,4 +311,56 @@ pub fn drain_gestures(filter: &mut GestureFilter) -> Vec<UserGesture> {
         .into_iter()
         .filter_map(|ev| filter.on_key(ev))
         .collect()
+}
+
+/// D-081 (F10 = start): a listen-only `WH_KEYBOARD_LL` hook that reports the
+/// user's hardware F10 press (and any stop chord) through a
+/// [`StartKeyFilter`]. It needs no [`HotkeyService`]/`SafetyRoot` (dd-advisor
+/// has none): it is the same low-level hook and procedure as
+/// [`KeyboardHook`], and it must not be installed together with it on one
+/// thread (they share the thread's raw-event queue). It never swallows a
+/// key and sends no input. Thread-bound: install and [`StartKeyHook::poll`]
+/// on the thread that pumps messages (the overlay loop's).
+#[derive(Debug)]
+pub struct StartKeyHook {
+    hook: HHOOK,
+    filter: StartKeyFilter,
+    _thread_bound: PhantomData<*const ()>,
+}
+
+impl StartKeyHook {
+    /// Installs the hook on the calling thread, which must pump messages.
+    pub fn install() -> std::io::Result<StartKeyHook> {
+        // SAFETY: a valid procedure; LL hooks need no module handle when
+        // the procedure is in this process.
+        let hook = unsafe {
+            SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard), std::ptr::null_mut(), 0)
+        };
+        if hook.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(StartKeyHook {
+            hook,
+            filter: StartKeyFilter::new(Arc::new(Env::live())),
+            _thread_bound: PhantomData,
+        })
+    }
+
+    /// The events the hook queued since the last call, through the filter,
+    /// oldest first.
+    pub fn poll(&mut self) -> Vec<StartKeyEvent> {
+        let events: Vec<RawKeyEvent> = RAW.with(|q| q.borrow_mut().drain(..).collect());
+        events
+            .into_iter()
+            .filter_map(|ev| self.filter.on_key(ev))
+            .collect()
+    }
+}
+
+impl Drop for StartKeyHook {
+    fn drop(&mut self) {
+        // SAFETY: the hook we installed.
+        unsafe { UnhookWindowsHookEx(self.hook) };
+        RAW.with(|q| q.borrow_mut().clear());
+    }
 }

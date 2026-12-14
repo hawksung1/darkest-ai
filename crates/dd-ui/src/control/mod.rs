@@ -57,6 +57,7 @@ mod gate;
 mod gesture;
 mod policy;
 mod slot;
+mod start_key;
 mod stop;
 #[cfg(test)]
 mod tests;
@@ -75,6 +76,7 @@ pub use gate::{
 pub use gesture::{GESTURE_MAX_AGE, GestureFilter, GestureKind, OUR_EXTRA_INFO_TAG, UserGesture};
 pub use policy::{KindClass, KindPolicy};
 pub use slot::{SlotControl, SlotError};
+pub use start_key::{START_PRESS_MAX_AGE, StartKeyEvent, StartPress};
 pub use stop::{
     AlreadyInstalled, EmergencyStop, RESET_MIN_DELAY, ResetError, ResetTicket, SafetyRoot,
     StopEpoch, StopReset,
@@ -85,6 +87,8 @@ pub use stop::{
 pub(crate) use env::Env;
 #[cfg(any(windows, feature = "win32-typecheck"))]
 pub(crate) use gesture::RawKeyEvent;
+#[cfg(any(windows, feature = "win32-typecheck"))]
+pub(crate) use start_key::StartKeyFilter;
 
 // Held keys and buttons are released on unwind (drop guard), which a
 // `panic = "abort"` build would silently remove (review B-6).
