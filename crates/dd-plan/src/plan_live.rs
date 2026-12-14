@@ -1187,19 +1187,22 @@ mod tests {
         let out = build(&r, &d);
         let town = crate::town::Town::new(out.town, Default::default());
         let prep = crate::prep::Prep::new(out.prep, Default::default());
+        // Camp reads its own screen input besides the world; an empty input
+        // reaches the world checks first and then stops at `meal_done`, which
+        // is not a world field (filtered below), so only `f` can be the cause.
+        let camp = crate::camp::Camp::new(Default::default(), Default::default());
         let mods: [&dyn PlanModule; 5] = [
             &town,
             &prep,
             &crate::dungeon::Dungeon,
-            &crate::camp::Camp,
+            &camp,
             &crate::campaign::CampaignModule,
         ];
         mods.iter()
-            .filter(|m| {
-                matches!(
-                    m.rank(&out.world, &[]),
-                    Err(Unresolved::MissingInput(_) | Unresolved::MissingData(_))
-                )
+            .filter(|m| match m.rank(&out.world, &[]) {
+                Err(Unresolved::MissingInput(n)) => n != "meal_done",
+                Err(Unresolved::MissingData(_)) => true,
+                _ => false,
             })
             .map(|m| m.id())
             .collect()
