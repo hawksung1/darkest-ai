@@ -64,7 +64,16 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
                      D-081 (default OFF): restore the D-064 automatic first
                      combat click that needs no F10. Without this flag the
                      first combat click of a run needs the user's F10 press
-                     (docs/design/f10-start.md)";
+                     (docs/design/f10-start.md)
+  --screen-recog FILE
+                     default OFF: also recognise the hamlet, building panels,
+                     roster, preparation, camp, loot, curio and menu from the
+                     calibrated probes in FILE (gitignored; made by
+                     `dd-advisor screen-calib`, docs/playtest/screen-calibration.md)
+                     and log the stable screen as `screen_recog` lines. An
+                     unmeasured screen is never reported. No input is sent.
+
+  dd-advisor screen-calib ...   calibrate the probes from screenshots (offline)";
 
 #[derive(Debug)]
 struct Args {
@@ -98,6 +107,8 @@ struct Args {
     /// `--auto-first-click` (D-081, default off): the D-064 first click
     /// needs no F10 (the behaviour before D-081).
     auto_first_click: bool,
+    /// `--screen-recog FILE` (default off): calibrated screen probes.
+    screen_recog: Option<PathBuf>,
 }
 
 /// The game install from `$DD_GAME_DIR`, else Steam detection (registry +
@@ -203,6 +214,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         popup_first_start: false,
         no_f10: false,
         auto_first_click: false,
+        screen_recog: None,
     };
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -249,6 +261,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--popup-first-start" => a.popup_first_start = true,
             "--no-f10" => a.no_f10 = true,
             "--auto-first-click" => a.auto_first_click = true,
+            "--screen-recog" => a.screen_recog = Some(PathBuf::from(val("--screen-recog")?)),
             "--dump-frames" => {
                 a.dump_frames = val("--dump-frames")?
                     .parse()
@@ -657,6 +670,8 @@ struct Session {
     /// Last screen reading, its coarse key and when it was taken.
     screen: Option<(ScreenRead, Instant)>,
     screen_key: Option<screen::ScreenKey>,
+    /// `--screen-recog`: the last stable probe/reader recognition.
+    recognised: Option<dd_app::screenrec::Reading>,
     /// D-066: signature of the battle state (screen HP bars, context and
     /// debounced actor; the save's state hash) and since when it has been
     /// unchanged (unix ms).
@@ -823,6 +838,7 @@ impl Session {
             save: None,
             screen: None,
             screen_key: None,
+            recognised: None,
             state_sig: None,
             pending: None,
             defer_log: false,
@@ -1695,6 +1711,20 @@ impl Session {
         true
     }
 
+    /// `--screen-recog`: logs a change of the stable recognised screen (a
+    /// `screen_recog` line); nothing else reads it yet.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn on_recognised(&mut self, r: Option<dd_app::screenrec::Reading>) {
+        if r == self.recognised {
+            return;
+        }
+        self.recognised = r;
+        let line = dd_app::screenrec::log_line(unix_ms(), r.as_ref());
+        if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
+            eprintln!("warning: writing advice.jsonl failed: {e}");
+        }
+    }
+
     fn write(&mut self, rec: &AdviceRecord) {
         if let Err(e) = writeln!(self.log, "{}", rec.to_json()).and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
@@ -2133,6 +2163,29 @@ fn overlay(
     // "combat" (it falls back to "none" after 2 s).
     let mut last_frame_hash: Option<u64> = None;
     let tick_session = Rc::clone(&session);
+    // `--screen-recog` (default off): calibrated probes for the screens the
+    // HP-bar reader cannot see. Without the flag nothing is loaded or read.
+    let mut recog = match args
+        .screen_recog
+        .as_deref()
+        .map(dd_app::screenrec::calib::load_table)
+    {
+        None => None,
+        Some(Ok(t)) => {
+            eprintln!(
+                "screen recogniser on; calibrated screens: {:?}",
+                t.recognisable()
+                    .iter()
+                    .map(|l| l.name())
+                    .collect::<Vec<_>>()
+            );
+            Some(dd_app::screenrec::ScreenRecogniser::new(t))
+        }
+        Some(Err(e)) => {
+            eprintln!("error: --screen-recog: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     // D-081: the user's F10 (and any stop chord) through a listen-only
     // low-level hook on this thread, which the overlay loop pumps. Without
     // it no first click of a run can start (fail closed).
@@ -2241,6 +2294,10 @@ fn overlay(
         };
         let read = screen::read(&frame);
         let read_ms = t1.elapsed().as_secs_f32() * 1000.0;
+        if let Some(rec) = recog.as_mut() {
+            let stable = rec.push(&frame, read.context);
+            tick_session.borrow_mut().on_recognised(stable);
+        }
         // Dumps: own-window frames of the battle screen only, re-checking
         // that the window still exists and belongs to DD1.
         if own_window
@@ -2365,6 +2422,7 @@ fn main() -> ExitCode {
     match argv.next().as_deref() {
         Some("advise") => {}
         Some("read-png") => return read_png(argv),
+        Some("screen-calib") => return dd_app::screenrec::calib::run(argv),
         Some("--version") => {
             println!("dd-advisor {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
