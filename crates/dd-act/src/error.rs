@@ -32,6 +32,8 @@ pub enum Refusal {
     ProfileZero,
     /// The action was computed for an older observation.
     StaleObservation,
+    /// The plan context was not read from the observation of the action.
+    ContextMismatch,
     /// The observation version comes from another clock.
     ForeignObservation,
     /// The screen reader has nothing (or nothing fresh).
@@ -108,6 +110,7 @@ fn name_of(r: &Refusal) -> &'static str {
         Refusal::NoSlot => "no spare slot bound",
         Refusal::ProfileZero => "profile_0 is never played",
         Refusal::StaleObservation => "stale observation",
+        Refusal::ContextMismatch => "screen context is not from this observation",
         Refusal::ForeignObservation => "foreign observation",
         Refusal::ScreenUnread => "screen not read (or stale)",
         Refusal::WrongScreen => "wrong screen",

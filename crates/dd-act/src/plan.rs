@@ -26,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use dd_core::{Action, ActionKind, LegalAction, ParamValue, Phase, Screen};
+use dd_core::{Action, ActionKind, LegalAction, ParamValue, Phase, Screen, StateVersion};
 use dd_ui::AnchorId;
 use dd_ui::clickables::ScreenContext;
 
@@ -195,6 +195,13 @@ pub struct Lookups {
     /// gate may auto-run) needs `Some(false)`: a walk is never made toward
     /// the boss room, which `enter_boss` alone enters (with a confirm).
     pub final_room_near: Option<bool>,
+    /// Whether a trap, obstacle or curio lies on the path of the next walk
+    /// (from the map and the tiles), `None` when unread. A `walk` that
+    /// states `room = "regular"` needs `Some(false)`: a walk spends torch
+    /// light and food, and onto a detected trap it could cost a hero's
+    /// health, so the gate's opt-in tier never runs one without the reader
+    /// saying the path is clear (round-2 review A-1; `M-ACT-3`, `M-ACT-4`).
+    pub hazard_in_path: Option<bool>,
     /// The hero whose detail page is open (`SubScreen::HeroDetail`), `None`
     /// when unread. A dismissal continues from the detail page only for
     /// the hero named here.
@@ -209,6 +216,11 @@ pub struct PlanContext {
     /// The recognized sub-screen, if the reader knows it.
     pub sub: Option<SubScreen>,
     pub lookups: Lookups,
+    /// The observation this context was read from. When set, a plan is
+    /// built only for a legal action of the same observation, and the
+    /// Actuator refuses a request whose context is not bound to its
+    /// action's observation (round-2 review A-2).
+    pub version: Option<StateVersion>,
 }
 
 impl PlanContext {
@@ -217,7 +229,14 @@ impl PlanContext {
             screen,
             sub: None,
             lookups: Lookups::default(),
+            version: None,
         }
+    }
+
+    /// Binds the context to the observation it was read from.
+    pub fn at(mut self, version: StateVersion) -> Self {
+        self.version = Some(version);
+        self
     }
 
     pub fn with_sub(mut self, sub: SubScreen) -> Self {
@@ -237,6 +256,9 @@ type Why = &'static str;
 /// Like [`build_plan`], with the reason for an empty plan.
 pub fn try_build(legal: &LegalAction, ctx: &PlanContext) -> Result<ClickPlan, Why> {
     let a = legal.action();
+    if ctx.version.is_some_and(|v| v != legal.version()) {
+        return Err("the context was read from another observation");
+    }
     let kind = a.typed_kind().ok_or("unknown action kind")?;
     match (ctx.screen, legal.phase()) {
         (Screen::Combat, Phase::Combat) => {}
@@ -485,6 +507,9 @@ fn steps_for(kind: ActionKind, a: &Action, ctx: &PlanContext) -> Result<Vec<Targ
                 Some("regular") => {
                     if l.final_room_near != Some(false) {
                         return Err("walk near the final room (or unread) is not made by walking");
+                    }
+                    if l.hazard_in_path != Some(false) {
+                        return Err("walk with a hazard on the path (or unread) needs the user");
                     }
                 }
                 Some(_) => return Err("the boss room is entered only by enter_boss"),
@@ -1339,6 +1364,10 @@ mod tests {
                     1 => Some(true),
                     _ => None,
                 };
+                c.lookups.hazard_in_path = match ctxs.len() % 2 {
+                    0 => Some(false),
+                    _ => Some(true),
+                };
                 for n in ["a", "b", "h1", "smite", "x"] {
                     c.lookups.skills.insert(
                         n.into(),
@@ -1420,6 +1449,7 @@ mod tests {
             ((seed >> 33) as usize) % n
         };
         let mut built = 0usize;
+        let mut tier2_targets: Vec<TargetId> = Vec::new();
         for _ in 0..120_000 {
             let kind = ActionKind::ALL[next(ActionKind::ALL.len())];
             let mut a = Action::new(kind.name());
@@ -1447,6 +1477,9 @@ mod tests {
                     .steps()
                     .iter()
                     .any(|s| s.target.effect() == Effect::Commit);
+                if p.reversible_auto() {
+                    tier2_targets.extend(p.steps().iter().map(|s| s.target));
+                }
                 for ph in [Phase::Town, Phase::Dungeon, Phase::Combat] {
                     let class = dd_ui::control::KindPolicy::default().classify(l.action(), ph);
                     if commits || kind.is_irreversible() {
@@ -1473,6 +1506,65 @@ mod tests {
             }
         }
         assert!(built > 300, "corpus too weak: {built}");
+        // Generic overlap check (round-2 review N1): no target the opt-in
+        // tier can click, once it is placeable by the production layout, may
+        // overlap a COMMIT target's recorded rectangle on the same coarse
+        // screen. Today every own button is unmeasured and refused, so this
+        // starts checking the day a placement is recorded.
+        // plus every approved action on every context (the random corpus
+        // rarely forms them)
+        let mut approved: Vec<Action> = Vec::new();
+        for room in ["regular"] {
+            for w in [("dir", "ahead"), ("dir", "back"), ("to", "door")] {
+                approved.push(Action::new("walk").with(w.0, w.1).with("room", room));
+            }
+            for r in 1..=3 {
+                approved.push(Action::new("walk").with("rank", r).with("room", room));
+            }
+        }
+        for s in dd_core::AUTO_NAVIGATE_SCREENS {
+            approved.push(Action::new("navigate").with("screen", *s));
+        }
+        for s in dd_core::AUTO_NAVIGATE_PANELS {
+            approved.push(Action::new("navigate").with("panel", *s));
+        }
+        for n in ["a", "h1"] {
+            approved.push(Action::new("choose_quest").with("quest", n));
+            approved.push(Action::new("set_party").with("hero", n).with("slot", 1));
+            approved.push(
+                Action::new("equip")
+                    .with("hero", n)
+                    .with("trinket", n)
+                    .with("slot", 1),
+            );
+        }
+        for c in &ctxs {
+            for a in &approved {
+                for phase in [Phase::Town, Phase::Dungeon] {
+                    let (l, _clock) = legal(a.clone(), phase);
+                    if let Some(p) = try_build(&l, c).ok().filter(ClickPlan::reversible_auto) {
+                        tier2_targets.extend(p.steps().iter().map(|s| s.target));
+                    }
+                }
+            }
+        }
+        tier2_targets.sort_by_key(|t| t.badge_key());
+        tier2_targets.dedup();
+        assert!(!tier2_targets.is_empty());
+        let reach = |id: TargetId| {
+            use crate::target::{Dd1Layout, Layout};
+            Dd1Layout.resolve(id).ok().map(|t| {
+                let (cx, cy) = t.point();
+                let (w, h) = t.size();
+                crate::target::Placement { cx, cy, w, h }
+            })
+        };
+        let hits = crate::target::tier2_commit_overlaps(
+            &tier2_targets,
+            &reach,
+            &crate::target::placement_any,
+        );
+        assert!(hits.is_empty(), "tier-2 target on a commit pixel: {hits:?}");
     }
 
     fn raw(kind: ActionKind, steps: &[TargetId]) -> ClickPlan {
@@ -1687,6 +1779,15 @@ mod tests {
             );
         }
         ctx.lookups.final_room_near = Some(false);
+        // ... and the reader's "no trap, obstacle or curio on the path"
+        for hazard in [None, Some(true)] {
+            ctx.lookups.hazard_in_path = hazard;
+            assert!(
+                plan(walk(Some("regular")), Phase::Dungeon, &ctx).is_err(),
+                "{hazard:?}"
+            );
+        }
+        ctx.lookups.hazard_in_path = Some(false);
         let (l, _c) = legal(walk(Some("regular")), Phase::Dungeon);
         let p = try_build(&l, &ctx).expect("plan");
         assert!(p.reversible_auto());
@@ -1746,5 +1847,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_context_from_another_observation_builds_no_plan() {
+        let clock = dd_core::StateClock::new();
+        let v_old = clock.observe();
+        let (l, c2) = legal(Action::new("pass"), Phase::Combat);
+        let _ = c2;
+        let ctx = PlanContext::new(Screen::Combat);
+        // unbound: fine for planning (the Actuator refuses it), bound to the
+        // same observation: fine, bound to another one: refused
+        assert!(try_build(&l, &ctx).is_ok());
+        assert!(try_build(&l, &ctx.clone().at(l.version())).is_ok());
+        assert!(try_build(&l, &ctx.at(v_old)).is_err());
     }
 }

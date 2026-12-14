@@ -64,7 +64,10 @@ jobs:
           if git grep -nE "\b(INPUT_KEYBOARD|INPUT_HARDWARE|KEYBDINPUT|HARDWAREINPUT|KEYEVENTF_[A-Z]+)\b" "${ex[@]}"; then
             echo "::error::keyboard/hardware input structure (allowed nowhere)"; bad=1
           fi
-          if git grep -nE "impl[[:space:]]+(dd_ui::control::)?InputBackend[[:space:]]+for" -- crates ':!crates/dd-ui/src/control/tests.rs' ':!crates/dd-act/src/win/input.rs' ':!crates/dd-act/src/actuator/tests.rs'; then
+          if git grep -nE "\bInputBackend[[:space:]]+as\b" -- crates; then
+            echo "::error::InputBackend aliased with use ... as"; bad=1
+          fi
+          if git grep -nE "impl([[:space:]]*<[^{]*>)?[[:space:]]+([A-Za-z_]+[[:space:]]*::[[:space:]]*)*InputBackend[[:space:]]+for" -- crates ':!crates/dd-ui/src/control/tests.rs' ':!crates/dd-act/src/win/input.rs' ':!crates/dd-act/src/actuator/tests.rs'; then
             echo "::error::InputBackend implemented outside dd-act/src/win/input.rs (and test code)"; bad=1
           fi
           if git grep -nE "install_with_backend" -- crates ':!crates/dd-ui/' ':!crates/dd-act/' ':!crates/dd-app/src/main.rs'; then
@@ -72,8 +75,16 @@ jobs:
           fi
           # The only public way to get the Win32 backend is dd_act::win::install,
           # called once by the advisor's entry point; the backend type is private.
-          if git grep -nE "SendInputBackend|win::install" "${ex[@]}" ':!crates/dd-act/' ':!crates/dd-app/src/main.rs'; then
-            echo "::error::SendInputBackend / win::install outside dd-act and the dd-app entry point"; bad=1
+          # Any path into dd_act::win (aliases, grouped imports, globs, a
+          # re-export) and the install function by any spelling.
+          if git grep -nE "SendInputBackend|\bwin::install\b|\bdd_act[[:space:]]*::[[:space:]]*(\{[^}]*)?\bwin\b|\bdd_act[[:space:]]*::[[:space:]]*\*|\binstall[[:space:]]+as\b|extern[[:space:]]+crate[[:space:]]+dd_act" "${ex[@]}" ':!crates/dd-act/' ':!crates/dd-app/src/main.rs'; then
+            echo "::error::SendInputBackend / dd_act::win / win::install outside dd-act and the dd-app entry point"; bad=1
+          fi
+          # The bare identifier InputBackend (the trait that carries events
+          # out) only in dd-ui's control module and dd-act; any alias, generic
+          # impl or re-export elsewhere names it too.
+          if git grep -nE "\bInputBackend\b" -- crates ':!crates/dd-ui/src/control/' ':!crates/dd-act/src/lib.rs' ':!crates/dd-act/src/win/input.rs' ':!crates/dd-act/src/actuator/tests.rs'; then
+            echo "::error::InputBackend named outside dd-ui control, dd-act lib.rs, win/input.rs and the dd-act test module"; bad=1
           fi
           # The fake-OS test harness of dd-ui is a dev-dependency of dd-act only.
           if git grep -nE "test-support" -- '*Cargo.toml' ':!crates/dd-ui/Cargo.toml' ':!crates/dd-act/Cargo.toml'; then

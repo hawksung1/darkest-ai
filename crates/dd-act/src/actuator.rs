@@ -307,6 +307,11 @@ impl Actuator {
             Some(_) => {}
         }
         let v = req.legal.version();
+        // the screen facts must come from the observation the action is
+        // legal in (an unbound context is refused)
+        if req.ctx.version != Some(v) {
+            return Err(Refusal::ContextMismatch);
+        }
         if !self.d.clock.issued(v) {
             return Err(Refusal::ForeignObservation);
         }

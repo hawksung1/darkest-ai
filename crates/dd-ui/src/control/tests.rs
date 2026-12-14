@@ -1603,6 +1603,12 @@ fn d083_reversible_tier_is_off_by_default_and_exactly_the_approved_set() {
         (Action::new("navigate").with("screen", "prep"), Phase::Town),
         (Action::new("navigate").with("screen", "next"), Phase::Town),
         (Action::new("navigate").with("screen", "town"), Phase::Town),
+        // the preparation stages end at a button that may share Embark's pixel
+        (Action::new("navigate").with("screen", "party"), Phase::Town),
+        (
+            Action::new("navigate").with("screen", "provision"),
+            Phase::Town,
+        ),
     ] {
         assert_eq!(on.classify(&a, phase), KindClass::AlwaysConfirm, "{a:?}");
     }

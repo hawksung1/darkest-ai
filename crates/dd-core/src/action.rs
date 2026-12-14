@@ -413,10 +413,12 @@ impl ActionKind {
 }
 
 /// The `navigate` destinations (`screen` parameter) of the opt-in tier:
-/// buildings of the hamlet, the roster and the stage changes of the
-/// preparation screens. Deliberately **not** here: `prep` (the hamlet's
-/// embark/prepare button and the preparation screen's embark button share
-/// a pixel), `next`, `town` and anything else.
+/// buildings of the hamlet and the roster. Deliberately **not** here:
+/// `prep` (the hamlet's embark/prepare button and the preparation screen's
+/// embark button share a pixel), `next`, `town`, and the stage changes of
+/// the preparation screens `party` and `provision` (round-2 review N1: the
+/// proceed button of the preparation screen may share its pixel with Embark,
+/// unmeasured, `M-ACT-12`; they need the hardware confirm like `prep`).
 pub const AUTO_NAVIGATE_SCREENS: &[&str] = &[
     "abbey",
     "tavern",
@@ -428,8 +430,6 @@ pub const AUTO_NAVIGATE_SCREENS: &[&str] = &[
     "survivalist",
     "graveyard",
     "roster",
-    "party",
-    "provision",
 ];
 
 /// The `navigate` panels (`panel` parameter) of the dungeon in the opt-in
@@ -761,7 +761,16 @@ mod tests {
                 "{s}"
             );
         }
-        for s in ["prep", "next", "town", "embark", "", "Abbey"] {
+        for s in [
+            "prep",
+            "next",
+            "town",
+            "embark",
+            "party",
+            "provision",
+            "",
+            "Abbey",
+        ] {
             assert!(
                 !nav("screen", s).reversible_auto_eligible(Phase::Town),
                 "{s}"

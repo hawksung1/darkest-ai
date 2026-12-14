@@ -21,6 +21,11 @@ use crate::target::{Dd1Layout, Own, SubScreen, TargetId, TestLayout};
 
 const PID: u32 = 4242;
 
+/// `ctx` bound to the observation of `l` (leaked: a few bytes per test).
+fn bound(ctx: &PlanContext, l: &LegalAction) -> &'static PlanContext {
+    Box::leak(Box::new(ctx.clone().at(l.version())))
+}
+
 #[derive(Default)]
 struct FakeStop(AtomicBool);
 impl StopSignal for FakeStop {
@@ -285,7 +290,7 @@ impl Fx {
     ) -> ClickRequest<'a> {
         ClickRequest {
             legal: l,
-            ctx,
+            ctx: bound(ctx, l),
             advice_pct: pct,
         }
     }
@@ -1296,6 +1301,81 @@ fn the_context_and_the_live_read_must_agree() {
     fx.refused(&fx.req(&l, &ctx, Some(100)), Refusal::WrongScreen);
 }
 
+// ---- round 2: context binding, plan identity ----
+
+#[test]
+fn a_context_not_bound_to_the_actions_observation_is_refused() {
+    let fx = Fx::new();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    let mk = |ctx: &'static PlanContext| ClickRequest {
+        legal: &l,
+        ctx,
+        advice_pct: Some(100),
+    };
+    // unbound
+    let unbound: &'static PlanContext = Box::leak(Box::new(combat_ctx()));
+    assert_eq!(fx.run(&mk(unbound)), Err(Refusal::ContextMismatch));
+    // bound to an older observation of the same clock
+    let old = legal_with(&fx.clock, pass(), Phase::Combat);
+    let l = legal_with(&fx.clock, pass(), Phase::Combat);
+    fx.badge(&l, PASS_KEY, 100);
+    let stale: &'static PlanContext = Box::leak(Box::new(combat_ctx().at(old.version())));
+    let r = ClickRequest {
+        legal: &l,
+        ctx: stale,
+        advice_pct: Some(100),
+    };
+    assert_eq!(fx.run(&r), Err(Refusal::ContextMismatch));
+    assert!(fx.rec.events().is_empty());
+    // bound to the right one: clicks
+    let ok: &'static PlanContext = Box::leak(Box::new(combat_ctx().at(l.version())));
+    let r = ClickRequest {
+        legal: &l,
+        ctx: ok,
+        advice_pct: Some(100),
+    };
+    fx.run(&r).expect("bound context");
+}
+
+#[test]
+fn progress_is_bound_to_the_actions_params_not_only_to_the_plan() {
+    // two different skills that build the same plan (same bar slot, same
+    // enemy rank): the second must not continue the first's progress
+    let fx = Fx::new();
+    let mut ctx = combat_ctx();
+    ctx.lookups.skills.insert(
+        "smite_twin".into(),
+        SkillInfo {
+            slot: 2,
+            side: SkillSide::Enemy,
+        },
+    );
+    let a = Action::new("skill").with("id", "smite").with("target", 1);
+    let b = Action::new("skill")
+        .with("id", "smite_twin")
+        .with("target", 1);
+    let l1 = fx.arm(&a, Phase::Combat, "ui.skill_2", 60);
+    let r1 = fx.run(&fx.req(&l1, &ctx, Some(60))).expect("step 1 of a");
+    assert_eq!((r1.index, r1.total), (0, 2));
+    std::thread::sleep(Duration::from_millis(35));
+    // same kind, different params, identical plan: restart at index 0
+    let l2 = fx.arm(&b, Phase::Combat, "ui.skill_2", 60);
+    let p = fx
+        .act
+        .pending_step(&fx.req(&l2, &ctx, Some(60)))
+        .expect("pending");
+    assert_eq!(p.index, 0);
+    assert_eq!(p.badge_key, "ui.skill_2");
+    // while the same action does continue
+    let l3 = fx.arm(&a, Phase::Combat, "ui.enemy_1", 60);
+    assert_eq!(
+        fx.act
+            .pending_step(&fx.req(&l3, &ctx, Some(60)))
+            .map(|p| p.index),
+        Some(1)
+    );
+}
+
 // ---- end to end through the gate (review A2) ----
 
 mod e2e {
@@ -1412,7 +1492,7 @@ mod e2e {
         let permit = r.h.allow(&l);
         let req = ClickRequest {
             legal: &l,
-            ctx: &ctx,
+            ctx: bound(&ctx, &l),
             advice_pct: Some(100),
         };
         let rep = r
@@ -1446,7 +1526,7 @@ mod e2e {
         *r.backend.blur_on_move.lock().unwrap() = Some(r.h.front_switch());
         let req = ClickRequest {
             legal: &l,
-            ctx: &ctx,
+            ctx: bound(&ctx, &l),
             advice_pct: Some(100),
         };
         let out = r.act.perform(&r.h.root.gate, permit, &req);
@@ -1474,7 +1554,7 @@ mod e2e {
         badge(&r, &l2, "ui.skill_2");
         let req = ClickRequest {
             legal: &l2,
-            ctx: &ctx,
+            ctx: bound(&ctx, &l2),
             advice_pct: Some(100),
         };
         let out = r.act.perform(&r.h.root.gate, permit, &req);
@@ -1493,7 +1573,7 @@ mod e2e {
         r.h.set_game_in_front(false);
         let req = ClickRequest {
             legal: &l,
-            ctx: &ctx,
+            ctx: bound(&ctx, &l),
             advice_pct: Some(100),
         };
         let out = r.act.perform(&r.h.root.gate, permit, &req);
@@ -1510,7 +1590,7 @@ mod e2e {
         let permit = r.h.allow(&l);
         let req = ClickRequest {
             legal: &l,
-            ctx: &ctx,
+            ctx: bound(&ctx, &l),
             advice_pct: Some(100),
         };
         // the gate has no armed spare slot: nothing the request says helps

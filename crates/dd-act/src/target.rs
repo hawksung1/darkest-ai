@@ -747,6 +747,15 @@ fn ui_clickable(id: AnchorId) -> bool {
 /// flag says). Flipping it needs the measurement and a review.
 pub const BOTTOM_CENTER_PROBE_MEASURED: bool = false;
 
+/// Whether a probe has been recorded that tells the preparation screen's
+/// proceed button ([`Own::PrepProceed`]) from its Embark button
+/// ([`Own::PrepEmbark`]): `M-ACT-12` asks whether they share a pixel at the
+/// last stage. Until it is recorded **no click on `prep.proceed` is sent**,
+/// whatever its placement says (round-2 review N1: a `navigate` toward the
+/// party or provision stage must never be able to press Embark). Flipping it
+/// needs the measurement and a review.
+pub const PREP_PROCEED_PROBE_MEASURED: bool = false;
+
 /// Whether the registry anchor is on the shared bottom-centre pixel.
 fn bottom_center(a: AnchorId) -> bool {
     matches!(
@@ -793,6 +802,18 @@ pub struct Dd1Layout;
 
 impl Layout for Dd1Layout {
     fn resolve(&self, id: TargetId) -> Result<ClickTarget, Refusal> {
+        resolve_with(id, &|b, i| b.placement(i))
+    }
+}
+
+/// The production lookup with the own placements supplied by `placement`
+/// (the real one is [`Own::placement`]; a test passes a recorded one to
+/// prove the refusals that must outlive a measurement).
+fn resolve_with(
+    id: TargetId,
+    placement: &dyn Fn(Own, u8) -> Option<Placement>,
+) -> Result<ClickTarget, Refusal> {
+    {
         match id {
             TargetId::Ui(ctx, a) => {
                 let screen = ctx_screen(ctx).ok_or(Refusal::UnknownTarget)?;
@@ -836,9 +857,11 @@ impl Layout for Dd1Layout {
                 if !ok_index {
                     return Err(Refusal::UnknownTarget);
                 }
-                let p = b
-                    .placement(index)
-                    .ok_or_else(|| Refusal::TargetUnverified(id.badge_key()))?;
+                if b == Own::PrepProceed && !PREP_PROCEED_PROBE_MEASURED {
+                    return Err(Refusal::TargetUnverified(id.badge_key()));
+                }
+                let p =
+                    placement(b, index).ok_or_else(|| Refusal::TargetUnverified(id.badge_key()))?;
                 Ok(ClickTarget {
                     id,
                     screen: spec.screen,
@@ -928,6 +951,91 @@ impl Layout for TestLayout {
             subs,
         })
     }
+}
+
+/// The rectangle of a target wherever it is recorded, verified or not
+/// (registry entry or own placement), for overlap checks.
+#[cfg(test)]
+pub(crate) fn placement_any(id: TargetId) -> Option<Placement> {
+    match id {
+        TargetId::Ui(ctx, a) => clickables::registry(ctx)
+            .into_iter()
+            .find(|k| k.id == a)
+            .map(|k| Placement {
+                cx: k.cx,
+                cy: k.cy,
+                w: k.w,
+                h: k.h,
+            }),
+        TargetId::Own(b, i) => b.placement(i),
+    }
+}
+
+/// Every COMMIT target there is (all indices of the own buttons, and the
+/// registry's).
+#[cfg(test)]
+pub(crate) fn all_commit_targets() -> Vec<TargetId> {
+    let mut v = Vec::new();
+    for &b in Own::ALL {
+        let s = b.spec();
+        if s.effect != Effect::Commit {
+            continue;
+        }
+        if s.max_index == 0 {
+            v.push(TargetId::own(b));
+        } else {
+            v.extend((1..=s.max_index).map(|i| TargetId::nth(b, i)));
+        }
+    }
+    for ctx in [
+        ScreenContext::Combat,
+        ScreenContext::DungeonExplore,
+        ScreenContext::Popup,
+        ScreenContext::Town,
+    ] {
+        for k in clickables::registry(ctx) {
+            let t = TargetId::Ui(ctx, k.id);
+            if ui_clickable(k.id) && t.effect() == Effect::Commit {
+                v.push(t);
+            }
+        }
+    }
+    v
+}
+
+/// Whether two rectangles (center and size) overlap.
+#[cfg(test)]
+pub(crate) fn rects_overlap(a: Placement, b: Placement) -> bool {
+    (a.cx - b.cx).abs() < (a.w + b.w) / 2.0 && (a.cy - b.cy).abs() < (a.h + b.h) / 2.0
+}
+
+/// Pairs `(tier-2 target, COMMIT target)` on the same coarse screen whose
+/// recorded rectangles overlap: a click meant for the first could land on
+/// the second if the sub-screen read were wrong (round-2 review N1).
+/// `tier2` are the targets the opt-in auto tier can click; the ones that
+/// `reach` cannot place are not reachable (refused) and are skipped.
+#[cfg(test)]
+pub(crate) fn tier2_commit_overlaps(
+    tier2: &[TargetId],
+    reach: &dyn Fn(TargetId) -> Option<Placement>,
+    place_any: &dyn Fn(TargetId) -> Option<Placement>,
+) -> Vec<(TargetId, TargetId)> {
+    let commits = all_commit_targets();
+    let mut out = Vec::new();
+    for &t in tier2 {
+        let (Some(pt), Some(st)) = (reach(t), t.screen()) else {
+            continue;
+        };
+        for &c in &commits {
+            if c == t || c.screen() != Some(st) {
+                continue;
+            }
+            if place_any(c).is_some_and(|pc| rects_overlap(pt, pc)) {
+                out.push((t, c));
+            }
+        }
+    }
+    out
 }
 
 /// One row of the inventory table of `docs/design/dd-act.md`.
@@ -1194,5 +1302,74 @@ mod tests {
     fn a_target_knows_its_own_id_and_the_layout_returns_what_was_asked() {
         let id = TargetId::Ui(ScreenContext::Combat, AnchorId::PassButton);
         assert_eq!(Dd1Layout.resolve(id).expect("pass").id(), id);
+    }
+
+    #[test]
+    fn the_prep_proceed_button_stays_refused_until_its_probe_is_recorded() {
+        // Flipping PREP_PROCEED_PROBE_MEASURED needs the M-ACT-12 record
+        // (does prep.proceed share a pixel with prep.embark?) and a review.
+        const { assert!(!PREP_PROCEED_PROBE_MEASURED) };
+        assert!(matches!(
+            Dd1Layout.resolve(TargetId::own(Own::PrepProceed)),
+            Err(Refusal::TargetUnverified(_))
+        ));
+        // the refusal outlives a recorded placement: with a placement for
+        // every button the production lookup still refuses prep.proceed
+        // and nothing else of the preparation screen
+        let all = |_: Own, _: u8| {
+            Some(Placement {
+                cx: 100.0,
+                cy: 100.0,
+                w: 10.0,
+                h: 10.0,
+            })
+        };
+        assert!(matches!(
+            resolve_with(TargetId::own(Own::PrepProceed), &all),
+            Err(Refusal::TargetUnverified(_))
+        ));
+        assert!(resolve_with(TargetId::own(Own::PrepEmbark), &all).is_ok());
+        assert!(resolve_with(TargetId::own(Own::TownAbbey), &all).is_ok());
+    }
+
+    #[test]
+    fn the_overlap_check_finds_a_tier2_target_on_a_commit_pixel() {
+        let rect = |cx, cy| Placement {
+            cx,
+            cy,
+            w: 100.0,
+            h: 40.0,
+        };
+        let proceed = TargetId::own(Own::PrepProceed);
+        let embark = TargetId::own(Own::PrepEmbark);
+        let same = |id: TargetId| (id == proceed || id == embark).then(|| rect(640.0, 672.0));
+        assert_eq!(
+            tier2_commit_overlaps(&[proceed], &same, &same),
+            vec![(proceed, embark)]
+        );
+        // a different screen or a clear gap is not an overlap
+        let apart = |id: TargetId| {
+            if id == proceed {
+                Some(rect(100.0, 100.0))
+            } else if id == embark {
+                Some(rect(640.0, 672.0))
+            } else {
+                None
+            }
+        };
+        assert!(tier2_commit_overlaps(&[proceed], &apart, &apart).is_empty());
+        let other_screen = TargetId::own(Own::TownAbbey);
+        let at = |_| Some(rect(640.0, 672.0));
+        assert!(tier2_commit_overlaps(&[other_screen], &at, &same).is_empty());
+        // unreachable (refused) targets are skipped
+        assert!(tier2_commit_overlaps(&[proceed], &|_| None, &same).is_empty());
+        // touching edges do not overlap
+        let a = rect(0.0, 0.0);
+        let b = rect(100.0, 0.0);
+        assert!(!rects_overlap(a, b));
+        assert!(rects_overlap(a, rect(99.0, 39.0)));
+        // overlap needs both axes
+        assert!(!rects_overlap(a, rect(0.0, 40.0)));
+        assert!(!rects_overlap(a, rect(0.0, 100.0)));
     }
 }
