@@ -362,6 +362,41 @@ impl<'a> TileView<'a> {
         self.dynamic_part?.i32("curio_prop")
     }
 
+    /// The curio on the tile: [`TileView::curio_prop`] resolved to a curio id
+    /// through `names`. `None` when the tile has no curio (hash 0), the field
+    /// is unreadable, or the hash is not in `names` (an unknown hash stays a
+    /// number, [`TileView::curio_prop`]). The bundled [`crate::NameTable::builtin`]
+    /// resolves `crate`, `sack`, `sconce`, `stack_of_books`, `pile_of_bones` and
+    /// `occult_scrawlings` in the fixture map [confirmed]; extend it with the
+    /// ids loaded from the install (`dd_data::econ`) for the rest.
+    ///
+    /// Whether a nonzero `curio_prop` means "curio still unopened" is
+    /// **unverified**: in the one fixture map 4 tiles have a curio hash with
+    /// `content` 0 and 5 have it with `content` 7.
+    pub fn curio_id<'n>(&self, names: &'n crate::NameTable) -> Option<&'n str> {
+        match self.curio_prop()? {
+            0 => None,
+            h => names.resolve(h),
+        }
+    }
+
+    /// The trap on the tile: [`TileView::trap`] resolved to a trap id through
+    /// `names` (`None` for hash 0, an unreadable field or an unknown hash).
+    /// The one fixture hash is **not** in the bundled table, so trap ids need
+    /// the install's trap table (`dd_data::econ`, which feeds `names`).
+    pub fn trap_id<'n>(&self, names: &'n crate::NameTable) -> Option<&'n str> {
+        match self.trap()? {
+            0 => None,
+            h => names.resolve(h),
+        }
+    }
+
+    /// Static `obstacle` as stored (0 in all 54 tiles of the one fixture, so
+    /// whether it is an obstacle-id hash or a flag is **unverified**).
+    pub fn obstacle(&self) -> Option<i32> {
+        self.static_part?.i32("obstacle")
+    }
+
     /// Dynamic `mash_index` (-1 when none).
     pub fn mash_index(&self) -> Option<i32> {
         self.dynamic_part?.i32("mash_index")
