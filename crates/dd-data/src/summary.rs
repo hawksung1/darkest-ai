@@ -88,6 +88,32 @@ impl GameData {
             }
         }
 
+        if !self.traits.is_empty() {
+            let _ = writeln!(
+                s,
+                "\nTraits: id, type, onset fields, act-out ids with weights (A7a census)"
+            );
+            s.push_str(&crate::traits::act_out_census(&self.traits));
+        }
+        if let Some(r) = &self.rules {
+            // Onset numbers of the rules file (A7a): which keys exist and
+            // their values settle the virtue-or-affliction chance.
+            let keys: Vec<String> = r
+                .scalars
+                .iter()
+                .filter(|(k, _)| k.starts_with("affliction_") || k.starts_with("stress_affliction"))
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            if !keys.is_empty() || !r.affliction_onset_modifiers.is_empty() {
+                let _ = writeln!(
+                    s,
+                    "  rules onset keys: {}; effectiveDifficultyAfflictionOnsetModifiers={:?}",
+                    keys.join(" "),
+                    r.affliction_onset_modifiers
+                );
+            }
+        }
+
         if !self.heroes.is_empty() {
             let _ = writeln!(
                 s,

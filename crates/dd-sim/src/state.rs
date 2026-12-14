@@ -1,5 +1,6 @@
 //! The per-env battle state (design doc section 2): fixed-size, `Copy`.
 
+use crate::affliction::AfflictionState;
 use crate::content::{Resist, StatKind};
 use crate::items::{ItemStack, MAX_ITEM_SLOTS};
 use crate::rng::Streams;
@@ -202,6 +203,9 @@ pub struct BattleState {
     pub surprise: u8,
     /// Stall penalty bookkeeping (`stall`, off unless the rules enable it).
     pub stall: StallState,
+    /// Affliction and virtue bookkeeping (`affliction`, idle unless the
+    /// rules enable it).
+    pub affliction: AfflictionState,
     /// Random streams.
     pub rng: Streams,
 }

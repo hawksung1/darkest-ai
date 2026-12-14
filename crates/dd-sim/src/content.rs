@@ -654,6 +654,8 @@ pub struct TraitDef {
     pub deltas: Vec<BuffDelta>,
     /// Its buffs the simulator does not model (ids), reported.
     pub unmodelled: Vec<String>,
+    /// Act-out table and onset flag (module `affliction`, A7a).
+    pub behaviour: crate::affliction::TraitBehaviour,
 }
 
 impl Content {
@@ -1072,6 +1074,7 @@ impl Builder<'_> {
             let mut d = TraitDef {
                 id: t.id.clone(),
                 virtue,
+                behaviour: crate::affliction::compile_behaviour(t),
                 ..TraitDef::default()
             };
             for id in &t.buff_ids {

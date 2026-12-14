@@ -286,6 +286,11 @@ fn summary_lists_counts_unknowns_and_issues() {
     assert!(text.contains("OK: no errors"));
     assert!(text.contains("Unresolved references: 0"));
     assert!(text.contains("hero.combat_skill.required_performer_hp_range"));
+    // A7a census: trait ids with their act-out rows, and the onset numbers.
+    assert!(text.contains("Traits: id, type"), "{text}");
+    assert!(text.contains("test_fearful"));
+    assert!(text.contains("bark_stress:4=6"));
+    assert!(text.contains("effectiveDifficultyAfflictionOnsetModifiers=[0.0, -0.05, -0.1]"));
 }
 
 #[test]

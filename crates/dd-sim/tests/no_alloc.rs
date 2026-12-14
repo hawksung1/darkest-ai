@@ -42,6 +42,38 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
+/// Synthetic content plus two generated traits, module switched on.
+fn affliction_content() -> dd_sim::Content {
+    const BUFFS: &str = r#"{"buffs": [
+     {"id": "t_dodge_down", "stat_type": "combat_stat_add", "stat_sub_type": "defense_rating", "amount": -0.1},
+     {"id": "t_maxhp_down", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": -0.1},
+     {"id": "t_acc_up", "stat_type": "combat_stat_add", "stat_sub_type": "attack_rating", "amount": 0.1}]}"#;
+    const TRAITS: &str = r#"{"traits": [
+     {"id": "act_aff", "overstress_type": "affliction", "buff_ids": ["t_dodge_down", "t_maxhp_down"], "is_generated": true,
+      "combat_start_turn_act_outs": [
+        {"id": "bark_stress", "chance": 10, "data": {"number_value": 6}},
+        {"id": "random_skill", "chance": 10}, {"id": "pass_turn", "chance": 8},
+        {"id": "hurt_self", "chance": 5}, {"id": "mark_self", "chance": 5},
+        {"id": "change_position", "chance": 5, "data": {"number_value": -1}},
+        {"id": "attack_friendly", "chance": 3}, {"id": "mystery", "chance": 3},
+        {"id": "nothing", "chance": 51}]},
+     {"id": "act_vir", "overstress_type": "virtue", "buff_ids": ["t_acc_up"], "is_generated": true,
+      "combat_start_turn_act_outs": [{"id": "heal_self", "chance": 25, "data": {"number_value": 10}}, {"id": "nothing", "chance": 75}]}
+    ]}"#;
+    let mut d = dd_data::Diagnostics::new();
+    let mut g = synthetic::game_data();
+    for b in dd_data::buffs::parse_buffs(BUFFS, &mut d) {
+        g.buffs.insert(b.id.clone(), b);
+    }
+    for t in dd_data::traits::parse_traits(TRAITS, &mut d) {
+        g.traits.insert(t.id.clone(), t);
+    }
+    let mut r = dd_sim::SimRules::fallback();
+    r.affliction = dd_sim::affliction::AfflictionRules::enabled();
+    r.virtue_chance = 0.5;
+    dd_sim::Content::from_game_data(&g, r)
+}
+
 #[test]
 fn step_reset_mask_and_encode_do_not_allocate() {
     let c = synthetic::content();
@@ -98,6 +130,36 @@ fn step_reset_mask_and_encode_do_not_allocate() {
         }
     }
     ON.with(|on| on.set(false));
+    // Affliction module switched ON (onset picks, act-outs, random skill,
+    // heal, bark, move): heroes start at 92 stress so onsets happen.
+    let ac = affliction_content();
+    let mut asc = synthetic::scenarios().remove(0);
+    for h in &mut asc.heroes {
+        h.stress = 92;
+    }
+    asc.max_rounds = Some(30);
+    let asc = compile(&ac, &asc, true).unwrap();
+    let mut act_outs = 0u32;
+    for episode in 0..100u32 {
+        ON.with(|on| on.set(true));
+        let mut s = asc.spawn(
+            &ac,
+            Seed {
+                run: 15,
+                env: 0,
+                episode,
+            },
+        );
+        while !s.outcome.is_over() {
+            let a = random_legal(mask(&ac, &s), &mut policy).unwrap();
+            step(&ac, &mut s, a, &reward).unwrap();
+            enc.encode(&ac, &s, &mut obs);
+            steps += 1;
+        }
+        ON.with(|on| on.set(false));
+        act_outs += u32::from(s.affliction.counters.act_outs);
+    }
+    assert!(act_outs > 20, "act-outs with the module on: {act_outs}");
     // Supply items from effect data: inventory, targets, cures and buffs.
     let sc_content = synthetic::supply_content();
     let ssc = compile(&sc_content, &synthetic::mechanics_scenarios()[0], true).unwrap();

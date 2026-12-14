@@ -13,6 +13,7 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod action;
+pub mod affliction;
 pub mod batch;
 pub mod camp;
 pub mod content;
