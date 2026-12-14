@@ -7,8 +7,11 @@
 //!   future [`Screen`] variant this table does not know all give an
 //!   [`Unresolved`] carrying [`SCREEN_NOT_READ`]: no module ranks, nothing is
 //!   clicked.
-//! - [`Screen::Popup`] never goes to a planner module: the existing popup
-//!   gate in `dd-app` owns popups ([`Route::PopupGate`]).
+//! - [`Screen::Popup`] never goes to a planner module through [`dispatch`]:
+//!   the existing popup gate in `dd-app` owns popups ([`Route::PopupGate`]).
+//!   The one popup the planner ranks, the loot window, has its own entry
+//!   [`dispatch_loot`], which the gate calls after it recognised that
+//!   sub-screen.
 //! - [`Screen::Combat`] is not a planner screen either: the combat Brain owns
 //!   it ([`Route::CombatBrain`]); behaviour there is unchanged.
 //! - `campaign` is never a screen target: it produces a `Plan`, not a click
@@ -64,49 +67,81 @@ impl Route {
     }
 }
 
-/// The action kinds a planner module may emit (planner.md 5.1-5.5 action
-/// spaces, restricted to the canonical [`ActionKind`]s). `campaign` emits no
-/// action (it produces a plan, planner.md 5.5), so its list is empty.
-pub fn allowed_kinds(id: ModuleId) -> &'static [ActionKind] {
-    match id {
-        ModuleId::Town => &[
-            ActionKind::Navigate,
-            ActionKind::Treat,
-            ActionKind::Upgrade,
-            ActionKind::Spend,
-            ActionKind::Recruit,
-            ActionKind::DismissHero,
-            ActionKind::Equip,
-            ActionKind::SellItem,
-        ],
-        ModuleId::Prep => &[
-            ActionKind::Navigate,
-            ActionKind::ChooseQuest,
-            ActionKind::SetParty,
-            ActionKind::Equip,
-            ActionKind::Provision,
-            ActionKind::Embark,
-        ],
-        ModuleId::Dungeon => &[
-            ActionKind::Walk,
-            ActionKind::Interact,
-            ActionKind::UseItem,
-            ActionKind::Move,
-            ActionKind::Camp,
-            ActionKind::Retreat,
-            ActionKind::Abandon,
-            ActionKind::EnterBoss,
-            ActionKind::DiscardItem,
-            ActionKind::DialogChoice,
-        ],
-        ModuleId::Camp => &[
-            ActionKind::Camp,
-            ActionKind::Meal,
-            ActionKind::CampSkill,
-            ActionKind::EndCamp,
-        ],
-        ModuleId::Campaign => &[],
-    }
+/// Who owns an [`ActionKind`] (live-ops, one owner per kind).
+///
+/// A kind has exactly one owner: one planner module, or the combat Brain.
+/// Out-of-combat kinds are owned by the module that decides them; the popup
+/// gate in `dd-app` owns no kind (it closes tutorial popups through
+/// `dialog_choice`, which the planner never ranks except for the loot
+/// window, see [`dispatch_loot`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    /// A planner module decides this kind.
+    Module(ModuleId),
+    /// The combat Brain (dd-brain) decides this kind; no planner module may
+    /// emit it.
+    CombatBrain,
+}
+
+/// The owner of `kind`, or `None` for a kind this table does not know (a
+/// future [`ActionKind`]; the wildcard arm exists because the enum is
+/// `#[non_exhaustive]`, and `every_action_kind_has_exactly_one_owner` fails
+/// until the new kind gets a row).
+///
+/// Judgement calls (planner.md 5.1-5.5 left them open):
+/// - `use_item` is the dungeon module's; the combat Brain issues its own
+///   combat item uses and is never dispatched through this router.
+/// - `camp` (the make-camp button on the dungeon map) is the dungeon
+///   module's; the camp screen's `meal`, `camp_skill` and `end_camp` are the
+///   camp module's.
+/// - `navigate` is the town module's (building screens, the embark
+///   hand-over). The prep stage changes (`navigate` to `party` or
+///   `provision`) are **not produced** by any module yet; see `ops`.
+/// - `equip` is prep's (trinkets are chosen with the party).
+/// - `dialog_choice`, `interact` and `discard_item` are the dungeon
+///   module's (loot window, curios, traps, obstacles).
+/// - `retreat` is the combat flee button; leaving a dungeon is `abandon`.
+pub fn owner_of(kind: ActionKind) -> Option<Owner> {
+    use ModuleId::{Camp, Dungeon, Prep, Town};
+    Some(match kind {
+        ActionKind::Skill | ActionKind::Move | ActionKind::Pass | ActionKind::Retreat => {
+            Owner::CombatBrain
+        }
+        ActionKind::Walk
+        | ActionKind::Interact
+        | ActionKind::UseItem
+        | ActionKind::Camp
+        | ActionKind::Abandon
+        | ActionKind::EnterBoss
+        | ActionKind::DiscardItem
+        | ActionKind::DialogChoice => Owner::Module(Dungeon),
+        ActionKind::Meal | ActionKind::CampSkill | ActionKind::EndCamp => Owner::Module(Camp),
+        ActionKind::ChooseQuest
+        | ActionKind::SetParty
+        | ActionKind::Equip
+        | ActionKind::Provision
+        | ActionKind::Embark => Owner::Module(Prep),
+        ActionKind::Navigate
+        | ActionKind::Treat
+        | ActionKind::Upgrade
+        | ActionKind::Spend
+        | ActionKind::Recruit
+        | ActionKind::DismissHero
+        | ActionKind::SellItem => Owner::Module(Town),
+        _ => return None,
+    })
+}
+
+/// The action kinds a planner module may emit: every kind whose
+/// [`owner_of`] is that module (so no kind is on two lists). `campaign`
+/// emits no action (it produces a plan, planner.md 5.5), so its list is
+/// empty.
+pub fn allowed_kinds(id: ModuleId) -> Vec<ActionKind> {
+    ActionKind::ALL
+        .iter()
+        .copied()
+        .filter(|k| owner_of(*k) == Some(Owner::Module(id)))
+        .collect()
 }
 
 /// Maps the observed screen to its owner.
@@ -170,6 +205,12 @@ pub fn dispatch(
         ));
     }
     let decision = legalize(module.rank(world, legal)?, legal)?;
+    verify(decision, id, screen)
+}
+
+/// The checks every routed decision passes (see [`dispatch`]): each task is
+/// the module's own, of an allowed kind, with a click plan for `screen`.
+fn verify(decision: PlanDecision, id: ModuleId, screen: Screen) -> Resolved<PlanDecision> {
     for e in decision.entries() {
         if e.task.module != id {
             return Err(Unresolved::Unsupported("task belongs to another module"));
@@ -194,6 +235,20 @@ pub fn dispatch(
         }
     }
     Ok(decision)
+}
+
+/// The loot window (a popup): the one popup the planner ranks. The popup
+/// gate in `dd-app` recognises the loot window (sub-screen `PopupLoot`) and
+/// asks here; every other popup stays with the gate ([`Route::PopupGate`]).
+/// The decision passes [`legalize`] and the same ownership checks as
+/// [`dispatch`] (module `dungeon`, kinds of its allowlist, clicks on the
+/// `popup` screen). No click path.
+pub fn dispatch_loot(
+    input: &crate::dungeon::LootInput,
+    legal: &[Action],
+) -> Resolved<PlanDecision> {
+    let decision = legalize(crate::dungeon::decide_loot(input, legal)?.decision, legal)?;
+    verify(decision, ModuleId::Dungeon, Screen::Popup)
 }
 
 #[cfg(test)]
@@ -400,7 +455,7 @@ mod tests {
 
     #[test]
     fn dispatch_refuses_a_foreign_task_or_click_screen() {
-        let legal = vec![Action::new("navigate").with("screen", "town")];
+        let legal = vec![fixed(ModuleId::Town, "town").action];
         let mut m = fixed(ModuleId::Town, "town");
         m.task_module = ModuleId::Prep;
         assert_eq!(
@@ -464,6 +519,102 @@ mod tests {
         assert!(allowed_kinds(ModuleId::Campaign).is_empty());
     }
 
+    /// Live-ops: every [`ActionKind`] has exactly one owner, and a module's
+    /// allowlist is exactly the kinds it owns, so no kind is on two lists.
+    #[test]
+    fn every_action_kind_has_exactly_one_owner() {
+        let modules = [
+            ModuleId::Town,
+            ModuleId::Prep,
+            ModuleId::Dungeon,
+            ModuleId::Camp,
+            ModuleId::Campaign,
+        ];
+        for k in ActionKind::ALL {
+            let owner = owner_of(*k).unwrap_or_else(|| panic!("{k:?} has no owner row"));
+            let listing: Vec<ModuleId> = modules
+                .iter()
+                .copied()
+                .filter(|m| allowed_kinds(*m).contains(k))
+                .collect();
+            match owner {
+                Owner::Module(m) => assert_eq!(listing, vec![m], "{k:?}"),
+                Owner::CombatBrain => assert!(listing.is_empty(), "{k:?} is the combat Brain's"),
+            }
+        }
+        // The combat kinds are exactly the four no module may emit.
+        let combat: Vec<ActionKind> = ActionKind::ALL
+            .iter()
+            .copied()
+            .filter(|k| owner_of(*k) == Some(Owner::CombatBrain))
+            .collect();
+        assert_eq!(
+            combat,
+            [
+                ActionKind::Skill,
+                ActionKind::Move,
+                ActionKind::Pass,
+                ActionKind::Retreat
+            ]
+        );
+        // Every other kind is owned by one of the four screen modules;
+        // `campaign` owns none.
+        assert!(allowed_kinds(ModuleId::Campaign).is_empty());
+        let owned: usize = modules.iter().map(|m| allowed_kinds(*m).len()).sum();
+        assert_eq!(owned + combat.len(), ActionKind::ALL.len());
+    }
+
+    /// The kinds each module owns (pinned: a change here is a design change).
+    #[test]
+    fn ownership_table_is_pinned() {
+        use ActionKind as K;
+        let want: [(ModuleId, &[ActionKind]); 4] = [
+            (
+                ModuleId::Town,
+                &[
+                    K::Recruit,
+                    K::DismissHero,
+                    K::Spend,
+                    K::Upgrade,
+                    K::SellItem,
+                    K::Navigate,
+                    K::Treat,
+                ],
+            ),
+            (
+                ModuleId::Prep,
+                &[
+                    K::Embark,
+                    K::ChooseQuest,
+                    K::SetParty,
+                    K::Equip,
+                    K::Provision,
+                ],
+            ),
+            (
+                ModuleId::Dungeon,
+                &[
+                    K::UseItem,
+                    K::Walk,
+                    K::Interact,
+                    K::Camp,
+                    K::Abandon,
+                    K::DiscardItem,
+                    K::EnterBoss,
+                    K::DialogChoice,
+                ],
+            ),
+            (ModuleId::Camp, &[K::CampSkill, K::Meal, K::EndCamp]),
+        ];
+        for (m, kinds) in want {
+            let mut got = allowed_kinds(m);
+            let mut exp = kinds.to_vec();
+            got.sort();
+            exp.sort();
+            assert_eq!(got, exp, "{}", m.as_str());
+        }
+    }
+
     /// An empty click plan passes the screen check vacuously (documented).
     #[test]
     fn empty_click_plan_passes_the_screen_check_vacuously() {
@@ -494,7 +645,7 @@ mod tests {
     #[test]
     fn real_stub_module_answers_na_not_a_click() {
         use crate::dungeon::Dungeon;
-        let d = Dungeon;
+        let d = Dungeon::default();
         let refs: [&dyn PlanModule; 1] = [&d];
         assert!(matches!(
             dispatch(
