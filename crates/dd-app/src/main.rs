@@ -3302,7 +3302,8 @@ mod tests {
         // tracker (`first_start_listing_allowed` has the expiry) and the F10
         // tracker (`need_quiet` has it). Any further call must be added here
         // together with its expiry gate.
-        let src = include_str!("main.rs");
+        // The checkout may use CRLF line ends (Windows CI).
+        let src = include_str!("main.rs").replace("\r\n", "\n");
         let prod = &src[..src.find("#[cfg(test)]\nmod tests").expect("test module")];
         assert_eq!(prod.matches("slot_quiet::other_slots_quiet(").count(), 3);
         assert!(
