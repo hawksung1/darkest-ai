@@ -1,6 +1,7 @@
 # Runs on CI (windows job): the D-073 (accepted) popup-dismiss gate, each
 # negative. act2.ps1 itself cannot run on CI (it needs the game window).
 $ErrorActionPreference = "Stop"
+. (Join-Path (Split-Path -Parent $PSScriptRoot) "firstclick.ps1")
 . (Join-Path (Split-Path -Parent $PSScriptRoot) "popup.ps1")
 $fail = 0
 function Check($name, $got, $want) {
@@ -164,8 +165,63 @@ Check "fs: re-check, same kind" (Test-PopupRecheck $hf $ptf ([int64]$hf.popup_si
 Check "fs: re-check, kind changed to battle" (Test-PopupRecheck (HbFs @{ popup_anchor_kind = "battle" }) $ptf ([int64]$hf.popup_since_ms) $pid0 $pst0 "process_save") "anchor kind changed"
 Check "fs: re-check, kind changed to process_save" (Test-PopupRecheck $hf $ptf ([int64]$hf.popup_since_ms) $pid0 $pst0 "battle") "anchor kind changed"
 Check "fs: re-check, kind logged empty" (Test-PopupRecheck $hf $ptf ([int64]$hf.popup_since_ms) $pid0 $pst0 "") "anchor kind changed"
+# D-081: the f10 anchor (the user's F10 press on a stable popup).
+function HbF10($over) {
+  # A copy of Hb with the D-081 fields; plain dictionary assignment so that $null values work.
+  $h = Hb @{ popup_anchor_ms = [int64]($now - 5000); popup_episode_ok = $true; popup_streak = 5 }
+  $o = [ordered]@{}
+  foreach ($p in $h.PSObject.Properties) { $o[$p.Name] = $p.Value }
+  $o["popup_anchor_kind"] = "f10"
+  $o["f10_enabled"] = $true
+  $o["f10_grant_kind"] = "popup"
+  $o["f10_press_ms"] = [int64]($now - 5000)
+  $o["f10_grant_expires_ms"] = [int64]($now + 100000)
+  $o["f10_last_key_ms"] = [int64]($now - 4900)
+  $o["f10_quiet_since_ms"] = $pst0
+  $o["raid_mtime_ms"] = [int64]($now - 600000)
+  foreach ($k in $over.Keys) { $o[$k] = $over[$k] }
+  return [pscustomobject]$o
+}
+Check "f10: open" (Test-PopupDismissGate $none (HbF10 @{}) $now 0 $pid0 $pst0 $adv0) ""
+Check "f10: listener not running" (Test-PopupDismissGate $none (HbF10 @{ f10_enabled = $false }) $now 0 $pid0 $pst0 $adv0) "listener is not running"
+Check "f10: no grant kind" (Test-PopupDismissGate $none (HbF10 @{ f10_grant_kind = $null }) $now 0 $pid0 $pst0 $adv0) "no F10 grant"
+Check "f10: a combat grant does not serve a popup" (Test-PopupDismissGate $none (HbF10 @{ f10_grant_kind = "combat" }) $now 0 $pid0 $pst0 $adv0) "no F10 grant"
+Check "f10: no press time" (Test-PopupDismissGate $none (HbF10 @{ f10_press_ms = $null }) $now 0 $pid0 $pst0 $adv0) "no F10 press time"
+Check "f10: press in the future" (Test-PopupDismissGate $none (HbF10 @{ f10_press_ms = [int64]($now + 1); popup_anchor_ms = [int64]($now - 5000) }) $now 0 $pid0 $pst0 $adv0) "in the future"
+Check "f10: press older than 120 s" (Test-PopupDismissGate $none (HbF10 @{ f10_press_ms = [int64]($now - 120001); popup_anchor_ms = [int64]($now - 120001) }) $now 0 $pid0 $pst0 $adv0) "older than 120 s"
+Check "f10: grant expired" (Test-PopupDismissGate $none (HbF10 @{ f10_grant_expires_ms = $now }) $now 0 $pid0 $pst0 $adv0) "expired"
+Check "f10: anchor is not the press" (Test-PopupDismissGate $none (HbF10 @{ popup_anchor_ms = [int64]($now - 4000) }) $now 0 $pid0 $pst0 $adv0) "not the F10 press"
+Check "f10: stable only 4 heartbeats" (Test-PopupDismissGate $none (HbF10 @{ popup_streak = 4 }) $now 0 $pid0 $pst0 $adv0) "fewer than 5"
+Check "f10: other process id" (Test-PopupDismissGate $none (HbF10 @{}) $now 0 4243 $pst0 $adv0) "not the one proven"
+Check "f10: raid file older than the game process" (Test-PopupDismissGate $none (HbF10 @{ raid_mtime_ms = [int64]($pst0 - 1) }) $now 0 $pid0 $pst0 $adv0) "not written after the game process"
+Check "f10: raid file 30 min and 1 ms old" (Test-PopupDismissGate $none (HbF10 @{ raid_mtime_ms = [int64]($now - 1800001) }) $now 0 $pid0 $pst0 $adv0) "last 30 min"
+Check "f10: other slots not shown quiet since the game start" (Test-PopupDismissGate $none (HbF10 @{ f10_quiet_since_ms = $null }) $now 0 $pid0 $pst0 $adv0) "not shown quiet"
+Check "f10: quiet only since the advisor start" (Test-PopupDismissGate $none (HbF10 @{ f10_quiet_since_ms = [int64]($now - 60000) }) $now 0 $pid0 $pst0 $adv0) "not shown quiet"
+Check "f10: advisor start time unknown" (Test-PopupDismissGate $none (HbF10 @{}) $now 0 $pid0 $pst0) "advisor process start time"
+Check "f10: badge still needed" (Test-PopupDismissGate $none (HbF10 @{ popup_badge_ms = [int64]999 }) $now 0 $pid0 $pst0 $adv0) "badge"
+Check "f10: profile_0 refused" (Test-PopupDismissGate $none (HbF10 @{ profile = 0 }) $now 0 $pid0 $pst0 $adv0) "not profile_1"
+Check "f10: advisor gate closed (unknown button) refused" (Test-PopupDismissGate $none (HbF10 @{ popup_dismiss_ok = $false; popup_blockers = @("button_unknown") }) $now 0 $pid0 $pst0 $adv0) "button_unknown"
+Check "f10: unverified button refused" (Test-PopupDismissGate $none (HbF10 @{ popup_button = [pscustomobject]@{ name = "popup_dismiss_close"; x = 1007; y = 115; verified = $false } }) $now 0 $pid0 $pst0 $adv0) "known, verified"
+Check "f10: expired trial" (Test-PopupDismissGate $none (HbF10 @{}) ([int64]1798210800000) 0 $pid0 $pst0 $adv0) "expired"
+$f10Press = [int64]($now - 5000)
+$f10Used = @("$($now - 3000) POPUP_INTENT popup_since=1 anchor=f10 x=1007 y=115 f10=$f10Press label=u1 reason=first start")
+Check "f10: the same press cannot be used twice" (Test-PopupDismissGate $f10Used (HbF10 @{}) $now 0 $pid0 $pst0 $adv0) "already used"
+Check "f10: a forged f10= in the reason is not read" (Test-PopupDismissGate @("$($now - 3000) INTENT click first_click=False f10=0 x=1 y=1 label=u2 reason=f10=$f10Press ") (HbF10 @{}) $now 0 $pid0 $pst0 $adv0) ""
+Check "f10: the call's own INTENT does not block its own re-check" (Test-PopupDismissGate $f10Used (HbF10 @{}) $now ([int64]($now - 3000)) $pid0 $pst0 $adv0) ""
+Check "f10: one first-contact click per game process (another press)" (Test-PopupDismissGate @("$($now - 90000) POPUP_INTENT popup_since=1 anchor=f10 x=1007 y=115 f10=$($now - 95000) label=u3 reason=earlier", "$($now - 89000) POPUP_ABORTED the game lost the foreground") (HbF10 @{}) $now 0 $pid0 $pst0 $adv0) "one click"
+Check "f10: a process_save click also uses the budget" (Test-PopupDismissGate @("$($now - 90000) POPUP_INTENT popup_since=1 anchor=process_save x=1007 y=115 label=u4 reason=earlier", "$($now - 89000) POPUP_ABORTED x") (HbF10 @{}) $now 0 $pid0 $pst0 $adv0) "one click"
+Check "f10: any earlier popup click since the start closes the path" (Test-PopupDismissGate @("$($now - 90000) POPUP_INTENT popup_since=1 anchor=battle x=1007 y=115 label=u5 reason=earlier", "$($now - 89000) POPUP_DONE popup-dismiss label=u5") (HbF10 @{ popup_anchor_ms = [int64]($now - 5000) }) $now 0 $pid0 $pst0 $adv0) "since the game process started"
+Check "f10: a click before this game process started does not" (Test-PopupDismissGate @("$($pst0 - 500000) POPUP_INTENT popup_since=1 anchor=f10 x=1007 y=115 f10=1 label=u6 reason=earlier game", "$($pst0 - 499500) POPUP_DONE popup-dismiss label=u6") (HbF10 @{}) $now 0 $pid0 $pst0 $adv0) ""
+$hf10 = HbF10 @{}
+$ptf10 = Get-PopupPoint $hf10
+Check "f10: re-check, same grant" (Test-PopupRecheck $hf10 $ptf10 ([int64]$hf10.popup_since_ms) $pid0 $pst0 "f10" $f10Press) ""
+Check "f10: re-check, other press" (Test-PopupRecheck (HbF10 @{ f10_press_ms = [int64]($now - 1000) }) $ptf10 ([int64]$hf10.popup_since_ms) $pid0 $pst0 "f10" $f10Press) "F10 grant changed"
+Check "f10: re-check, press gone" (Test-PopupRecheck (HbF10 @{ f10_press_ms = $null }) $ptf10 ([int64]$hf10.popup_since_ms) $pid0 $pst0 "f10" $f10Press) "F10 grant changed"
+Check "f10: re-check, kind changed to battle" (Test-PopupRecheck (HbF10 @{ popup_anchor_kind = "battle" }) $ptf10 ([int64]$hf10.popup_since_ms) $pid0 $pst0 "f10" $f10Press) "anchor kind changed"
 # act2.ps1 wiring: the intent line carries the kind, the gate gets the OS start time of the advisor.
 $act2src = Get-Content (Join-Path (Split-Path -Parent $PSScriptRoot) "act2.ps1") -Raw
+Check "act2 logs the F10 press in the intent lines" $(if (($act2src -match 'anchor=\$\(\$script:popupKind\) x=\$\(\$script:popupPt\[0\]\) y=\$\(\$script:popupPt\[1\]\) f10=\$\(\$script:f10Press\) label=') -and ($act2src -match 'first_click=\$\(\[bool\]\$script:firstClickUsed\) f10=\$\(\$script:f10Press\) x=')) { "" } else { "missing" }) ""
+Check "act2 lets only the F10 key itself count as user input" $(if ($act2src -match 'Test-F10Idle \$idle \(NowMs\) \$script:f10KeyMs') { "" } else { "missing" }) ""
 Check "act2 logs the anchor kind right after popup_since" $(if ($act2src -match 'POPUP_INTENT popup_since=\$\(\$script:popupSince\) anchor=\$\(\$script:popupKind\) x=') { "" } else { "missing" }) ""
 Check "act2 passes the advisor's OS start time to the gate" $(if ($act2src -match 'Test-PopupDismissGate \(ActLines\) \$j \(NowMs\) \$own \(\[int\]\$gp\[0\]\.Id\) \(\[int64\]\$gpStart\) \(\[int64\]\$advStart\)') { "" } else { "missing" }) ""
 Check "act2 passes the logged kind to the re-check" $(if ($act2src -match 'Test-PopupRecheck .* \$script:popupKind') { "" } else { "missing" }) ""

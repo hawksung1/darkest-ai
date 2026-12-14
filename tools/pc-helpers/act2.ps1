@@ -91,6 +91,10 @@ $script:popupPt = $null
 $script:popupSince = [int64]0
 $script:popupKind = ""
 $script:noopRetry = $false
+# D-081: the F10 press this call acts on (0 = none) and the advisor's last
+# F10 key time; the F10 press itself is not "the user using the PC".
+$script:f10Press = [int64]0
+$script:f10KeyMs = $null
 $script:hb = $null
 $script:procStartMs = [int64]0
 function NowMs { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
@@ -168,13 +172,15 @@ function Heartbeat {
     if ($script:intent) {
       # The re-check right before the click: the button and the popup
       # episode must be exactly what POPUP_INTENT logged (M1).
-      $why = Test-PopupRecheck $j $script:popupPt $script:popupSince ([int]$gp[0].Id) ([int64]$gpStart) $script:popupKind
+      $why = Test-PopupRecheck $j $script:popupPt $script:popupSince ([int]$gp[0].Id) ([int64]$gpStart) $script:popupKind ([int64]$script:f10Press)
       if ($why) { Fail "popup-dismiss: $why" }
     } else {
       $script:popupPt = $pt
       $script:popupSince = [int64]$j.popup_since_ms
       $script:popupKind = Get-PopupAnchorKind $j
+      if ($script:popupKind -eq "f10") { $script:f10Press = [int64]$j.f10_press_ms }
     }
+    if ($script:popupKind -eq "f10" -or (Get-PopupAnchorKind $j) -eq "f10") { $script:f10KeyMs = $j.f10_last_key_ms }
     $script:hb = $j
   }
   if (-not $script:popup -and $j.screen -ne "combat") { Fail "screen is '$($j.screen)': input only in a battle" }
@@ -211,6 +217,11 @@ function Heartbeat {
     if ($why) { Fail "the watched slot is not the one being played (slot_live false; first click refused: $why)" }
     $firstClick = $true
     $script:firstClickUsed = $true
+    # D-081: the grant the gate just verified (Test-FirstClickGate).
+    if ($j.first_click_needs_f10 -eq $true) {
+      $script:f10Press = [int64]$j.f10_press_ms
+      $script:f10KeyMs = $j.f10_last_key_ms
+    }
   }
   # Every hero action writes the raid file: after our previous action the
   # slot must have been written again, else the game is not playing it.
@@ -270,6 +281,8 @@ function UserAway([int64]$ourLast) {
   $lastInput = (NowMs) - $idle
   if ($idle -ge 60000) { return }
   if ($ourLast -gt 0 -and $lastInput -le $ourLast + 700) { return }
+  # D-081: the user's own F10 press (the consent) is the last input.
+  if ($script:f10Press -gt 0 -and (Test-F10Idle $idle (NowMs) $script:f10KeyMs)) { return }
   Fail "user input $idle ms ago that was not ours"
 }
 function Checks([IntPtr]$h, [bool]$first) {
@@ -331,9 +344,9 @@ if ($a -ne "shot") {
   # whether this call is a D-066 retry (noop.ps1 reads them back).
   $sig = if ($script:hb -and $script:hb.state_sig) { $script:hb.state_sig } else { "none" }
   if ($script:popup) {
-    $intentLine = "POPUP_INTENT popup_since=$($script:popupSince) anchor=$($script:popupKind) x=$($script:popupPt[0]) y=$($script:popupPt[1]) label=$name reason=$($r -replace '[\r\n]', ' ')"
+    $intentLine = "POPUP_INTENT popup_since=$($script:popupSince) anchor=$($script:popupKind) x=$($script:popupPt[0]) y=$($script:popupPt[1]) f10=$($script:f10Press) label=$name reason=$($r -replace '[\r\n]', ' ')"
   } else {
-  $intentLine = "INTENT $a first_click=$([bool]$script:firstClickUsed) x=$x y=$y x2=$x2 y2=$y2 slot_live=$([bool]($script:hb.slot_live -eq $true)) agree=$([bool]($script:hb.agree -eq $true)) sig=$sig retry=$([int]$script:noopRetry) label=$name reason=$($r -replace '[\r\n]', ' ')"
+  $intentLine = "INTENT $a first_click=$([bool]$script:firstClickUsed) f10=$($script:f10Press) x=$x y=$y x2=$x2 y2=$y2 slot_live=$([bool]($script:hb.slot_live -eq $true)) agree=$([bool]($script:hb.agree -eq $true)) sig=$sig retry=$([int]$script:noopRetry) label=$name reason=$($r -replace '[\r\n]', ' ')"
   }
   try { Log $intentLine }
   catch { Fail "cannot write $actLog; nothing sent" }

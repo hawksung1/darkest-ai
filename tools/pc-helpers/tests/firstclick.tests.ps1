@@ -56,43 +56,80 @@ $now = [int64]3100000
 # The 2026-12-13 log: t01 (first click of an earlier run, raid write after it), t02 ignored.
 $hist = @("1000000 INTENT click first_click=True x=370 y=527 x2=760 y2=330 label=t01 reason=a", "1000400 STEP first click done label=t01", "1000700 DONE click label=t01",
   "1030000 INTENT click first_click=False x=965 y=330 x2=-1 y2=-1 label=t02 reason=b", "1030300 DONE click label=t02")
-$hbFc = [pscustomobject]@{ slot_live = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1003000 }
+$hbFc = [pscustomobject]@{ slot_live = $false; first_click_needs_f10 = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1003000 }
 CheckLike "restart after an ignored click: first-click path open" (Gate $hist $hbFc $now $proc 0 ([int64]3020000)) "first"
 # The call's own second click (skill then target) re-checks.
 $own = $hist + @("3100000 INTENT click first_click=True x=420 y=527 x2=965 y2=330 label=v15 reason=c", "3100400 STEP first click done label=v15")
 CheckLike "own pair re-check on the first-click path" (Gate $own $hbFc ([int64]3100500) $proc ([int64]3100000) ([int64]3020000)) "first"
 # After it: the game wrote the raid file, slot_live is true, the ordinary path applies.
 $after = $own + @("3100900 DONE click label=v15")
-$hbLive = [pscustomobject]@{ slot_live = $true; first_click_ok = $false; profile = 1; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]3103000 }
+$hbLive = [pscustomobject]@{ slot_live = $true; first_click_needs_f10 = $false; first_click_ok = $false; profile = 1; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]3103000 }
 CheckLike "then the ordinary path" (Gate $after $hbLive ([int64]3110000) $proc 0 ([int64]3105000)) "ordinary"
-$hbNoWrite = [pscustomobject]@{ slot_live = $true; first_click_ok = $false; profile = 1; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1003000 }
+$hbNoWrite = [pscustomobject]@{ slot_live = $true; first_click_needs_f10 = $false; first_click_ok = $false; profile = 1; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1003000 }
 CheckLike "ordinary path still needs a raid write after the first click" (Gate $after $hbNoWrite ([int64]3110000) $proc 0 ([int64]3105000)) "refused: no raid write"
 CheckLike "a second first click in the same advisor process is refused" (Gate $after $hbFc ([int64]3110000) $proc 0 ([int64]3105000)) "refused: the first click of this advisor run is used up"
 # Restart loop: a new advisor process without a raid write after the previous first click.
 $proc2 = [int64]3200000
-$hbFc2 = [pscustomobject]@{ slot_live = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]3210000; raid_mtime_ms = [int64]1003000 }
+$hbFc2 = [pscustomobject]@{ slot_live = $false; first_click_needs_f10 = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]3210000; raid_mtime_ms = [int64]1003000 }
 CheckLike "restart without a raid write after the previous first click: refused" (Gate $after $hbFc2 ([int64]3300000) $proc2 0 ([int64]3220000)) "refused: no raid write of the watched slot after the previous first-click action"
-$hbFc2w = [pscustomobject]@{ slot_live = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]3210000; raid_mtime_ms = [int64]3103000 }
+$hbFc2w = [pscustomobject]@{ slot_live = $false; first_click_needs_f10 = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]3210000; raid_mtime_ms = [int64]3103000 }
 CheckLike "restart after a raid write: allowed" (Gate $after $hbFc2w ([int64]3300000) $proc2 0 ([int64]3220000)) "first"
 $three = @("3000000 INTENT click first_click=True x=1 y=1 x2=-1 y2=-1 label=a reason=a", "3001000 INTENT click first_click=True x=1 y=1 x2=-1 y2=-1 label=b reason=b", "3002000 INTENT msg_click first_click=True x=1 y=1 x2=-1 y2=-1 label=c reason=c")
-$hbFc3 = [pscustomobject]@{ slot_live = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]3410000; raid_mtime_ms = [int64]3003000 }
+$hbFc3 = [pscustomobject]@{ slot_live = $false; first_click_needs_f10 = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]3410000; raid_mtime_ms = [int64]3003000 }
 CheckLike "3 first clicks in the last hour: refused" (Gate $three $hbFc3 ([int64]3500000) ([int64]3400000) 0 ([int64]3420000)) "refused: 3 first-click"
-$hbFc4 = [pscustomobject]@{ slot_live = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]6601000; raid_mtime_ms = [int64]3003000 }
+$hbFc4 = [pscustomobject]@{ slot_live = $false; first_click_needs_f10 = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]6601000; raid_mtime_ms = [int64]3003000 }
 CheckLike "an hour later: allowed" (Gate $three $hbFc4 ([int64]6610000) ([int64]6600000) 0 ([int64]6605000)) "first"
 # Forged or inconsistent times fail closed.
-$hbFuture = [pscustomobject]@{ slot_live = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]9999999; raid_mtime_ms = [int64]1003000 }
+$hbFuture = [pscustomobject]@{ slot_live = $false; first_click_needs_f10 = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]9999999; raid_mtime_ms = [int64]1003000 }
 CheckLike "battle_seen_ms in the future: refused" (Gate $hist $hbFuture $now $proc 0 ([int64]3020000)) "refused: battle_seen_ms is in the future"
-$hbEarly = [pscustomobject]@{ slot_live = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]2999999; raid_mtime_ms = [int64]1003000 }
+$hbEarly = [pscustomobject]@{ slot_live = $false; first_click_needs_f10 = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]2999999; raid_mtime_ms = [int64]1003000 }
 CheckLike "battle_seen_ms before the advisor process: refused" (Gate $hist $hbEarly $now $proc 0 ([int64]3020000)) "refused: battle_seen_ms predates"
 CheckLike "unknown process start: refused" (Gate $hist $hbFc $now 0 0 ([int64]3020000)) "refused: the advisor process start time is unknown"
 CheckLike "no advice record of this run: refused" (Gate $hist $hbFc $now $proc 0 ([int64]2990000)) "refused: no advice record"
 CheckLike "no advice record at all: refused" (Gate $hist $hbFc $now $proc 0 $null) "refused: no advice record"
-$hbNotOk = [pscustomobject]@{ slot_live = $false; first_click_ok = $false; profile = 1; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1003000 }
+$hbNotOk = [pscustomobject]@{ slot_live = $false; first_click_needs_f10 = $false; first_click_ok = $false; profile = 1; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1003000 }
 CheckLike "first_click_ok false: refused" (Gate $hist $hbNotOk $now $proc 0 ([int64]3020000)) "refused: first_click_ok"
-$hbP2 = [pscustomobject]@{ slot_live = $false; first_click_ok = $true; profile = 2; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1003000 }
+$hbP2 = [pscustomobject]@{ slot_live = $false; first_click_needs_f10 = $false; first_click_ok = $true; profile = 2; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1003000 }
 CheckLike "another profile: refused" (Gate $hist $hbP2 $now $proc 0 ([int64]3020000)) "refused: not profile_1"
 CheckLike "expired: refused" (Gate $hist $hbFc ([int64]1798210800000) $proc 0 ([int64]3020000)) "refused: D-064 expired"
 $fcr = Get-FirstClickIntents @("1 INTENT click first_click=False x=1 label=a reason= first_click=True ", "2 INTENT click first_click=True x=1 label=b reason=x") 0
 Check "first_click in the reason is not read" ($fcr.Count) 1
 Check "the prefix field is read" ($fcr[0]) 2
+# D-081 (F10 = start): the combat first click needs the user's F10 grant on top of everything above.
+$hbF = [pscustomobject]@{ slot_live = $false; first_click_needs_f10 = $true; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1003000; f10_enabled = $true; f10_grant_kind = "combat"; f10_press_ms = [int64]3095000; f10_grant_expires_ms = [int64]3200000; f10_last_key_ms = [int64]3095100 }
+function HbWith($base, $over) {
+  $o = [ordered]@{}
+  foreach ($p in $base.PSObject.Properties) { $o[$p.Name] = $p.Value }
+  foreach ($k in $over.Keys) { $o[$k] = $over[$k] }
+  return [pscustomobject]$o
+}
+CheckLike "f10: first click with a live combat grant" (Gate $hist $hbF $now $proc 0 ([int64]3020000)) "first"
+CheckLike "f10: listener not running" (Gate $hist (HbWith $hbF @{ f10_enabled = $false }) $now $proc 0 ([int64]3020000)) "refused: the F10 listener is not running"
+CheckLike "f10: no grant" (Gate $hist (HbWith $hbF @{ f10_grant_kind = $null }) $now $proc 0 ([int64]3020000)) "refused: no F10 grant"
+CheckLike "f10: a grant of another kind" (Gate $hist (HbWith $hbF @{ f10_grant_kind = "other" }) $now $proc 0 ([int64]3020000)) "refused: no F10 grant"
+CheckLike "f10: no press time" (Gate $hist (HbWith $hbF @{ f10_press_ms = $null }) $now $proc 0 ([int64]3020000)) "refused: no F10 press time"
+CheckLike "f10: press in the future" (Gate $hist (HbWith $hbF @{ f10_press_ms = [int64]($now + 1) }) $now $proc 0 ([int64]3020000)) "refused: the F10 press is in the future"
+CheckLike "f10: press older than 120 s" (Gate $hist (HbWith $hbF @{ f10_press_ms = [int64]($now - 120001) }) $now $proc 0 ([int64]3020000)) "refused: the F10 press is older"
+CheckLike "f10: press exactly 120 s old is still fine" (Gate $hist (HbWith $hbF @{ f10_press_ms = [int64]($now - 120000); f10_grant_expires_ms = [int64]($now + 1) }) $now $proc 0 ([int64]3020000)) "first"
+CheckLike "f10: grant expired" (Gate $hist (HbWith $hbF @{ f10_grant_expires_ms = $now }) $now $proc 0 ([int64]3020000)) "refused: the F10 grant has expired"
+CheckLike "f10: first_click_ok still needed" (Gate $hist (HbWith $hbF @{ first_click_ok = $false }) $now $proc 0 ([int64]3020000)) "refused: first_click_ok"
+CheckLike "f10: profile still needed" (Gate $hist (HbWith $hbF @{ profile = 2 }) $now $proc 0 ([int64]3020000)) "refused: not profile_1"
+CheckLike "f10: an advisor build that predates D-081 (no field) is refused" (Gate $hist ([pscustomobject]@{ slot_live = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1003000 }) $now $proc 0 ([int64]3020000)) "refused: the advisor build predates D-081"
+CheckLike "f10: --auto-first-click (needs_f10 false) needs no grant, as before D-081" (Gate $hist (HbWith $hbF @{ first_click_needs_f10 = $false; f10_enabled = $false; f10_grant_kind = $null }) $now $proc 0 ([int64]3020000)) "first"
+$usedLine = "3099500 INTENT click first_click=True f10=3095000 x=1 y=1 x2=-1 y2=-1 label=z reason=r"
+CheckLike "f10: the same press named by an earlier INTENT is refused" (Gate ($hist + @($usedLine)) $hbF $now $proc 0 ([int64]3020000)) "refused: this F10 press was already used"
+CheckLike "f10: the call's own INTENT (skill then target) does not block its own re-check" (Gate ($hist + @($usedLine, "3099800 STEP first click done label=z")) $hbF ([int64]3099900) $proc ([int64]3099500) ([int64]3020000)) "first"
+CheckLike "f10: a press named only in a reason is not read" (Gate ($hist + @("3099500 INTENT click first_click=False f10=0 x=1 y=1 label=z reason=f10=3095000 ")) $hbF $now $proc 0 ([int64]3020000)) "refused: the first click of this advisor run is used up"
+Check "f10 uses: counts only the fixed prefix" (Get-F10Uses @("5 INTENT click f10=777 x=1 label=a reason=f10=888 ", "6 POPUP_INTENT popup_since=1 anchor=f10 x=1 y=1 f10=777 label=b reason=q") 777 0) 2
+Check "f10 uses: the reason is not read" (Get-F10Uses @("5 INTENT click f10=0 x=1 label=a reason=f10=888 ") 888 0) 0
+Check "f10 uses: own call skipped" (Get-F10Uses @("5 INTENT click f10=777 x=1 label=a reason=q") 777 5) 0
+Check "f10 uses: 77 is not 777" (Get-F10Uses @("5 INTENT click f10=777 x=1 label=a reason=q") 77 0) 0
+# The user's own F10 key is the last input; anything later or inconsistent is not.
+$tn = [int64]1000000
+Check "f10 idle: last input is the F10 key" (Test-F10Idle 1500 $tn ([int64]999000)) $true
+Check "f10 idle: boundary slack (1 s after the key)" (Test-F10Idle 0 $tn ([int64]999000)) $true
+Check "f10 idle: input 1 ms past the slack" (Test-F10Idle 0 $tn ([int64]998999)) $false
+Check "f10 idle: the user moved the mouse after F10" (Test-F10Idle 500 ([int64]1002000) ([int64]999000)) $false
+Check "f10 idle: input long before the key (inconsistent)" (Test-F10Idle 5000 $tn ([int64]999000)) $false
+Check "f10 idle: no key time" (Test-F10Idle 1500 $tn $null) $false
 exit $fail
