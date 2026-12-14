@@ -2220,6 +2220,7 @@ dependencies = [
 name = "dd-app"
 version = "0.0.1"
 dependencies = [
+ "dd-app",
  "dd-brain",
  "dd-core",
  "dd-data",

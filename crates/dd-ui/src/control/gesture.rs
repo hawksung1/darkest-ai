@@ -111,14 +111,33 @@ const VK_RCONTROL: u16 = 0xA3;
 const VK_LMENU: u16 = 0xA4;
 const VK_RMENU: u16 = 0xA5;
 
+/// Whether a key code can matter to any filter of this crate: the modifiers
+/// and every key of the hotkey table (F7-F11, the stop keys Pause, Break and
+/// Backspace). The low-level hook procedure drops every other key code before
+/// anything is queued (review D-081 A1/A2: no typed text leaves the hook).
+pub(crate) fn is_relevant_vk(vk: u16) -> bool {
+    matches!(
+        vk,
+        VK_SHIFT
+            | VK_CONTROL
+            | VK_MENU
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_LMENU
+            | VK_RMENU
+    ) || DEFAULT_HOTKEYS.iter().any(|(_, c)| c.vk == vk)
+}
+
 /// Modifier keys currently down, left and right separately (the generic
 /// codes count as left), so releasing one Ctrl keeps the other one down.
 #[derive(Debug, Default, Clone)]
-struct Mods(BTreeSet<u16>);
+pub(super) struct Mods(BTreeSet<u16>);
 
 impl Mods {
     /// Records a modifier event; `false` if `vk` is not a modifier.
-    fn update(&mut self, vk: u16, down: bool) -> bool {
+    pub(super) fn update(&mut self, vk: u16, down: bool) -> bool {
         let key = match vk {
             VK_SHIFT => VK_LSHIFT,
             VK_CONTROL => VK_LCONTROL,
@@ -144,11 +163,11 @@ impl Mods {
         self.0.contains(&VK_LMENU) || self.0.contains(&VK_RMENU)
     }
 
-    fn exactly(&self, c: &Chord) -> bool {
+    pub(super) fn exactly(&self, c: &Chord) -> bool {
         self.ctrl() == c.ctrl && self.shift() == c.shift && self.alt() == c.alt
     }
 
-    fn at_least(&self, c: &Chord) -> bool {
+    pub(super) fn at_least(&self, c: &Chord) -> bool {
         (!c.ctrl || self.ctrl()) && (!c.shift || self.shift()) && (!c.alt || self.alt())
     }
 }

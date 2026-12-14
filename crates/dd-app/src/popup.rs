@@ -62,6 +62,9 @@ pub enum AnchorKind {
     Battle,
     /// D-076: this process has been writing the watched slot and no other.
     ProcessSave,
+    /// D-081: the user's hardware F10 press on a stable popup (the grant of
+    /// `crate::start`; the F10 grant carries the other evidence).
+    F10Start,
 }
 
 impl AnchorKind {
@@ -71,6 +74,7 @@ impl AnchorKind {
         match self {
             AnchorKind::Battle => "battle",
             AnchorKind::ProcessSave => "process_save",
+            AnchorKind::F10Start => "f10",
         }
     }
     /// Popup heartbeats in a row the gate needs for this anchor kind.
@@ -78,6 +82,7 @@ impl AnchorKind {
         match self {
             AnchorKind::Battle => POPUP_MIN_STREAK,
             AnchorKind::ProcessSave => POPUP_FIRST_START_STREAK,
+            AnchorKind::F10Start => crate::start::F10_STABLE_HEARTBEATS,
         }
     }
 }

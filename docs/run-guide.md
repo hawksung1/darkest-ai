@@ -62,7 +62,7 @@ Stop the advisor with Ctrl+C or by closing its window. It prints `watching <fold
 So at home you should expect: a panel in battles, nothing outside battles, and no AI playing the game by itself.
 
 Pending work, not in any verified build yet:
-- PR #75 (F10 start, pending independent security review) is intended to replace the manual first click with pressing F10 once. It is pending and NOT in any verified build; until it is reviewed and merged, the manual first click described above still applies.
+- PR #75 (F10 start, pending independent security review) is intended to replace the manual first click with pressing F10 once. It is pending and NOT in any verified build; until it is reviewed and merged, the manual first click described above still applies. After review it ships as **combat F10 consent only**: pressing F10 (game in front, the panel says it is ready for `profile_1`) is the user's consent for the first combat click, and it opens none of the existing first-click gates. The **popup** F10 route is latched off (`f10_popup_latched` is true in the heartbeat), so the first popup still needs the manual click. `--auto-first-click` (default off) restores the old automatic first combat click; `--no-f10` turns the key listener off.
 - PR #76 (`dd-act` input module) is pending, so `dd-advisor.exe` still sends no input today.
 
 ## 4. Gate blockers in the heartbeat

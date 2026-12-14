@@ -27,6 +27,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
@@ -43,13 +45,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     UnregisterHotKey,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, HC_ACTION, HHOOK, IsIconic,
-    KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetWindowThreadProcessId, HC_ACTION,
+    HHOOK, IsIconic, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, MSG,
+    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 
 use crate::control::{
-    EmergencyStop, Env, GAME_PROCESS_NAMES, GestureFilter, HotkeyService, RawKeyEvent, UserGesture,
+    EmergencyStop, Env, GAME_PROCESS_NAMES, GestureFilter, HotkeyService, RawKeyEvent,
+    StartKeyEvent, StartKeyFilter, UserGesture, is_relevant_vk,
 };
 use crate::hotkeys::{DEFAULT_HOTKEYS, HotkeyAction};
 
@@ -223,6 +228,13 @@ thread_local! {
     static RAW: RefCell<VecDeque<RawKeyEvent>> = const { RefCell::new(VecDeque::new()) };
 }
 
+thread_local! {
+    /// Set on a dedicated hook thread: the hook procedure then sends events
+    /// straight to this channel (never blocking: `try_send`) instead of
+    /// queueing them in [`RAW`].
+    static SINK: RefCell<Option<SyncSender<RawKeyEvent>>> = const { RefCell::new(None) };
+}
+
 /// Bound on queued events (the hook thread drains them every loop).
 const RAW_QUEUE_MAX: usize = 256;
 
@@ -248,13 +260,31 @@ unsafe extern "system" fn ll_keyboard(code: i32, wparam: WPARAM, lparam: LPARAM)
                 extra_info: k.dwExtraInfo,
                 at,
             };
-            RAW.with(|q| {
-                if let Ok(mut q) = q.try_borrow_mut()
-                    && q.len() < RAW_QUEUE_MAX
-                {
-                    q.push_back(ev);
+            // Review D-081 A1/A2: only the keys our filters can use leave the
+            // procedure (F-keys of the hotkey table, the stop keys and the
+            // modifiers); every other key code is dropped here, so no
+            // typed text is ever queued or seen by this crate.
+            if is_relevant_vk(ev.vk) {
+                let sent = SINK.with(|s| {
+                    s.try_borrow().ok().is_some_and(|s| {
+                        s.as_ref().is_some_and(|tx| {
+                            // Full or closed: the event is dropped (fail
+                            // closed), the procedure never waits.
+                            let _ = tx.try_send(ev);
+                            true
+                        })
+                    })
+                });
+                if !sent {
+                    RAW.with(|q| {
+                        if let Ok(mut q) = q.try_borrow_mut()
+                            && q.len() < RAW_QUEUE_MAX
+                        {
+                            q.push_back(ev);
+                        }
+                    });
                 }
-            });
+            }
         }
     }
     // SAFETY: pass the event on unchanged; we never swallow keys.
@@ -310,4 +340,151 @@ pub fn drain_gestures(filter: &mut GestureFilter) -> Vec<UserGesture> {
         .into_iter()
         .filter_map(|ev| filter.on_key(ev))
         .collect()
+}
+
+/// State shared between a [`StartKeyHook`] and its thread.
+#[derive(Debug)]
+struct HookShared {
+    stop: AtomicBool,
+    /// The thread installed the hook and has not exited.
+    alive: AtomicBool,
+    /// Milliseconds since `since` at the thread's last wake-up.
+    beat_ms: AtomicU64,
+}
+
+/// Clears `alive` when the thread ends for any reason, panic included.
+struct AliveGuard(Arc<HookShared>);
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.alive.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A hook thread that does not wake for this long counts as dead.
+const HOOK_BEAT_MAX_MS: u64 = 2_000;
+
+/// How long the hook thread sleeps between checks of its stop flag.
+const HOOK_WAIT_MS: u32 = 50;
+
+fn hook_thread(
+    tx: SyncSender<RawKeyEvent>,
+    ready: std::sync::mpsc::Sender<std::io::Result<()>>,
+    shared: Arc<HookShared>,
+    since: Instant,
+) {
+    SINK.with(|s| *s.borrow_mut() = Some(tx));
+    // SAFETY: a valid procedure; LL hooks need no module handle when the
+    // procedure is in this process.
+    let hook =
+        unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(ll_keyboard), std::ptr::null_mut(), 0) };
+    if hook.is_null() {
+        let _ = ready.send(Err(std::io::Error::last_os_error()));
+        return;
+    }
+    shared.alive.store(true, Ordering::SeqCst);
+    let _alive = AliveGuard(Arc::clone(&shared));
+    let _ = ready.send(Ok(()));
+    while !shared.stop.load(Ordering::SeqCst) {
+        shared
+            .beat_ms
+            .store(since.elapsed().as_millis() as u64, Ordering::SeqCst);
+        // SAFETY: waiting for messages (this also services the low-level
+        // hook callbacks, which Windows delivers to this thread) and a
+        // standard message pump with a valid MSG out-parameter.
+        unsafe {
+            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, HOOK_WAIT_MS, QS_ALLINPUT);
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+    // SAFETY: the hook we installed on this thread.
+    unsafe { UnhookWindowsHookEx(hook) };
+}
+
+/// D-081 (F10 = start): a listen-only `WH_KEYBOARD_LL` hook on its OWN
+/// thread (review S1: the overlay thread can stall on a capture, and Windows
+/// delays every keystroke system-wide while a low-level hook thread does not
+/// answer, and removes the hook silently after `LowLevelHooksTimeout`). The
+/// hook thread only pumps messages and forwards the relevant raw events over
+/// a bounded channel; [`StartKeyHook::poll`] runs them through the
+/// [`StartKeyFilter`] on the caller's thread. It never swallows a key and
+/// sends no input. [`StartKeyHook::is_alive`] is false once the thread
+/// exited or stopped waking (the heartbeat's `f10_enabled`). Windows can still
+/// remove a hook silently after a timeout; that is not detectable from here
+/// (docs/design/f10-start.md, known limits).
+#[derive(Debug)]
+pub struct StartKeyHook {
+    rx: Receiver<RawKeyEvent>,
+    filter: StartKeyFilter,
+    shared: Arc<HookShared>,
+    since: Instant,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StartKeyHook {
+    /// Starts the hook thread and waits until the hook is installed.
+    pub fn install() -> std::io::Result<StartKeyHook> {
+        let (tx, rx) = sync_channel(256);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let shared = Arc::new(HookShared {
+            stop: AtomicBool::new(false),
+            alive: AtomicBool::new(false),
+            beat_ms: AtomicU64::new(0),
+        });
+        let since = Instant::now();
+        let thread = {
+            let shared = Arc::clone(&shared);
+            std::thread::Builder::new()
+                .name("dd-f10-hook".into())
+                .spawn(move || hook_thread(tx, ready_tx, shared, since))?
+        };
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(StartKeyHook {
+                rx,
+                filter: StartKeyFilter::new(Arc::new(Env::live())),
+                shared,
+                since,
+                thread: Some(thread),
+            }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(_) => {
+                shared.stop.store(true, Ordering::SeqCst);
+                Err(std::io::Error::other("the F10 hook thread did not start"))
+            }
+        }
+    }
+
+    /// The hook thread runs and woke up recently.
+    pub fn is_alive(&self) -> bool {
+        let now = self.since.elapsed().as_millis() as u64;
+        self.shared.alive.load(Ordering::SeqCst)
+            && now.saturating_sub(self.shared.beat_ms.load(Ordering::SeqCst)) <= HOOK_BEAT_MAX_MS
+    }
+
+    /// The events the hook forwarded since the last call, through the
+    /// filter, oldest first.
+    pub fn poll(&mut self) -> Vec<StartKeyEvent> {
+        let mut out = Vec::new();
+        // Empty and Disconnected both end the drain; liveness is `is_alive`.
+        while let Ok(ev) = self.rx.try_recv() {
+            out.extend(self.filter.on_key(ev));
+        }
+        out
+    }
+}
+
+impl Drop for StartKeyHook {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
 }

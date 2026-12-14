@@ -62,6 +62,9 @@ $watch = Join-Path $env:USERPROFILE "dd-watch"
 $actLog = Join-Path $watch "actions.log"
 . (Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "firstclick.ps1")
 $script:procStartMs = [int64]0
+# D-081: the F10 press this call acts on (0 = none) and the advisor's last F10 key time.
+$script:f10Press = [int64]0
+$script:f10KeyMs = $null
 function NowMs { [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 $script:intent = $false
 function Fail($why) {
@@ -158,6 +161,11 @@ function Heartbeat {
     if ($why) { Fail "the watched slot is not the one being played (slot_live false; first click refused: $why)" }
     $firstClick = $true
     $script:firstClickUsed = $true
+    # D-081: the grant the gate just verified (Test-FirstClickGate).
+    if ($j.first_click_needs_f10 -eq $true) {
+      $script:f10Press = [int64]$j.f10_press_ms
+      $script:f10KeyMs = $j.f10_last_key_ms
+    }
   }
   # Every hero action writes the raid file: after our previous action the
   # slot must have been written again, else the game is not playing it.
@@ -207,6 +215,8 @@ function UserAwayIfGameInFront([IntPtr]$h, [int64]$ourLast) {
   if ($idle -ge 60000) { return }
   $lastInput = (NowMs) - $idle
   if ($ourLast -gt 0 -and $lastInput -le $ourLast + 700) { return }
+  # D-081: the user's own F10 press (the consent) is the last input.
+  if ($script:f10Press -gt 0 -and (Test-F10Idle $idle (NowMs) $script:f10KeyMs)) { return }
   Fail "the game is in front and the user's input was $idle ms ago"
 }
 function Checks([IntPtr]$h, [bool]$first) {
@@ -280,7 +290,7 @@ if ($a -ne "shot") {
   }
   Checks $h $true
   $script:callStartMs = NowMs
-  try { Log "INTENT msg_$a first_click=$([bool]$script:firstClickUsed) x=$x y=$y x2=$x2 y2=$y2 label=$name reason=$($r -replace '[\r\n]', ' ')" }
+  try { Log "INTENT msg_$a first_click=$([bool]$script:firstClickUsed) f10=$($script:f10Press) x=$x y=$y x2=$x2 y2=$y2 label=$name reason=$($r -replace '[\r\n]', ' ')" }
   catch { Fail "cannot write $actLog; nothing sent" }
   $script:intent = $true
   switch ($a) {

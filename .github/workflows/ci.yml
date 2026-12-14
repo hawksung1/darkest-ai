@@ -87,8 +87,22 @@ jobs:
             echo "::error::InputBackend named outside dd-ui control, dd-act lib.rs, win/input.rs and the dd-act test module"; bad=1
           fi
           # The fake-OS test harness of dd-ui is a dev-dependency of dd-act only.
-          if git grep -nE "test-support" -- '*Cargo.toml' ':!crates/dd-ui/Cargo.toml' ':!crates/dd-act/Cargo.toml'; then
-            echo "::error::dd-ui test-support enabled outside dd-act's dev-dependencies"; bad=1
+          if git grep -nE "test-support" -- '*Cargo.toml' ':!crates/dd-ui/Cargo.toml' ':!crates/dd-act/Cargo.toml' ':!crates/dd-app/Cargo.toml'; then
+            echo "::error::test-support enabled outside the dd-act and dd-app dev-dependencies"; bad=1
+          fi
+          # dd-app/Cargo.toml: `test-support` only as the empty feature
+          # definition, the self dev-dependency and the dd-ui dev-dependency,
+          # each in its own section. A `default = ["test-support"]` (or any
+          # other way to enable it) fails here; `cargo tree` cannot see a
+          # package enabling its own feature (see the dd-app guard below).
+          if git grep -nE "test-support" -- crates/dd-app/Cargo.toml | grep -vE '^crates/dd-app/Cargo.toml:[0-9]+:(test-support = \[\]|dd-app = \{ path = "\.", features = \["test-support"\] \}|dd-ui = \{ workspace = true, features = \["test-support"\] \})[[:space:]]*$'; then
+            echo "::error::dd-app/Cargo.toml mentions test-support other than the empty feature and the two dev-dependency lines"; bad=1
+          fi
+          if awk '/^\[/{s=$0} /^test-support = /{print s}' crates/dd-app/Cargo.toml | grep -v "^\[features\]"; then
+            echo "::error::dd-app test-support feature defined outside [features]"; bad=1
+          fi
+          if awk '/^\[/{s=$0} /^(dd-app|dd-ui) = .*test-support/{print s}' crates/dd-app/Cargo.toml | grep -v "^\[dev-dependencies\]"; then
+            echo "::error::test-support in dd-app/Cargo.toml outside [dev-dependencies]"; bad=1
           fi
           if git grep -nE "test-support" -- crates/dd-act/Cargo.toml | grep -vE "dd-ui = \{ workspace = true, features = \[\"test-support\"\] \}"; then
             echo "::error::dd-act may only enable test-support on dd-ui, in [dev-dependencies]"; bad=1
@@ -204,7 +218,29 @@ jobs:
             if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "test-profile-0"; then
               echo "::error::$p enables dd-save/test-profile-0 in a normal (non-dev) build"; exit 1
             fi
+            if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "dd-ui feature \"test-support\""; then
+              echo "::error::$p enables dd-ui/test-support in a normal (non-dev) build"; exit 1
+            fi
+            if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "dd-app feature \"test-support\""; then
+              echo "::error::$p enables dd-app/test-support in a normal (non-dev) build"; exit 1
+            fi
           done
+      # `cargo tree -p dd-app` never prints the root package's own feature
+      # nodes, so dd-app enabling its own `test-support` (for example
+      # `default = ["test-support"]`) is invisible to the loops above. Invert
+      # the tree on dd-app instead: its feature nodes then show. The positive
+      # control makes an empty or changed output fail instead of passing.
+      - name: dd-app's own test-support feature is off in a normal build
+        shell: bash
+        run: |
+          out=$(cargo tree --locked -p dd-app -e normal,features --target all -i dd-app)
+          echo "$out"
+          if ! grep -q 'dd-app feature "default"' <<<"$out"; then
+            echo "::error::inverted dd-app tree changed shape (no default feature node)"; exit 1
+          fi
+          if grep -q 'dd-app feature "test-support"' <<<"$out"; then
+            echo "::error::dd-app enables its own test-support feature in a normal (non-dev) build"; exit 1
+          fi
       # The fake-OS harness (dd-ui `test-support`) must not be in any shipped
       # build either.
       - name: test-support is not in the release feature set

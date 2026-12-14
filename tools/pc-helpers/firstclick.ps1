@@ -68,6 +68,14 @@ function Get-FirstClickIntents([string[]]$lines, [int64]$ownCallMs) {
 function Test-FirstClickGate([string[]]$lines, $hb, [int64]$now, [int64]$procStartMs, [int64]$ownCallMs, $recordMs) {
   if ($now -ge 1798210800000) { return "D-064 expired" }
   if ($hb.first_click_ok -ne $true) { return "first_click_ok is not true" }
+  # D-081: by default the advisor also needs the user's F10 for the first
+  # click. A heartbeat without the field is an older build: refused.
+  if ($null -eq $hb.PSObject.Properties["first_click_needs_f10"]) { return "the advisor build predates D-081 (no first_click_needs_f10)" }
+  if ($hb.first_click_needs_f10 -eq $true) {
+    $f10why = Test-F10Grant $hb "combat" $now
+    if ($f10why) { return $f10why }
+    if ((Get-F10Uses $lines ([int64]$hb.f10_press_ms) $ownCallMs) -gt 0) { return "this F10 press was already used for an action" }
+  }
   if ($null -eq $hb.profile -or [int]$hb.profile -ne 1) { return "not profile_1" }
   if ($procStartMs -le 0) { return "the advisor process start time is unknown" }
   if ($null -eq $hb.battle_seen_ms) { return "no battle_seen_ms" }
@@ -85,4 +93,59 @@ function Test-FirstClickGate([string[]]$lines, $hb, [int64]$now, [int64]$procSta
   $hour = @($fc | Where-Object { $_ -ge $now - 3600000 }).Count
   if ($hour -ge 3) { return "3 first-click actions in the last hour" }
   return ""
+}
+
+# D-081 (F10 = start): the user's hardware F10 press is the consent the
+# advisor turns into a grant (heartbeat f10_*). These helpers re-check it
+# (decided by dd-advisor's heartbeat, trusted exactly like the other
+# heartbeat fields; docs/design/f10-start.md). No input here.
+$F10GrantTtlMs = [int64]120000
+# The user's last input on the PC must be the F10 key itself: at most this
+# long after the advisor saw the last F10 event, and not earlier than
+# $F10IdleEarlyMs before it (inconsistent clocks refuse).
+$F10UseToleranceMs = [int64]1000
+$F10IdleSlackMs = [int64]1000
+$F10IdleEarlyMs = [int64]2000
+
+# Returns "" when the heartbeat carries a live F10 grant of $kind ("combat"
+# or the other start kind, passed by the caller), else the reason.
+function Test-F10Grant($hb, [string]$kind, [int64]$now) {
+  if ($hb.f10_enabled -ne $true) { return "the F10 listener is not running in this advisor run" }
+  if ([string]$hb.f10_grant_kind -ne $kind) { return "no F10 grant of kind '$kind' (the user presses F10 while the game is in front)" }
+  if ($null -eq $hb.f10_press_ms) { return "no F10 press time in the heartbeat" }
+  $p = [int64]$hb.f10_press_ms
+  if ($p -gt $now) { return "the F10 press is in the future" }
+  if ($now - $p -gt $F10GrantTtlMs) { return "the F10 press is older than 120 s" }
+  if ($null -eq $hb.f10_grant_expires_ms -or [int64]$hb.f10_grant_expires_ms -le $now) { return "the F10 grant has expired" }
+  return ""
+}
+
+# How many INTENT / POPUP_INTENT lines name this F10 press (field f10=<ms>,
+# read only from the fixed prefix before " label=", so a reason cannot forge
+# or hide it). The current call's own lines (time >= $ownCallMs) are skipped.
+function Get-F10Uses([string[]]$lines, [int64]$pressMs, [int64]$ownCallMs) {
+  $n = 0
+  foreach ($l in $lines) {
+    if ($l -match '^(\d+) (INTENT|POPUP_INTENT) (.*?) label=') {
+      $t = [int64]$Matches[1]
+      $fields = " " + $Matches[3] + " "
+      if ($ownCallMs -gt 0 -and $t -ge $ownCallMs) { continue }
+      # The press time is logged as the advisor reported it; allow a small
+      # tolerance so a rounding difference cannot hide a use (review A4).
+      if ($fields -match ' f10=(\d+) ') {
+        $logged = [int64]$Matches[1]
+        if ([math]::Abs($logged - $pressMs) -le $F10UseToleranceMs) { $n++ }
+      }
+    }
+  }
+  return $n
+}
+
+# True when the last input on the PC was the user's F10 key (see above), so
+# the F10 press itself does not count as "the user is using the PC".
+function Test-F10Idle([int64]$idleMs, [int64]$now, $f10KeyMs) {
+  if ($null -eq $f10KeyMs) { return $false }
+  $key = [int64]$f10KeyMs
+  $lastInput = $now - $idleMs
+  return ($lastInput -le $key + $F10IdleSlackMs -and $lastInput -ge $key - $F10IdleEarlyMs)
 }
