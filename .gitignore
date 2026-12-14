@@ -11,3 +11,7 @@
 # Tool logs written anywhere in the tree (review 2026-12-12 M-5)
 **/logs/
 *.jsonl
+
+# Python bytecode
+__pycache__/
+*.pyc

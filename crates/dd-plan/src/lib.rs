@@ -25,6 +25,7 @@ pub mod plan_live;
 pub mod prep;
 pub mod provision;
 pub mod quirks;
+pub mod reward;
 pub mod router;
 pub mod town;
 pub mod town_loop;
