@@ -5,6 +5,12 @@ Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes a
 ## 2026-12-14 CI: the dd-ui `test-support` feature must stay out of the release feature set (PR #75, same-meaning edit)
 - [format] `.github/workflows/ci.yml`: the existing "test-profile-0 is not in the release feature set" step also checks that `cargo tree -e normal` for dd-app does not contain `dd-ui feature "test-support"` (a dev-dependency feature that lets tests build a `StartPress`, which otherwise only the keyboard hook can mint). No rule, permission or guard weakened; one guard added.
 
+## 2026-12-14 D-083 accepted (approved, NOT yet applied): dd-act SendInput exemption and reversible auto-play without the confirm key
+- [meaning][user-approved] The investor chose "둘 다 허락 (권장)" ("Allow both (recommended)") in the head-session chat, 2026-12-14 about 20:30 KST. Recorded as D-083 in `docs/decision-log.md`.
+  - Affected: `docs/design.md` section 7 (auto-play safety), dd-core `ActionKind::auto_eligible`, and the `ci.yml` SendInput guard (exemption limited to `crates/dd-act/src/win/input.rs`; approves review finding B6).
+  - Scope: reversible actions only (dungeon walking never into the boss room, panel switching, choosing a quest, arranging the party, equipping trinkets) may run without the hardware confirm key; spending, consuming, removing or committing actions always still need it. OFF by default, user-enabled only, spare slot only, never `profile_0`.
+  - NOT applied yet: waits for the PR #76 security fixes (independent review of 2026-12-14 was NO-GO, blockers B1-B5: sealed backend, frozen plans, sub-screen checks, resolve-all-steps, effect labels) and a re-review. The `auto_eligible` widening also excludes `camp` and requires live sub-screen requirements for `navigate`. Until then the CI guard and `auto_eligible` stay as they are.
+
 ## 2026-12-13 D-068 recorded: HUD scoring direction (docs only)
 - [meaning][user instruction] Action percents become "probability this is the button to press now" (sum 100 %), ranked by a whole-expedition value; the headline becomes P(clear expedition) and P(clear campaign), both "n/a" until the simulations exist. Design in `docs/design/hud-scoring.md`; pointer notes added to `docs/design/dd-hud.md` (history kept). No code, no harness behaviour changed.
 
