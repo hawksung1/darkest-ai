@@ -256,7 +256,7 @@ Rule: **one agent owns each file; shared files get one "wiring" commit first, th
 
 | Piece | Where | State |
 |---|---|---|
-| Modules `town`, `prep`, `dungeon`, `camp`, `campaign` | `crates/dd-plan/src/*.rs` | stubs implementing `PlanModule`; each returns `Unresolved::MissingInput` / `MissingData` / `WrongPhase` for absent inputs, and `NotImplemented` when inputs are complete (never a guessed default, rule 3) |
+| Modules `town`, `prep`, `dungeon`, `camp`, `campaign` | `crates/dd-plan/src/*.rs` | stubs implementing `PlanModule`; each returns `Unresolved::MissingInput` / `MissingData` / `WrongPhase` for absent inputs, and `NotImplemented` when inputs are complete (never a guessed default, rule 3); S0 text: `town`, `camp` and `prep` rule phases have since merged (PRs #64, #68, #71) |
 | `Unresolved`, `Resolved<T>` | `lib.rs` | the single "n/a" type; a caller shows no advice and sends no click |
 | `WorldView` | `world.rs` | S0 subset of 3.1, every field `Option`; `dd-app` fills it later (T0-f) |
 | `Task`, `ClickPlan`, `ClickStep`, `PlanDecision` | `decision.rs` | percent-of-best split: whole percents summing to exactly 100 (largest remainder, same rule as `dd-app` `scoring::largest_remainder`), best first, ties keep input order; `next_click_percents` = sum over live tasks (3.2) |
