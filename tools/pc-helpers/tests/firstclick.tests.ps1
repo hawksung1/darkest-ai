@@ -121,9 +121,13 @@ CheckLike "f10: the same press named by an earlier INTENT is refused" (Gate ($hi
 CheckLike "f10: the call's own INTENT (skill then target) does not block its own re-check" (Gate ($hist + @($usedLine, "3099800 STEP first click done label=z")) $hbF ([int64]3099900) $proc ([int64]3099500) ([int64]3020000)) "first"
 CheckLike "f10: a press named only in a reason is not read" (Gate ($hist + @("3099500 INTENT click first_click=False f10=0 x=1 y=1 label=z reason=f10=3095000 ")) $hbF $now $proc 0 ([int64]3020000)) "refused: the first click of this advisor run is used up"
 Check "f10 uses: counts only the fixed prefix" (Get-F10Uses @("5 INTENT click f10=777 x=1 label=a reason=f10=888 ", "6 POPUP_INTENT popup_since=1 anchor=f10 x=1 y=1 f10=777 label=b reason=q") 777 0) 2
-Check "f10 uses: the reason is not read" (Get-F10Uses @("5 INTENT click f10=0 x=1 label=a reason=f10=888 ") 888 0) 0
+Check "f10 uses: the reason is not read" (Get-F10Uses @("5 INTENT click f10=0 x=1 label=a reason=f10=5000 ") 5000 0) 0
 Check "f10 uses: own call skipped" (Get-F10Uses @("5 INTENT click f10=777 x=1 label=a reason=q") 777 5) 0
-Check "f10 uses: 77 is not 777" (Get-F10Uses @("5 INTENT click f10=777 x=1 label=a reason=q") 77 0) 0
+Check "f10 uses: within the tolerance counts" (Get-F10Uses @("5 INTENT click f10=1000 x=1 label=a reason=q") 1999 0) 1
+Check "f10 uses: within the tolerance counts (below)" (Get-F10Uses @("5 INTENT click f10=1999 x=1 label=a reason=q") 1000 0) 1
+Check "f10 uses: 1001 ms away is not the same press" (Get-F10Uses @("5 INTENT click f10=1000 x=1 label=a reason=q") 2001 0) 0
+Check "f10 uses: a forged reason is not read" (Get-F10Uses @("5 INTENT click f10=0 x=1 label=a reason= f10=9000 ") 9000 0) 0
+Check "f10 uses: another press far away is not counted" (Get-F10Uses @("5 INTENT click f10=777 x=1 label=a reason=q") 5000 0) 0
 # The user's own F10 key is the last input; anything later or inconsistent is not.
 $tn = [int64]1000000
 Check "f10 idle: last input is the F10 key" (Test-F10Idle 1500 $tn ([int64]999000)) $true

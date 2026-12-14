@@ -2,6 +2,9 @@
 
 Newest first. Procedure: `.claude/skills/harness-maintenance`. Meaning changes are marked [meaning].
 
+## 2026-12-14 CI: the dd-ui `test-support` feature must stay out of the release feature set (PR #75, same-meaning edit)
+- [format] `.github/workflows/ci.yml`: the existing "test-profile-0 is not in the release feature set" step also checks that `cargo tree -e normal` for dd-app does not contain `dd-ui feature "test-support"` (a dev-dependency feature that lets tests build a `StartPress`, which otherwise only the keyboard hook can mint). No rule, permission or guard weakened; one guard added.
+
 ## 2026-12-13 D-068 recorded: HUD scoring direction (docs only)
 - [meaning][user instruction] Action percents become "probability this is the button to press now" (sum 100 %), ranked by a whole-expedition value; the headline becomes P(clear expedition) and P(clear campaign), both "n/a" until the simulations exist. Design in `docs/design/hud-scoring.md`; pointer notes added to `docs/design/dd-hud.md` (history kept). No code, no harness behaviour changed.
 

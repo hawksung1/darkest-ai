@@ -111,6 +111,25 @@ const VK_RCONTROL: u16 = 0xA3;
 const VK_LMENU: u16 = 0xA4;
 const VK_RMENU: u16 = 0xA5;
 
+/// Whether a key code can matter to any filter of this crate: the modifiers
+/// and every key of the hotkey table (F7-F11, the stop keys Pause, Break and
+/// Backspace). The low-level hook procedure drops every other key code before
+/// anything is queued (review D-081 A1/A2: no typed text leaves the hook).
+pub(crate) fn is_relevant_vk(vk: u16) -> bool {
+    matches!(
+        vk,
+        VK_SHIFT
+            | VK_CONTROL
+            | VK_MENU
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_LMENU
+            | VK_RMENU
+    ) || DEFAULT_HOTKEYS.iter().any(|(_, c)| c.vk == vk)
+}
+
 /// Modifier keys currently down, left and right separately (the generic
 /// codes count as left), so releasing one Ctrl keeps the other one down.
 #[derive(Debug, Default, Clone)]

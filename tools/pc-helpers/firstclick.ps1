@@ -103,6 +103,7 @@ $F10GrantTtlMs = [int64]120000
 # The user's last input on the PC must be the F10 key itself: at most this
 # long after the advisor saw the last F10 event, and not earlier than
 # $F10IdleEarlyMs before it (inconsistent clocks refuse).
+$F10UseToleranceMs = [int64]1000
 $F10IdleSlackMs = [int64]1000
 $F10IdleEarlyMs = [int64]2000
 
@@ -129,7 +130,12 @@ function Get-F10Uses([string[]]$lines, [int64]$pressMs, [int64]$ownCallMs) {
       $t = [int64]$Matches[1]
       $fields = " " + $Matches[3] + " "
       if ($ownCallMs -gt 0 -and $t -ge $ownCallMs) { continue }
-      if ($fields -like "* f10=$pressMs *") { $n++ }
+      # The press time is logged as the advisor reported it; allow a small
+      # tolerance so a rounding difference cannot hide a use (review A4).
+      if ($fields -match ' f10=(\d+) ') {
+        $logged = [int64]$Matches[1]
+        if ([math]::Abs($logged - $pressMs) -le $F10UseToleranceMs) { $n++ }
+      }
     }
   }
   return $n

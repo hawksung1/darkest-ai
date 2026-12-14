@@ -154,6 +154,10 @@ function Test-PopupDismissGate([string[]]$lines, $hb, [int64]$now, [int64]$ownCa
   }
   if ($anchorKind -eq "f10") {
     # D-081: the grant, mirrored from the advisor's own gate.
+    # B3 (review R1): the popup route ships latched off in dd-advisor
+    # (POPUP_F10_ANCHOR_LATCH). Fail closed unless the heartbeat says the
+    # latch is open, so a stale or hand-edited heartbeat cannot open it.
+    if (-not ($hb.f10_popup_latched -is [bool]) -or $hb.f10_popup_latched) { return "the F10 popup route is latched off (f10_popup_latched is not false)" }
     $f10why = Test-F10Grant $hb "popup" $now
     if ($f10why) { return $f10why }
     if ([int64]$hb.popup_anchor_ms -ne [int64]$hb.f10_press_ms) { return "the popup anchor is not the F10 press" }

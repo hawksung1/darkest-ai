@@ -13,6 +13,9 @@ publish.workspace = true
 # declares its functions on every target): `cargo clippy -p dd-ui --features
 # win32-typecheck`. Only for checking; never link a binary with it off Windows.
 win32-typecheck = ["dep:windows-sys"]
+# Test helpers for other crates' tests (`control::StartPress::for_test`).
+# Only dev-dependencies may enable it: CI checks that no release build does.
+test-support = []
 
 [dependencies]
 dd-core.workspace = true

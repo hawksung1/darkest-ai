@@ -174,6 +174,7 @@ function HbF10($over) {
   $o["popup_anchor_kind"] = "f10"
   $o["f10_enabled"] = $true
   $o["f10_grant_kind"] = "popup"
+  $o["f10_popup_latched"] = $false
   $o["f10_press_ms"] = [int64]($now - 5000)
   $o["f10_grant_expires_ms"] = [int64]($now + 100000)
   $o["f10_last_key_ms"] = [int64]($now - 4900)
@@ -183,6 +184,8 @@ function HbF10($over) {
   return [pscustomobject]$o
 }
 Check "f10: open" (Test-PopupDismissGate $none (HbF10 @{}) $now 0 $pid0 $pst0 $adv0) ""
+Check "f10: the popup route is latched" (Test-PopupDismissGate $none (HbF10 @{ f10_popup_latched = $true }) $now 0 $pid0 $pst0 $adv0) "latched off"
+Check "f10: the latch field is missing" (Test-PopupDismissGate $none (HbF10 @{ f10_popup_latched = $null }) $now 0 $pid0 $pst0 $adv0) "latched off"
 Check "f10: listener not running" (Test-PopupDismissGate $none (HbF10 @{ f10_enabled = $false }) $now 0 $pid0 $pst0 $adv0) "listener is not running"
 Check "f10: no grant kind" (Test-PopupDismissGate $none (HbF10 @{ f10_grant_kind = $null }) $now 0 $pid0 $pst0 $adv0) "no F10 grant"
 Check "f10: a combat grant does not serve a popup" (Test-PopupDismissGate $none (HbF10 @{ f10_grant_kind = "combat" }) $now 0 $pid0 $pst0 $adv0) "no F10 grant"

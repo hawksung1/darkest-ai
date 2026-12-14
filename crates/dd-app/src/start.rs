@@ -44,6 +44,19 @@ use std::path::{Path, PathBuf};
 use crate::popup::{GameIdentity, POPUP_EXPIRES_MS, POPUP_FIRST_START_RAID_MAX_AGE_MS};
 use crate::screen::PopupButton;
 
+/// D-081 review B3 (CEO decision, option b): the compiled-in latch of the F10
+/// POPUP route. A popup carries no slot data, so a press cannot be tied to
+/// `profile_1` rather than the user's real campaign (R1 of
+/// `docs/research/popup-first-start.md`, T3 of `docs/design/f10-start.md`).
+/// It stays `false` in every build until a slot-identity signal exists (E7 in
+/// `docs/phase0-recon.md`) and the route is security-reviewed again; while it
+/// is `false` no popup grant can exist, whatever the user presses (the
+/// heartbeat says `f10_popup_latched: true`). Only the COMBAT consent is live.
+/// Flipping it is a reviewed code change, never a launch option. The code and
+/// tests of the route stay; tests flip the latch through
+/// [`StartInput::popup_latch_open`] and `Session::f10_popup_latch`.
+pub const POPUP_F10_ANCHOR_LATCH: bool = false;
+
 /// Same expiry as the trial rules F10 builds on (2026-12-26 00:00 KST).
 pub const F10_EXPIRES_MS: u128 = POPUP_EXPIRES_MS;
 /// Heartbeats (2 s apart) the reading must have been stable: N = 5, 10 s.
@@ -105,6 +118,43 @@ pub fn stop_file_present(path: Option<&Path>) -> bool {
     }
 }
 
+/// Every reason name the tracker can report (refusals and blockers); each has
+/// the catalog keys `f10-refused-<name with - for _>` in en and ko (a test
+/// keeps the two in step).
+pub const ALL_REASONS: &[&str] = &[
+    "expired",
+    "stop_file",
+    "game_not_foreground",
+    "not_profile_1",
+    "save_folder_not_detected",
+    "uptime",
+    "no_game_identity",
+    "not_a_start_screen",
+    "state_unknown",
+    "screen_unstable",
+    "other_slots_not_quiet_since_game_start",
+    "popup_route_latched",
+    "battle_anchor_owns_the_popup",
+    "popup_button_unknown_or_unverified",
+    "raid_file_missing",
+    "raid_not_written_after_game_start",
+    "raid_not_within_30_min",
+    "badge_not_shown",
+    "no_ranked_action",
+    "first_click_gates_closed",
+    "cancelled_by_stop_chord",
+    "press_stale",
+    "press_in_the_future",
+    "grant_already_live",
+    "grant_expired",
+    "reading_changed",
+];
+
+/// The HUD catalog key of a refusal reason.
+pub fn reason_key(reason: &str) -> String {
+    format!("f10-refused-{}", reason.replace('_', "-"))
+}
+
 /// One heartbeat's input.
 #[derive(Debug, Clone, Copy)]
 pub struct StartInput<'a> {
@@ -146,6 +196,9 @@ pub struct StartInput<'a> {
     pub combat_badge_ms: Option<u128>,
     /// Every D-064/D-065 first-click gate except the F10 one is open.
     pub d064_gates_open: bool,
+    /// The popup route's latch is open ([`POPUP_F10_ANCHOR_LATCH`]; only
+    /// tests pass `true`). Closed: a popup screen never gets a grant.
+    pub popup_latch_open: bool,
 }
 
 /// Every failed condition by name (empty = a press would mint a grant now).
@@ -175,6 +228,7 @@ pub fn blockers(i: &StartInput, stable: u32, strict: bool) -> Vec<&'static str> 
     }
     match kind {
         Some(StartKind::Popup) => {
+            need(i.popup_latch_open, "popup_route_latched");
             need(!i.battle_anchor, "battle_anchor_owns_the_popup");
             need(
                 i.button.is_some() && i.button_verified,
@@ -341,6 +395,11 @@ impl StartConsent {
     pub fn grant_of(&self, kind: StartKind) -> Option<&Grant> {
         self.grant.as_ref().filter(|g| g.kind == kind)
     }
+    /// The grant that may anchor a popup (D-081): a live POPUP grant, and
+    /// only while the route's latch is open. A combat grant never is one.
+    pub fn popup_anchor(&self, latch_open: bool) -> Option<&Grant> {
+        self.grant_of(StartKind::Popup).filter(|_| latch_open)
+    }
     pub fn stable(&self) -> u32 {
         self.stable
     }
@@ -390,6 +449,7 @@ mod tests {
             ranked_action: false,
             combat_badge_ms: None,
             d064_gates_open: false,
+            popup_latch_open: true,
         }
     }
 
@@ -468,6 +528,11 @@ mod tests {
                     i.now_ms = F10_EXPIRES_MS;
                     i.raid_mtime_ms = Some(F10_EXPIRES_MS - 60_000);
                 }),
+                false,
+            ),
+            (
+                "popup_route_latched",
+                Box::new(|i| i.popup_latch_open = false),
                 false,
             ),
             ("stop_file", Box::new(|i| i.stop_file_present = true), false),
@@ -591,7 +656,39 @@ mod tests {
             let c = run(base);
             assert!(c.grant().is_none(), "{want} (combat={combat})");
             assert_eq!(c.last_refusal(), [want], "{want} (combat={combat})");
+            assert!(ALL_REASONS.contains(&want), "{want} has no HUD reason");
         }
+    }
+
+    #[test]
+    fn the_popup_route_is_latched_in_the_shipped_build() {
+        // B3: nothing but a reviewed code change may open it.
+        assert!(!std::hint::black_box(POPUP_F10_ANCHOR_LATCH));
+        // With the latch closed a perfect popup reading gets no grant, and
+        // the combat route is unaffected.
+        let c = run(StartInput {
+            popup_latch_open: false,
+            ..popup_in()
+        });
+        assert!(c.grant().is_none());
+        assert_eq!(c.last_refusal(), ["popup_route_latched"]);
+        let c = run(StartInput {
+            popup_latch_open: false,
+            ..combat_in()
+        });
+        assert_eq!(c.grant().map(|g| g.kind), Some(StartKind::Combat));
+    }
+
+    #[test]
+    fn only_a_live_popup_grant_with_an_open_latch_anchors_a_popup() {
+        let c = run(popup_in());
+        assert!(c.popup_anchor(true).is_some());
+        assert!(c.popup_anchor(false).is_none());
+        // A combat grant never anchors a popup, latch open or not.
+        let c = run(combat_in());
+        assert!(c.grant().is_some());
+        assert!(c.popup_anchor(true).is_none() && c.popup_anchor(false).is_none());
+        assert!(StartConsent::default().popup_anchor(true).is_none());
     }
 
     #[test]
@@ -807,6 +904,33 @@ mod tests {
     }
 
     #[test]
+    fn every_reason_has_a_hud_text_in_both_catalogs() {
+        for loc in ["en", "ko"] {
+            let cat = dd_ui::Catalog::for_locale(loc);
+            for r in ALL_REASONS.iter().copied().chain(["ready", "granted"]) {
+                let key = match r {
+                    "ready" => "f10-ready".to_string(),
+                    "granted" => "f10-granted".to_string(),
+                    r => reason_key(r),
+                };
+                assert!(cat.has(&key), "{loc}: {key}");
+                let text = cat.tr(&dd_ui::Message::new(key.clone()).arg("slot", "profile_1"));
+                assert_ne!(text, key, "{loc}: {key} untranslated");
+                assert!(!text.contains("$slot"), "{loc}: {key}");
+            }
+        }
+        // The slot is named in the ready text.
+        let en = dd_ui::Catalog::for_locale("en");
+        let t = en.tr(&dd_ui::Message::new("f10-ready").arg("slot", "profile_1"));
+        assert!(t.contains("profile_1") && t.contains("F10"), "{t}");
+        // A reason is a list of unique names.
+        let mut v = ALL_REASONS.to_vec();
+        v.sort_unstable();
+        v.dedup();
+        assert_eq!(v.len(), ALL_REASONS.len());
+    }
+
+    #[test]
     fn the_stop_file_check_fails_closed() {
         assert!(stop_file_present(None));
         let dir = std::env::temp_dir().join(format!("dd-f10-stop-{}", std::process::id()));
@@ -819,8 +943,12 @@ mod tests {
         std::fs::remove_file(&f).expect("rm");
         assert!(!stop_file_present(Some(&f)));
         // An error other than "not found" (a path through a file) is present.
-        std::fs::write(dir.join("plain"), b"x").expect("write");
-        assert!(stop_file_present(Some(&dir.join("plain").join("STOP"))));
+        // Unix only: Windows reports the same path as "not found".
+        #[cfg(unix)]
+        {
+            std::fs::write(dir.join("plain"), b"x").expect("write");
+            assert!(stop_file_present(Some(&dir.join("plain").join("STOP"))));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

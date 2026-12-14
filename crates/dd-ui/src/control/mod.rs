@@ -86,7 +86,7 @@ pub use stop::{
 #[cfg(any(windows, feature = "win32-typecheck"))]
 pub(crate) use env::Env;
 #[cfg(any(windows, feature = "win32-typecheck"))]
-pub(crate) use gesture::RawKeyEvent;
+pub(crate) use gesture::{RawKeyEvent, is_relevant_vk};
 #[cfg(any(windows, feature = "win32-typecheck"))]
 pub(crate) use start_key::StartKeyFilter;
 

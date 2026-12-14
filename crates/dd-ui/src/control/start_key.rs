@@ -65,6 +65,16 @@ impl StartPress {
     }
 }
 
+/// Builds a press for tests of other crates (`dd-app`'s heartbeat tests);
+/// compiled only with the `test-support` feature, which only dev-dependencies
+/// enable (CI checks the release feature set).
+#[cfg(any(test, feature = "test-support"))]
+impl StartPress {
+    pub fn for_test(at: Instant) -> Self {
+        StartPress { at, serial: 0 }
+    }
+}
+
 /// What the filter reports for one raw key event.
 #[derive(Debug)]
 pub enum StartKeyEvent {
@@ -214,6 +224,24 @@ mod tests {
         out.iter()
             .filter(|e| matches!(e, StartKeyEvent::Cancel { .. }))
             .count()
+    }
+
+    #[test]
+    fn only_keys_the_filters_can_use_leave_the_hook() {
+        use super::super::gesture::is_relevant_vk;
+        // F7..F11, the stop keys and every modifier.
+        for vk in [
+            0x76u16, 0x77, 0x78, VK_F10, 0x7A, VK_PAUSE, 0x03, 0x08, 0x10, 0x11, 0x12, 0xA0, 0xA1,
+            0xA2, 0xA3, 0xA4, 0xA5,
+        ] {
+            assert!(is_relevant_vk(vk), "{vk:#x}");
+        }
+        // Typed text: letters, digits, space, Enter, Escape, F1, F12 (Steam).
+        for vk in [
+            0x41u16, 0x5A, 0x30, 0x39, 0x20, 0x0D, 0x1B, 0x70, 0x7B, 0x09, 0xBA,
+        ] {
+            assert!(!is_relevant_vk(vk), "{vk:#x}");
+        }
     }
 
     #[test]
