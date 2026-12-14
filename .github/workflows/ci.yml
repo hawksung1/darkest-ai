@@ -31,9 +31,12 @@ jobs:
       # The Win32 overlay layer is cfg(windows); on Linux type-check it through
       # windows-sys declarations (check only, never linked).
       - if: matrix.os == 'ubuntu-latest'
-        run: cargo clippy -p dd-ui -p dd-app -p dd-memscan -p dd-save --features dd-ui/win32-typecheck,dd-app/win32-typecheck,dd-memscan/win32-typecheck,dd-save/win32-typecheck --all-targets -- -D warnings
+        run: cargo clippy -p dd-ui -p dd-app -p dd-memscan -p dd-save -p dd-act --features dd-ui/win32-typecheck,dd-app/win32-typecheck,dd-memscan/win32-typecheck,dd-save/win32-typecheck,dd-act/win32-typecheck --all-targets -- -D warnings
       - run: cargo test --workspace --locked
-      # Input-sending and input-hooking APIs (review P15): matched as bare
+      # Input-sending and input-hooking APIs (review P15; SendInput exemption for
+      # dd-act's mouse backend: proposal P-2, approved by the investor, recorded as
+      # D-083 in docs/decision-log.md, 2026-12-14; independent security
+      # re-review pending): matched as bare
       # identifiers (word boundaries, so imports, aliases and comments count
       # too) plus any DllImport `EntryPoint =` renaming. Forbidden
       # everywhere, with two exemptions per call and per named file:
@@ -45,11 +48,53 @@ jobs:
         run: |
           bad=0
           ex=(-- . ':!*.md' ':!.github/')
-          if git grep -nE "\b(SendInput|keybd_event|SendMessage(Timeout|Callback)?[AW]?|BroadcastSystemMessage(Ex)?[AW]?|SendDlgItemMessage[AW]?|SendNotifyMessage[AW]?|PostThreadMessage[AW]?|SendKeys|SendWait)\b|WScript\.Shell|EntryPoint[[:space:]]*=|Cursor\]::Position|InvokePattern|UIAutomation|AppActivate|nircmd|AutoHotkey|\.ahk\b|xdotool" "${ex[@]}"; then
+          if git grep -nE "\b(keybd_event|SendMessage(Timeout|Callback)?[AW]?|BroadcastSystemMessage(Ex)?[AW]?|SendDlgItemMessage[AW]?|SendNotifyMessage[AW]?|PostThreadMessage[AW]?|SendKeys|SendWait)\b|WScript\.Shell|EntryPoint[[:space:]]*=|Cursor\]::Position|InvokePattern|UIAutomation|AppActivate|nircmd|AutoHotkey|\.ahk\b|xdotool" "${ex[@]}"; then
             echo "::error::input-sending API, DllImport EntryPoint renaming, cursor/UI-automation or input-tool use (allowed nowhere)"; bad=1
           fi
           if git grep -nE "\b(mouse_event|SetCursorPos)\b" "${ex[@]}" ':!tools/pc-helpers/act2.ps1'; then
             echo "::error::mouse_event/SetCursorPos outside tools/pc-helpers/act2.ps1"; bad=1
+          fi
+          # dd-act (design docs/design/dd-act.md, proposal P-2): SendInput only
+          # in the Actuator's mouse backend; keyboard-injection structures and
+          # flags nowhere; the InputBackend trait is implemented only in dd-ui
+          # (tests) and dd-act.
+          if git grep -nE "\bSendInput\b" "${ex[@]}" ':!crates/dd-act/src/win/input.rs'; then
+            echo "::error::SendInput outside crates/dd-act/src/win/input.rs"; bad=1
+          fi
+          if git grep -nE "\b(INPUT_KEYBOARD|INPUT_HARDWARE|KEYBDINPUT|HARDWAREINPUT|KEYEVENTF_[A-Z]+)\b" "${ex[@]}"; then
+            echo "::error::keyboard/hardware input structure (allowed nowhere)"; bad=1
+          fi
+          if git grep -nE "\bInputBackend[[:space:]]+as\b" -- crates; then
+            echo "::error::InputBackend aliased with use ... as"; bad=1
+          fi
+          if git grep -nE "impl([[:space:]]*<[^{]*>)?[[:space:]]+([A-Za-z_]+[[:space:]]*::[[:space:]]*)*InputBackend[[:space:]]+for" -- crates ':!crates/dd-ui/src/control/tests.rs' ':!crates/dd-act/src/win/input.rs' ':!crates/dd-act/src/actuator/tests.rs'; then
+            echo "::error::InputBackend implemented outside dd-act/src/win/input.rs (and test code)"; bad=1
+          fi
+          if git grep -nE "install_with_backend" -- crates ':!crates/dd-ui/' ':!crates/dd-act/' ':!crates/dd-app/src/main.rs'; then
+            echo "::error::install_with_backend outside dd-ui, dd-act and the dd-app entry point"; bad=1
+          fi
+          # The only public way to get the Win32 backend is dd_act::win::install,
+          # called once by the advisor's entry point; the backend type is private.
+          # Any path into dd_act::win (aliases, grouped imports, globs, a
+          # re-export) and the install function by any spelling.
+          if git grep -nE "SendInputBackend|\bwin::install\b|\bdd_act[[:space:]]*::[[:space:]]*(\{[^}]*)?\bwin\b|\bdd_act[[:space:]]*::[[:space:]]*\*|\binstall[[:space:]]+as\b|extern[[:space:]]+crate[[:space:]]+dd_act" "${ex[@]}" ':!crates/dd-act/' ':!crates/dd-app/src/main.rs'; then
+            echo "::error::SendInputBackend / dd_act::win / win::install outside dd-act and the dd-app entry point"; bad=1
+          fi
+          # The bare identifier InputBackend (the trait that carries events
+          # out) only in dd-ui's control module and dd-act; any alias, generic
+          # impl or re-export elsewhere names it too.
+          if git grep -nE "\bInputBackend\b" -- crates ':!crates/dd-ui/src/control/' ':!crates/dd-act/src/lib.rs' ':!crates/dd-act/src/win/input.rs' ':!crates/dd-act/src/actuator/tests.rs'; then
+            echo "::error::InputBackend named outside dd-ui control, dd-act lib.rs, win/input.rs and the dd-act test module"; bad=1
+          fi
+          # The fake-OS test harness of dd-ui is a dev-dependency of dd-act only.
+          if git grep -nE "test-support" -- '*Cargo.toml' ':!crates/dd-ui/Cargo.toml' ':!crates/dd-act/Cargo.toml'; then
+            echo "::error::dd-ui test-support enabled outside dd-act's dev-dependencies"; bad=1
+          fi
+          if git grep -nE "test-support" -- crates/dd-act/Cargo.toml | grep -vE "dd-ui = \{ workspace = true, features = \[\"test-support\"\] \}"; then
+            echo "::error::dd-act may only enable test-support on dd-ui, in [dev-dependencies]"; bad=1
+          fi
+          if awk '/^\[/{s=$0} /test-support/{print s}' crates/dd-act/Cargo.toml | grep -v "^\[dev-dependencies\]"; then
+            echo "::error::test-support in dd-act/Cargo.toml outside [dev-dependencies]"; bad=1
           fi
           # D-063 experiment: posted mouse messages only in act_msg.ps1.
           if git grep -nE "\bPostMessage[AW]?\b" "${ex[@]}" ':!tools/pc-helpers/act_msg.ps1'; then
@@ -158,6 +203,16 @@ jobs:
           for p in dd-app dd-data dd-save dd-memscan; do
             if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "test-profile-0"; then
               echo "::error::$p enables dd-save/test-profile-0 in a normal (non-dev) build"; exit 1
+            fi
+          done
+      # The fake-OS harness (dd-ui `test-support`) must not be in any shipped
+      # build either.
+      - name: test-support is not in the release feature set
+        shell: bash
+        run: |
+          for p in dd-app dd-data dd-save dd-memscan dd-act dd-ui; do
+            if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "test-support"; then
+              echo "::error::$p enables dd-ui/test-support in a normal (non-dev) build"; exit 1
             fi
           done
       # Windows is the product target: build the shipped exe and the verification tools.

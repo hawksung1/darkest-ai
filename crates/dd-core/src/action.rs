@@ -366,6 +366,121 @@ impl ActionKind {
             | ActionKind::Treat => false,
         }
     }
+
+    /// The second, **opt-in** tier of auto-eligibility (D-083, investor
+    /// approval 2026-12-14): the reversible out-of-combat kinds that may run
+    /// without a per-action confirm **only when the user's off-by-default
+    /// setting is on** (`dd_ui::control::KindPolicy::with_reversible_auto`),
+    /// in Auto mode on the spare slot. A necessary condition, not a
+    /// sufficient one: see [`Action::reversible_auto_eligible`], which adds
+    /// the parameter checks. Exactly: `walk` in the dungeon, `navigate` in
+    /// town or the dungeon, `choose_quest`, `set_party` and `equip` in town
+    /// (the preparation screens belong to the town phase). Nothing that
+    /// spends, consumes, removes or commits is here, and `camp` is excluded
+    /// on purpose (it consumes the camp's supplies and starts a state of the
+    /// game). Exhaustive on purpose.
+    pub fn auto_eligible_reversible(self, phase: Phase) -> bool {
+        match self {
+            ActionKind::Walk => phase == Phase::Dungeon,
+            ActionKind::Navigate => matches!(phase, Phase::Town | Phase::Dungeon),
+            ActionKind::ChooseQuest | ActionKind::SetParty | ActionKind::Equip => {
+                phase == Phase::Town
+            }
+            ActionKind::Skill
+            | ActionKind::Move
+            | ActionKind::Pass
+            | ActionKind::Retreat
+            | ActionKind::UseItem
+            | ActionKind::Interact
+            | ActionKind::Camp
+            | ActionKind::CampSkill
+            | ActionKind::Abandon
+            | ActionKind::DiscardItem
+            | ActionKind::EnterBoss
+            | ActionKind::Embark
+            | ActionKind::Recruit
+            | ActionKind::DismissHero
+            | ActionKind::Spend
+            | ActionKind::Upgrade
+            | ActionKind::SellItem
+            | ActionKind::DialogChoice
+            | ActionKind::Provision
+            | ActionKind::Meal
+            | ActionKind::EndCamp
+            | ActionKind::Treat => false,
+        }
+    }
+}
+
+/// The `navigate` destinations (`screen` parameter) of the opt-in tier:
+/// buildings of the hamlet and the roster. Deliberately **not** here:
+/// `prep` (the hamlet's embark/prepare button and the preparation screen's
+/// embark button share a pixel), `next`, `town`, and the stage changes of
+/// the preparation screens `party` and `provision` (round-2 review N1: the
+/// proceed button of the preparation screen may share its pixel with Embark,
+/// unmeasured, `M-ACT-12`; they need the hardware confirm like `prep`).
+pub const AUTO_NAVIGATE_SCREENS: &[&str] = &[
+    "abbey",
+    "tavern",
+    "sanitarium",
+    "blacksmith",
+    "guild",
+    "nomad_wagon",
+    "stage_coach",
+    "survivalist",
+    "graveyard",
+    "roster",
+];
+
+/// The `navigate` panels (`panel` parameter) of the dungeon in the opt-in
+/// tier.
+pub const AUTO_NAVIGATE_PANELS: &[&str] = &["map", "inventory"];
+
+impl Action {
+    /// Whether this exact action is in the opt-in auto tier (see
+    /// [`ActionKind::auto_eligible_reversible`]): the kind and phase, and
+    /// the parameters that keep it reversible. Fail closed: anything not
+    /// affirmatively listed is `false`.
+    /// - `walk`: the planner must state `room = "regular"`. A missing
+    ///   marker, `room = "boss"` or any other value is not eligible (the
+    ///   boss room is entered only by `enter_boss`, which always confirms).
+    /// - `navigate`: exactly one of `screen` (a listed destination) or
+    ///   `panel` (a listed dungeon panel, dungeon only), nothing else.
+    /// - `choose_quest`, `set_party`, `equip`: the kind and phase.
+    pub fn reversible_auto_eligible(&self, phase: Phase) -> bool {
+        let Some(kind) = self.typed_kind() else {
+            return false;
+        };
+        if kind.is_irreversible() || !kind.auto_eligible_reversible(phase) {
+            return false;
+        }
+        match kind {
+            ActionKind::Walk => {
+                matches!(self.params.get("room"), Some(ParamValue::Str(r)) if r == "regular")
+            }
+            ActionKind::Navigate => {
+                let screen = match self.params.get("screen") {
+                    Some(ParamValue::Str(s)) => Some(s.as_str()),
+                    _ => None,
+                };
+                let panel = match self.params.get("panel") {
+                    Some(ParamValue::Str(s)) => Some(s.as_str()),
+                    _ => None,
+                };
+                let extra = self.params.keys().any(|k| k != "screen" && k != "panel");
+                if extra {
+                    return false;
+                }
+                match (screen, panel) {
+                    (Some(s), None) => AUTO_NAVIGATE_SCREENS.contains(&s),
+                    (None, Some(p)) => phase == Phase::Dungeon && AUTO_NAVIGATE_PANELS.contains(&p),
+                    _ => false,
+                }
+            }
+            ActionKind::ChooseQuest | ActionKind::SetParty | ActionKind::Equip => true,
+            _ => false,
+        }
+    }
 }
 
 /// A Brain's proposal: an action with a score and a reason (message key).
@@ -551,6 +666,160 @@ mod tests {
                 assert!(!k.auto_eligible(phase), "{k:?} {phase:?}");
             }
         }
+    }
+
+    /// The opt-in tier (D-083): exactly walk (dungeon), navigate (town,
+    /// dungeon), choose_quest, set_party, equip (town); a negative test per
+    /// excluded kind and phase; nothing irreversible; `auto_eligible`
+    /// itself is unchanged.
+    #[test]
+    fn the_opt_in_tier_is_exactly_the_approved_reversible_kinds() {
+        use ActionKind::*;
+        let yes = |k: ActionKind, p: Phase| -> bool {
+            matches!(
+                (k, p),
+                (Walk, Phase::Dungeon)
+                    | (Navigate, Phase::Town | Phase::Dungeon)
+                    | (ChooseQuest | SetParty | Equip, Phase::Town)
+            )
+        };
+        for k in ActionKind::ALL {
+            for phase in [Phase::Town, Phase::Dungeon, Phase::Combat] {
+                assert_eq!(
+                    k.auto_eligible_reversible(phase),
+                    yes(*k, phase),
+                    "{k:?} {phase:?}"
+                );
+                if k.is_irreversible() {
+                    assert!(!k.auto_eligible_reversible(phase), "{k:?}");
+                }
+                // the two tiers never overlap
+                assert!(!(k.auto_eligible(phase) && k.auto_eligible_reversible(phase)));
+            }
+        }
+        // the excluded kinds, one by one (camp is excluded on purpose)
+        for k in [
+            Camp,
+            CampSkill,
+            UseItem,
+            Interact,
+            Retreat,
+            Abandon,
+            DiscardItem,
+            EnterBoss,
+            Embark,
+            Recruit,
+            DismissHero,
+            Spend,
+            Upgrade,
+            SellItem,
+            DialogChoice,
+            Provision,
+            Meal,
+            EndCamp,
+            Treat,
+            Skill,
+            Move,
+            Pass,
+        ] {
+            for phase in [Phase::Town, Phase::Dungeon, Phase::Combat] {
+                assert!(!k.auto_eligible_reversible(phase), "{k:?} {phase:?}");
+                assert!(
+                    !Action::new(k.name()).reversible_auto_eligible(phase),
+                    "{k:?} {phase:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_action_level_checks_fail_closed() {
+        let walk = |room: Option<&str>| {
+            let a = Action::new("walk").with("dir", "ahead");
+            match room {
+                Some(r) => a.with("room", r),
+                None => a,
+            }
+        };
+        // walk: an affirmative "regular" marker, in the dungeon only
+        assert!(walk(Some("regular")).reversible_auto_eligible(Phase::Dungeon));
+        assert!(!walk(None).reversible_auto_eligible(Phase::Dungeon));
+        assert!(!walk(Some("boss")).reversible_auto_eligible(Phase::Dungeon));
+        assert!(!walk(Some("Regular")).reversible_auto_eligible(Phase::Dungeon));
+        assert!(!walk(Some("regular")).reversible_auto_eligible(Phase::Town));
+        assert!(!walk(Some("regular")).reversible_auto_eligible(Phase::Combat));
+        assert!(
+            !Action::new("walk")
+                .with("room", 1)
+                .reversible_auto_eligible(Phase::Dungeon)
+        );
+        // navigate: a listed destination or a listed dungeon panel only
+        let nav = |k: &str, v: &str| Action::new("navigate").with(k, v);
+        for s in AUTO_NAVIGATE_SCREENS {
+            assert!(
+                nav("screen", s).reversible_auto_eligible(Phase::Town),
+                "{s}"
+            );
+        }
+        for s in [
+            "prep",
+            "next",
+            "town",
+            "embark",
+            "party",
+            "provision",
+            "",
+            "Abbey",
+        ] {
+            assert!(
+                !nav("screen", s).reversible_auto_eligible(Phase::Town),
+                "{s}"
+            );
+            assert!(
+                !nav("screen", s).reversible_auto_eligible(Phase::Dungeon),
+                "{s}"
+            );
+        }
+        assert!(nav("panel", "map").reversible_auto_eligible(Phase::Dungeon));
+        assert!(nav("panel", "inventory").reversible_auto_eligible(Phase::Dungeon));
+        assert!(!nav("panel", "map").reversible_auto_eligible(Phase::Town));
+        assert!(!nav("panel", "camp").reversible_auto_eligible(Phase::Dungeon));
+        assert!(!nav("screen", "abbey").reversible_auto_eligible(Phase::Combat));
+        // both parameters, a stray one, none, a non-string
+        assert!(
+            !nav("screen", "abbey")
+                .with("panel", "map")
+                .reversible_auto_eligible(Phase::Dungeon)
+        );
+        assert!(
+            !nav("screen", "abbey")
+                .with("x", 1)
+                .reversible_auto_eligible(Phase::Town)
+        );
+        assert!(!Action::new("navigate").reversible_auto_eligible(Phase::Town));
+        assert!(
+            !Action::new("navigate")
+                .with("screen", 3)
+                .reversible_auto_eligible(Phase::Town)
+        );
+        // the other approved kinds: kind and phase
+        for k in ["choose_quest", "set_party", "equip"] {
+            assert!(Action::new(k).reversible_auto_eligible(Phase::Town), "{k}");
+            assert!(
+                !Action::new(k).reversible_auto_eligible(Phase::Dungeon),
+                "{k}"
+            );
+            assert!(
+                !Action::new(k).reversible_auto_eligible(Phase::Combat),
+                "{k}"
+            );
+        }
+        // not a canonical kind
+        assert!(
+            !Action::new("Walk")
+                .with("room", "regular")
+                .reversible_auto_eligible(Phase::Dungeon)
+        );
     }
 
     #[test]

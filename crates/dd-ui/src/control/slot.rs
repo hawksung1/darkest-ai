@@ -154,6 +154,15 @@ impl TestSlotGuard {
         })
     }
 
+    /// The designated profile number (`profile_N` with N >= 1).
+    pub(crate) fn slot_number(&self) -> Option<u8> {
+        self.designated
+            .strip_prefix("profile_")?
+            .parse::<u8>()
+            .ok()
+            .filter(|n| *n != 0)
+    }
+
     pub(crate) fn check(&mut self) -> SlotState {
         if verify_not_profile_zero(&self.designated_path).is_err() {
             return SlotState::Violation("designated slot now resolves to profile_0".into());

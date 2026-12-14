@@ -40,19 +40,22 @@ struct ScreenFacts {
 }
 
 /// Fakes for the OS probes (unit tests only).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Default)]
 pub(crate) struct FakeOs {
     pub(crate) game_in_front: std::sync::atomic::AtomicBool,
     pub(crate) not_elevated: std::sync::atomic::AtomicBool,
     /// Used only while no real slot guard is armed.
     pub(crate) slot_ok: std::sync::atomic::AtomicBool,
+    /// The profile number reported as designated while no real guard is
+    /// armed (0 = none).
+    pub(crate) slot_number: std::sync::atomic::AtomicU8,
 }
 
 #[derive(Debug)]
 enum Os {
     Live,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     Fake(Arc<FakeOs>),
 }
 
@@ -90,7 +93,7 @@ impl Env {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn fake(os: Arc<FakeOs>) -> Self {
         Env {
             os: Os::Fake(os),
@@ -103,7 +106,7 @@ impl Env {
     pub(crate) fn game_in_front(&self) -> bool {
         match &self.os {
             Os::Live => live_game_in_front().is_ok(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Os::Fake(f) => f.game_in_front.load(std::sync::atomic::Ordering::SeqCst),
         }
     }
@@ -111,7 +114,7 @@ impl Env {
     fn not_elevated(&self) -> bool {
         match &self.os {
             Os::Live => live_process_elevated() == Some(false),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             Os::Fake(f) => f.not_elevated.load(std::sync::atomic::Ordering::SeqCst),
         }
     }
@@ -189,6 +192,23 @@ impl Env {
         Ok(())
     }
 
+    /// The profile number of the armed test-slot guard (never 0), `None`
+    /// when no slot is designated.
+    pub(crate) fn designated_slot(&self) -> Option<u8> {
+        let slot = self.slot.lock().ok()?;
+        match slot.as_ref() {
+            Some(g) => g.slot_number(),
+            #[cfg(any(test, feature = "test-support"))]
+            None => match &self.os {
+                Os::Fake(f) => Some(f.slot_number.load(std::sync::atomic::Ordering::SeqCst))
+                    .filter(|n| *n != 0),
+                Os::Live => None,
+            },
+            #[cfg(not(any(test, feature = "test-support")))]
+            None => None,
+        }
+    }
+
     fn check_slot(&self) -> Result<(), Fail> {
         let Ok(mut slot) = self.slot.lock() else {
             return Err(deny("test slot lock poisoned"));
@@ -208,7 +228,7 @@ impl Env {
                 }),
             },
             None => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 if let Os::Fake(f) = &self.os
                     && f.slot_ok.load(std::sync::atomic::Ordering::SeqCst)
                 {

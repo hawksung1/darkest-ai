@@ -366,6 +366,13 @@ impl Gate {
         }
     }
 
+    /// The profile number of the armed test slot (never 0), read from the
+    /// gate's own slot guard; `None` when no slot is designated. The
+    /// Actuator takes the slot from here, not from its caller.
+    pub fn designated_slot(&self) -> Option<u8> {
+        self.env.designated_slot()
+    }
+
     /// Poisons the state lock (tests of the fail-closed path).
     #[cfg(test)]
     pub(crate) fn poison_for_test(&self) {
