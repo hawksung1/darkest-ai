@@ -29,8 +29,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dungeon::{
-    AreaKind, CurioRule, DungeonHero, DungeonInput, DungeonMap, HereProps, MapArea, Position, Prop,
-    Stack, TrapRule,
+    AreaKind, CurioRule, DungeonHero, DungeonInput, DungeonMap, FinalRoom, HereProps, MapArea,
+    Position, Prop, Stack, TrapRule,
 };
 use crate::plan_live::Cause;
 
@@ -97,9 +97,10 @@ pub struct DungeonRead {
     pub areas: Option<Vec<AreaRead>>,
     /// `map.entrance_id` when it names an area.
     pub entrance: Option<i32>,
-    /// `map.final_room_id` when it names an area. `None` is also what an
-    /// explore quest stores, so it is **not** reported as unread.
-    pub final_room: Option<i32>,
+    /// `map.final_room_id`: outer `None` = not read; `Some(None)` = read and
+    /// it names no area (what an explore quest stores); `Some(Some(id))` = the
+    /// boss room's area id.
+    pub final_room: Option<Option<i32>>,
     /// `in_area`.
     pub here_area: Option<i32>,
     /// `areatile`.
@@ -147,6 +148,8 @@ pub enum DungeonField {
     AreaTrap,
     /// The entrance room.
     Entrance,
+    /// The boss/final room.
+    FinalRoom,
     /// The party's position.
     Position,
     /// Curio on the party's tile.
@@ -184,6 +187,7 @@ impl DungeonField {
         DungeonField::AreaTiles,
         DungeonField::AreaTrap,
         DungeonField::Entrance,
+        DungeonField::FinalRoom,
         DungeonField::Position,
         DungeonField::HereCurio,
         DungeonField::HereTrap,
@@ -211,6 +215,7 @@ impl DungeonField {
             DungeonField::AreaTiles => ("area_tiles", "plan-na-dungeon-area-tiles", "an area's tile count not read"),
             DungeonField::AreaTrap => ("area_trap", "plan-na-dungeon-area-trap", "an area's trap flag not read"),
             DungeonField::Entrance => ("entrance", "plan-na-dungeon-entrance", "entrance room not read"),
+            DungeonField::FinalRoom => ("final_room", "plan-na-dungeon-final-room", "boss room not read"),
             DungeonField::Position => ("position", "plan-na-dungeon-position", "party position not read"),
             DungeonField::HereCurio => ("here_curio", "plan-na-dungeon-here-curio", "curio on the party's tile not read"),
             DungeonField::HereTrap => ("here_trap", "plan-na-dungeon-here-trap", "trap on the party's tile not read"),
@@ -353,10 +358,23 @@ fn map(read: &DungeonRead, r: &mut DungeonReport) -> Option<DungeonMap> {
     if read.entrance.is_none() {
         r.add(DungeonField::Entrance, None, Cause::NotRead);
     }
+    // Unread stays apart from "no boss room": only the latter is a fact.
+    let final_room = match read.final_room {
+        None => {
+            r.add(DungeonField::FinalRoom, None, Cause::NotRead);
+            FinalRoom::Unread
+        }
+        Some(None) => FinalRoom::NoBossRoom,
+        Some(Some(id)) if out.iter().any(|a| a.id == id) => FinalRoom::Room(id),
+        Some(Some(_)) => {
+            r.add(DungeonField::FinalRoom, None, Cause::Unusable);
+            FinalRoom::Unread
+        }
+    };
     Some(DungeonMap {
         areas: out,
         entrance: read.entrance,
-        final_room: read.final_room,
+        final_room,
     })
 }
 

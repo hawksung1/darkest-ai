@@ -39,7 +39,7 @@ pub(crate) fn tree_map() -> DungeonMap {
             area(C, "rooC", R, 1, &[H_AC]),
         ],
         entrance: Some(A),
-        final_room: None,
+        final_room: FinalRoom::NoBossRoom,
     }
 }
 
@@ -54,7 +54,7 @@ pub(crate) fn tie_map() -> DungeonMap {
             area(4, "coAD", H, 3, &[A, 3]),
         ],
         entrance: Some(A),
-        final_room: None,
+        final_room: FinalRoom::NoBossRoom,
     }
 }
 
@@ -70,7 +70,7 @@ pub(crate) fn boss_map() -> DungeonMap {
             area(5, "rooF", R, 1, &[4]),
         ],
         entrance: Some(A),
-        final_room: Some(5),
+        final_room: FinalRoom::Room(5),
     }
 }
 
@@ -234,7 +234,8 @@ fn walk_table() {
         assert_eq!(top.percent, pct, "{name}");
         assert_eq!(top.reason, Reason::ExploreNearest, "{name}");
         assert_eq!(o.verdict, Verdict::Continue, "{name}");
-        assert!(!top.needs_confirm, "walk is reversible");
+        // Only a walk that carries the auto-tier marker skips the confirm.
+        assert_eq!(top.needs_confirm, !regular, "{name}");
     }
 }
 
@@ -271,7 +272,7 @@ fn a_longer_route_is_listed_with_a_lower_share() {
             area(6, "coCB", H, 3, &[5, 3]),
         ],
         entrance: Some(A),
-        final_room: None,
+        final_room: FinalRoom::NoBossRoom,
     });
     let o = run(&world(), &i).unwrap();
     assert_invariants(&o);
@@ -472,12 +473,6 @@ fn enter_boss_table() {
     assert_eq!(top.task.action.kind, "walk");
     assert_eq!(top.target.as_deref(), Some("coBF"));
     assert_eq!(top.reason, Reason::GoToBoss);
-    // Next to the boss room the regular-room marker is withheld.
-    let near = at_door(10);
-    let mut m = near.clone();
-    m.map.as_mut().unwrap().areas[4].knowledge = Some(3);
-    let _ = m;
-    assert!(!walk_action(1, false).params.contains_key("room"));
 }
 
 // ---- curio ----------------------------------------------------------------
@@ -1155,4 +1150,699 @@ fn placeholder_weights_are_positive_ranges() {
     for (x, s) in draw.iter().zip(SIGNS) {
         assert_eq!(x.signum(), s);
     }
+}
+
+// ---- review fixes: route cost, boss-room marker, unread stacks, legality ---------
+
+fn set_tiles(m: &mut DungeonMap, id: i32, tiles: u32) {
+    m.areas.iter_mut().find(|a| a.id == id).unwrap().tiles = Some(tiles);
+}
+
+fn has_marker(e: &DungeonEntry) -> bool {
+    e.task.action.params.contains_key("room")
+}
+
+fn walks(o: &DungeonOutput) -> Vec<&DungeonEntry> {
+    o.entries
+        .iter()
+        .filter(|e| e.task.action.kind == "walk")
+        .collect()
+}
+
+/// rooA - coH1 (5 tiles) - rooT, and rooA - coH2 (2) - rooX (1) - coH3 (3) -
+/// rooT. rooT is seen, everything else explored. True costs from rooA:
+/// 5 + 1 = 6 via coH1, 2 + 1 + 3 + 1 = 7 via coH2.
+fn two_routes() -> DungeonMap {
+    use AreaKind::{Hallway as H, Room as R};
+    let mut m = DungeonMap {
+        areas: vec![
+            area(1, "rooA", R, 3, &[2, 4]),
+            area(2, "coH1", H, 3, &[1, 6]),
+            area(4, "coH2", H, 3, &[1, 5]),
+            area(5, "rooX", R, 3, &[4, 7]),
+            area(7, "coH3", H, 3, &[5, 6]),
+            area(6, "rooT", R, 1, &[2, 7]),
+        ],
+        entrance: Some(1),
+        final_room: FinalRoom::NoBossRoom,
+    };
+    for (id, t) in [(2, 5), (4, 2), (5, 1), (7, 3), (6, 1)] {
+        set_tiles(&mut m, id, t);
+    }
+    m
+}
+
+#[test]
+fn the_route_cost_counts_the_first_hallway_once() {
+    let mut i = input();
+    i.map = Some(two_routes());
+    let o = run(&world(), &i).unwrap();
+    assert_invariants(&o);
+    let w = walks(&o);
+    assert_eq!(w.len(), 2);
+    assert_eq!(w[0].target.as_deref(), Some("coH1"), "6 tiles beats 7");
+    assert_eq!(w[0].percent, 100);
+    assert_eq!(int_of(&w[0].task.action, "rank"), 1);
+    assert_eq!(w[1].target.as_deref(), Some("coH2"));
+    assert_eq!(w[1].percent, 0);
+    // Make the first hallway longer: now 8 vs 7 and the other one wins.
+    let mut m = two_routes();
+    set_tiles(&mut m, 2, 7);
+    i.map = Some(m);
+    let o = run(&world(), &i).unwrap();
+    assert_eq!(walks(&o)[0].target.as_deref(), Some("coH2"));
+    // Equal true costs tie (7 and 7): the two share the 100.
+    let mut m = two_routes();
+    set_tiles(&mut m, 2, 6);
+    i.map = Some(m);
+    let o = run(&world(), &i).unwrap();
+    let w = walks(&o);
+    assert_eq!(w[0].percent, 50, "{w:?}");
+    assert_eq!(w[1].percent, 50);
+}
+
+/// rooA - coAH - rooH (here) - rooF (boss, seen), and rooH - coHT - rooT
+/// (seen). The boss room is next to the party.
+fn boss_beside() -> DungeonMap {
+    use AreaKind::{Hallway as H, Room as R};
+    DungeonMap {
+        areas: vec![
+            area(1, "rooA", R, 3, &[2]),
+            area(2, "coAH", H, 3, &[1, 3]),
+            area(3, "rooH", R, 3, &[2, 4, 6]),
+            area(4, "rooF", R, 1, &[3]),
+            area(6, "coHT", H, 3, &[3, 7]),
+            area(7, "rooT", R, 1, &[6]),
+        ],
+        entrance: Some(1),
+        final_room: FinalRoom::Room(4),
+    }
+}
+
+fn at(area: i32, quest: &str, m: DungeonMap) -> DungeonInput {
+    let mut i = input();
+    i.quest_type = Some(quest.into());
+    i.map = Some(m);
+    i.here = Some(Position {
+        area,
+        tile: Some(0),
+    });
+    i
+}
+
+#[test]
+fn the_regular_marker_is_withheld_next_to_the_boss_room() {
+    // Control: two rooms away from the boss room the marker is on.
+    let o = run(&world(), &at(6, "explore", boss_beside())).unwrap();
+    let w = walks(&o);
+    assert_eq!(w[0].target.as_deref(), Some("rooT"));
+    assert!(
+        has_marker(w[0]),
+        "control: marker present away from the boss"
+    );
+    assert!(!w[0].needs_confirm);
+    // In the room beside the boss room the walk away has no marker (it
+    // asks). Deleting `!near_final` makes this fail.
+    let o = run(&world(), &at(3, "explore", boss_beside())).unwrap();
+    let w = walks(&o);
+    assert_eq!(w.len(), 1, "{o:?}");
+    assert_eq!(w[0].target.as_deref(), Some("coHT"));
+    assert!(!has_marker(w[0]));
+    assert!(w[0].needs_confirm);
+    // Standing in the boss room itself: also no marker.
+    let o = run(&world(), &at(4, "explore", boss_beside())).unwrap();
+    assert!(walks(&o).iter().all(|e| !has_marker(e)), "{o:?}");
+}
+
+#[test]
+fn a_walk_never_targets_the_boss_room_for_any_quest() {
+    for quest in ["explore", "gather", "kill_monster", "", "teleport"] {
+        // Beside the boss room, and the rest of the map explored but rooT.
+        let o = run(&world(), &at(3, quest, boss_beside()))
+            .unwrap_or_else(|e| panic!("{quest}: {e:?}"));
+        for e in walks(&o) {
+            assert_ne!(e.target.as_deref(), Some("rooF"), "{quest}");
+        }
+        // Only `enter_boss` may enter it, and only for a kill quest.
+        assert_eq!(
+            find(&o, ActionKind::EnterBoss).is_some(),
+            quest == "kill_monster",
+            "{quest}"
+        );
+    }
+    // Only the boss room is left to see: nothing to walk to, not a walk into
+    // it.
+    let mut m = boss_beside();
+    for a in &mut m.areas {
+        if a.id == 7 {
+            a.knowledge = Some(3);
+        }
+    }
+    let err = run(&world(), &at(3, "explore", m)).unwrap_err();
+    assert_eq!(
+        err,
+        Unresolved::Pending("no unexplored visible area to walk to")
+    );
+    // The route never passes through the boss room.
+    use AreaKind::{Hallway as H, Room as R};
+    let mut m = DungeonMap {
+        areas: vec![
+            area(1, "rooA", R, 3, &[2, 4]),
+            area(2, "coAF", H, 3, &[1, 3]),
+            area(3, "rooF", R, 1, &[2, 5]),
+            area(4, "coAG", H, 3, &[1, 6]),
+            area(5, "coFT", H, 3, &[3, 7]),
+            area(6, "rooG", R, 3, &[4, 8]),
+            area(8, "coGT", H, 3, &[6, 7]),
+            area(7, "rooT", R, 1, &[5, 8]),
+        ],
+        entrance: Some(1),
+        final_room: FinalRoom::Room(3),
+    };
+    set_tiles(&mut m, 2, 1);
+    set_tiles(&mut m, 5, 1);
+    let o = run(&world(), &at(1, "explore", m)).unwrap();
+    let w = walks(&o);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0].target.as_deref(), Some("coAG"));
+}
+
+#[test]
+fn an_unread_boss_room_withholds_the_marker() {
+    // kill_monster, the boss room unread, the party beside it: no marker.
+    for quest in ["kill_monster", "explore"] {
+        let mut m = boss_beside();
+        m.final_room = FinalRoom::Unread;
+        let o = run(&world(), &at(3, quest, m)).unwrap();
+        let w = walks(&o);
+        assert!(!w.is_empty(), "{quest}");
+        for e in w {
+            assert!(!has_marker(e), "{quest}: {e:?}");
+            assert!(e.needs_confirm, "{quest}");
+        }
+        assert!(find(&o, ActionKind::EnterBoss).is_none(), "{quest}");
+    }
+    // A boss quest whose map names no boss room is inconsistent: no marker.
+    let mut m = boss_beside();
+    m.final_room = FinalRoom::NoBossRoom;
+    let o = run(&world(), &at(6, "kill_monster", m)).unwrap();
+    assert!(walks(&o).iter().all(|e| !has_marker(e)));
+    // A boss room id that is not on the map: no marker either.
+    let mut m = boss_beside();
+    m.final_room = FinalRoom::Room(99);
+    let o = run(&world(), &at(6, "explore", m)).unwrap();
+    assert!(walks(&o).iter().all(|e| !has_marker(e)));
+    // Read and absent for an explore quest: the control carries it.
+    let mut m = boss_beside();
+    m.final_room = FinalRoom::NoBossRoom;
+    let o = run(&world(), &at(6, "explore", m)).unwrap();
+    assert!(walks(&o).iter().all(|e| has_marker(e)));
+    // Default map: unread.
+    assert_eq!(DungeonMap::default().final_room, FinalRoom::Unread);
+}
+
+#[test]
+fn the_marker_needs_every_hazard_fact_read_and_clear() {
+    // Control.
+    let o = run(&world(), &input()).unwrap();
+    assert!(has_marker(walks(&o)[0]));
+    // The next area's trap flag unread or set: withheld. Changing the test
+    // `== Some(false)` into `!= Some(true)` makes the unread row fail.
+    for t in [None, Some(true)] {
+        let mut i = input();
+        i.map.as_mut().unwrap().areas[1].trap_present = t;
+        let o = run(&world(), &i).unwrap();
+        let w = walks(&o);
+        assert_eq!(w[0].target.as_deref(), Some("coAB"), "{t:?}");
+        assert!(!has_marker(w[0]), "{t:?}");
+    }
+    // A prop on the tile: withheld (the walk waits behind the interaction).
+    let mut i = input();
+    i.props = Some(HereProps {
+        trap: Some(Prop::Unidentified),
+        ..absent()
+    });
+    let o = run(&world(), &i).unwrap();
+    assert!(walks(&o).iter().all(|e| !has_marker(e)));
+    // One prop slot unread: withheld.
+    let mut i = input();
+    i.props = Some(HereProps {
+        obstacle: None,
+        ..absent()
+    });
+    let o = run(&world(), &i).unwrap();
+    assert!(walks(&o).iter().all(|e| !has_marker(e)));
+}
+
+fn unread_amount(slot: u8, id: &str) -> Stack {
+    Stack {
+        slot,
+        id: Some(id.into()),
+        amount: None,
+    }
+}
+
+fn unread_id(slot: u8, amount: u32) -> Stack {
+    Stack {
+        slot,
+        id: None,
+        amount: Some(amount),
+    }
+}
+
+#[test]
+fn an_unread_stack_is_not_no_torch() {
+    let dark = {
+        let mut w = world();
+        w.torch = Some(0);
+        w
+    };
+    // Control: every stack read, no torch: retreat for light.
+    let mut i = input();
+    i.inventory = Some(vec![stack(1, "food", 8)]);
+    let o = run(&dark, &i).unwrap();
+    assert_eq!(o.entries[0].task.action, abandon_action());
+    assert_eq!(o.entries[0].reason, Reason::RetreatLight);
+    // The torch stack's amount unread, or a stack of unread id: never
+    // "no torch", never a 100% abandon; the unread input is named.
+    for unread in [unread_amount(0, "torch"), unread_id(0, 3)] {
+        let mut i = input();
+        i.inventory = Some(vec![unread.clone(), stack(1, "food", 8)]);
+        let o = run(&dark, &i).unwrap_or_else(|e| panic!("{unread:?}: {e:?}"));
+        assert!(find(&o, ActionKind::Abandon).is_none(), "{unread:?}");
+        assert_ne!(o.verdict, Verdict::Retreat);
+        assert!(skipped_has(
+            &o,
+            "abandon",
+            Unresolved::MissingInput("inventory_stack")
+        ));
+        assert!(skipped_has(
+            &o,
+            "torch",
+            Unresolved::MissingInput("inventory_stack")
+        ));
+    }
+    // A readable torch elsewhere in the pack wins over an unread other stack.
+    let mut i = input();
+    i.inventory = Some(vec![unread_amount(0, "rope"), stack(1, "torch", 2)]);
+    let o = run(&dark, &i).unwrap();
+    assert!(find(&o, ActionKind::Abandon).is_none());
+    assert!(find(&o, ActionKind::UseItem).is_some());
+    // The whole pack unread while it is dark: named, no abandon.
+    let mut i = input();
+    i.inventory = None;
+    let o = run(&dark, &i).unwrap();
+    assert!(find(&o, ActionKind::Abandon).is_none());
+    assert!(skipped_has(
+        &o,
+        "abandon",
+        Unresolved::MissingInput("inventory")
+    ));
+    // Light left: no trigger and nothing is skipped on its account.
+    let mut i = input();
+    i.inventory = Some(vec![unread_amount(0, "torch")]);
+    let o = run(&world(), &i).unwrap();
+    assert!(!skipped_has(
+        &o,
+        "abandon",
+        Unresolved::MissingInput("inventory_stack")
+    ));
+}
+
+#[test]
+fn stack_state_tells_absent_from_unread() {
+    let inv = [stack(0, "food", 2), stack(1, "torch", 0)];
+    assert_eq!(
+        stack_state(&inv, "torch"),
+        Ok(None),
+        "an empty stack is none"
+    );
+    assert_eq!(
+        stack_state(&inv, "food").map(|s| s.map(|s| s.slot)),
+        Ok(Some(0))
+    );
+    assert_eq!(
+        stack_state(&[unread_amount(0, "torch")], "torch"),
+        Err("inventory_stack")
+    );
+    assert_eq!(stack_state(&[unread_amount(0, "food")], "torch"), Ok(None));
+    assert_eq!(
+        stack_state(&[unread_id(0, 1)], "torch"),
+        Err("inventory_stack")
+    );
+    assert_eq!(
+        stack_state(&[unread_amount(0, "torch"), stack(1, "torch", 1)], "torch")
+            .map(|s| s.map(|s| s.slot)),
+        Ok(Some(1))
+    );
+}
+
+#[test]
+fn unread_shovel_item_and_firewood_stacks_are_refused_by_name() {
+    // Obstacle: an unread shovel stack means no by-hand guess.
+    let mut i = input();
+    i.props = Some(HereProps {
+        obstacle: Some(Prop::Present("rubble".into())),
+        ..absent()
+    });
+    let mut r = cfg();
+    r.rules.obstacle_hand_risk = Some(0.1);
+    i.inventory = Some(vec![unread_amount(1, "shovel")]);
+    let m = Dungeon::new(i.clone(), r.clone());
+    let legal = m.candidate_actions(&world()).unwrap();
+    let o = m.rank_labelled(&world(), &legal).unwrap();
+    assert!(
+        !o.entries
+            .iter()
+            .any(|e| e.task.action == interact_action("obstacle", None))
+    );
+    assert!(skipped_has(
+        &o,
+        "obstacle:rubble/hand",
+        Unresolved::MissingInput("inventory_stack")
+    ));
+    // Control: a fully read pack without a shovel allows the by-hand option.
+    i.inventory = Some(vec![stack(0, "torch", 3)]);
+    let m = Dungeon::new(i, r);
+    let legal = m.candidate_actions(&world()).unwrap();
+    let o = m.rank_labelled(&world(), &legal).unwrap();
+    assert!(
+        o.entries
+            .iter()
+            .any(|e| e.task.action == interact_action("obstacle", None))
+    );
+    // Curio item: an unread key stack is named, by hand stays.
+    let mut i = input();
+    i.props = Some(HereProps {
+        curio: Some(Prop::Present("ornate_chest".into())),
+        ..absent()
+    });
+    i.curios = Some(BTreeMap::from([(
+        "ornate_chest".to_string(),
+        curio_rule(0.1, Some("skeleton_key"), 0.0, 0.5),
+    )]));
+    i.inventory = Some(vec![unread_amount(2, "skeleton_key")]);
+    let o = run(&world(), &i).unwrap();
+    assert!(skipped_has(
+        &o,
+        "curio:ornate_chest/item",
+        Unresolved::MissingInput("inventory_stack")
+    ));
+    // Firewood: an unread stack of unknown id could be firewood.
+    let mut t = tired(80, 40);
+    t.inventory = Some(vec![stack(0, "torch", 3), unread_id(2, 1)]);
+    let o = run(&world(), &t).unwrap();
+    assert!(find(&o, ActionKind::Camp).is_none());
+    assert!(skipped_has(
+        &o,
+        "camp",
+        Unresolved::MissingInput("inventory_stack")
+    ));
+    let mut t = tired(80, 40);
+    t.inventory = Some(vec![stack(0, "torch", 3), unread_amount(2, "firewood")]);
+    let o = run(&world(), &t).unwrap();
+    assert!(skipped_has(
+        &o,
+        "camp",
+        Unresolved::MissingInput("firewood")
+    ));
+}
+
+#[test]
+fn loot_chooses_the_best_among_the_legal_items() {
+    let item = |slot: u8, id: &str, v: f64| LootItem {
+        slot,
+        id: id.into(),
+        value: Some(v),
+    };
+    let items = Some(vec![
+        item(0, "ruby", 100.0),
+        item(1, "gold", 50.0),
+        item(2, "bone", 1.0),
+    ]);
+    let short = LootInput {
+        items: items.clone(),
+        free_slots: Some(1),
+    };
+    // Only slots 1 and 2 are legal: the 50 item takes the whole 100.
+    let legal = [take_item_action(1), take_item_action(2)];
+    let o = decide_loot(&short, &legal).unwrap();
+    assert_eq!(o.entries.len(), 2);
+    assert_eq!(o.entries[0].task.action, take_item_action(1));
+    assert_eq!(o.entries[0].percent, 100);
+    assert_eq!(o.entries[1].percent, 0);
+    assert_eq!(o.decision.total_percent(), 100);
+    // An unread value of an item that cannot be taken does not matter.
+    let blind = LootInput {
+        items: Some(vec![
+            LootItem {
+                slot: 0,
+                id: "ruby".into(),
+                value: None,
+            },
+            item(1, "gold", 50.0),
+        ]),
+        free_slots: Some(1),
+    };
+    let o = decide_loot(&blind, &[take_item_action(1)]).unwrap();
+    assert_eq!(o.entries[0].percent, 100);
+    // Nothing takeable: refused.
+    assert_eq!(
+        decide_loot(&short, &[take_item_action(7)]).unwrap_err(),
+        Unresolved::NoLegalAction
+    );
+    // Everything fits but take_all is not legal: item by item.
+    let roomy = LootInput {
+        items,
+        free_slots: Some(3),
+    };
+    let o = decide_loot(&roomy, &[take_item_action(1), take_item_action(2)]).unwrap();
+    assert_eq!(o.entries[0].task.action, take_item_action(1));
+    assert_eq!(o.entries[0].percent, 100);
+}
+
+#[test]
+fn every_entry_confirms_unless_it_is_in_the_reversible_auto_tier() {
+    // A walk with the marker is the one dungeon action that does not ask.
+    assert!(!needs_confirm(&walk_action(1, true)));
+    assert!(needs_confirm(&walk_action(1, false)));
+    assert!(needs_confirm(&crate::camp::camp_action()));
+    assert!(needs_confirm(&Action::use_item("torch", 0)));
+    assert!(needs_confirm(&abandon_action()));
+    assert!(needs_confirm(&enter_boss_action()));
+    assert!(needs_confirm(&interact_action("curio", None)));
+    assert!(needs_confirm(&Action::new("sneaky")));
+    // Camp and torch entries of real outputs carry it.
+    let o = run(&world(), &tired(80, 40)).unwrap();
+    assert!(find(&o, ActionKind::Camp).unwrap().needs_confirm);
+    let mut w = world();
+    w.torch = Some(30);
+    let o = run(&w, &input()).unwrap();
+    assert!(find(&o, ActionKind::UseItem).unwrap().needs_confirm);
+    for e in &o.entries {
+        assert_eq!(
+            e.needs_confirm,
+            !e.task.action.reversible_auto_eligible(Phase::Dungeon)
+        );
+    }
+}
+
+// ---- boundary rows (one per comparison) ------------------------------------------
+
+fn with_rules(f: impl Fn(&mut DungeonRules)) -> DungeonConfig {
+    let mut c = cfg();
+    f(&mut c.rules);
+    c
+}
+
+fn run_cfg(w: &WorldView, i: &DungeonInput, c: &DungeonConfig) -> Resolved<DungeonOutput> {
+    let m = Dungeon::new(i.clone(), c.clone());
+    let legal = m.candidate_actions(w)?;
+    m.rank_labelled(w, &legal)
+}
+
+fn party(hp: u32, stress: u16) -> Option<Vec<DungeonHero>> {
+    Some(vec![hero("1", hp, stress), hero("2", 40, 0)])
+}
+
+#[test]
+fn retreat_boundaries() {
+    // HP fraction `<` the threshold: 10/40 = 0.25 stays, 9/40 retreats.
+    for (hp, retreat) in [(10, false), (9, true), (11, false)] {
+        let mut i = input();
+        i.party = party(hp, 0);
+        let o = run(&world(), &i).unwrap();
+        assert_eq!(find(&o, ActionKind::Abandon).is_some(), retreat, "hp {hp}");
+    }
+    // Stress `>=` the threshold.
+    for (stress, retreat) in [(89, false), (90, true), (91, true)] {
+        let mut i = input();
+        i.party = party(40, stress);
+        let o = run(&world(), &i).unwrap();
+        assert_eq!(
+            find(&o, ActionKind::Abandon).is_some(),
+            retreat,
+            "stress {stress}"
+        );
+    }
+    // HP above max HP is an unusable read: health refused by name.
+    let mut i = input();
+    i.party = party(41, 0);
+    let o = run(&world(), &i).unwrap();
+    assert_eq!(o.need, None);
+    assert!(skipped_has(
+        &o,
+        "camp",
+        Unresolved::MissingInput("hero_max_hp")
+    ));
+    let mut i = input();
+    i.party = party(40, 0);
+    assert!(run(&world(), &i).unwrap().need.is_some());
+}
+
+#[test]
+fn camp_and_boss_boundaries() {
+    // Camp when the need is `>=` camp_min_need: stress 25 camps, 24 does not.
+    for (stress, camps) in [(24, false), (25, true), (26, true)] {
+        let o = run(&world(), &tired(stress, 40)).unwrap();
+        assert_eq!(
+            find(&o, ActionKind::Camp).is_some(),
+            camps,
+            "stress {stress}"
+        );
+    }
+    // The boss door opens when the need is `<` boss_ready_need: 49 yes, 50 no.
+    let at_door = |stress: u16| {
+        let mut i = input();
+        i.map = Some(boss_map());
+        i.quest_type = Some("kill_monster".into());
+        i.here = Some(Position {
+            area: 4,
+            tile: Some(2),
+        });
+        i.party = Some(vec![hero("1", 40, stress), hero("2", 40, stress)]);
+        // Firewood, so a not-ready party can still camp.
+        i.inventory.as_mut().unwrap().push(stack(2, "firewood", 1));
+        i
+    };
+    for (stress, ready) in [(49, true), (50, false), (51, false)] {
+        let o = run(&world(), &at_door(stress)).unwrap();
+        assert_eq!(
+            find(&o, ActionKind::EnterBoss).is_some(),
+            ready,
+            "stress {stress}"
+        );
+    }
+}
+
+#[test]
+fn curio_and_torch_boundaries() {
+    // By hand only when the risk is not above max_hand_risk (0.25).
+    let with_risk = |p: f64| {
+        let mut i = input();
+        i.props = Some(HereProps {
+            curio: Some(Prop::Present("ornate_chest".into())),
+            ..absent()
+        });
+        i.curios = Some(BTreeMap::from([(
+            "ornate_chest".to_string(),
+            curio_rule(p, None, 0.0, 0.5),
+        )]));
+        i
+    };
+    for (p, allowed) in [(0.25, true), (0.26, false), (0.0, true)] {
+        let o = run(&world(), &with_risk(p)).unwrap();
+        assert_eq!(
+            o.entries
+                .iter()
+                .any(|e| e.task.action == interact_action("curio", None)),
+            allowed,
+            "p {p}"
+        );
+    }
+    // A torch is used at or below torch_use_at_or_below (50), and not when
+    // it would be partly wasted (level + gain > 100).
+    for (level, used) in [(49, true), (50, true), (51, false)] {
+        let mut w = world();
+        w.torch = Some(level);
+        let o = run(&w, &input()).unwrap();
+        assert_eq!(
+            find(&o, ActionKind::UseItem).is_some(),
+            used,
+            "torch {level}"
+        );
+    }
+    for (gain, used) in [(50, true), (51, false)] {
+        let mut w = world();
+        w.torch = Some(50);
+        let c = with_rules(|r| r.torch_gain = gain);
+        let o = run_cfg(&w, &input(), &c).unwrap();
+        assert_eq!(find(&o, ActionKind::UseItem).is_some(), used, "gain {gain}");
+        if !used {
+            assert!(skipped_has(
+                &o,
+                "torch",
+                Unresolved::Pending("a torch would be partly wasted")
+            ));
+        }
+    }
+}
+
+#[test]
+fn loot_room_boundary_is_at_or_below_the_free_slots() {
+    let item = |slot: u8| LootItem {
+        slot,
+        id: format!("i{slot}"),
+        value: Some(f64::from(slot) + 1.0),
+    };
+    let legal: Vec<Action> = std::iter::once(take_all_action())
+        .chain((0..3).map(take_item_action))
+        .collect();
+    for (free, all) in [(2, false), (3, true), (4, true)] {
+        let input = LootInput {
+            items: Some(vec![item(0), item(1), item(2)]),
+            free_slots: Some(free),
+        };
+        let o = decide_loot(&input, &legal).unwrap();
+        assert_eq!(
+            o.entries[0].task.action == take_all_action(),
+            all,
+            "free {free}"
+        );
+    }
+}
+
+#[test]
+fn only_three_walk_ranks_exist() {
+    // Four hallways from rooA, all leading to the seen rooT; lengths 1..4.
+    use AreaKind::{Hallway as H, Room as R};
+    let mut m = DungeonMap {
+        areas: vec![
+            area(1, "rooA", R, 3, &[2, 3, 4, 5]),
+            area(2, "coH1", H, 3, &[1, 9]),
+            area(3, "coH2", H, 3, &[1, 9]),
+            area(4, "coH3", H, 3, &[1, 9]),
+            area(5, "coH4", H, 3, &[1, 9]),
+            area(9, "rooT", R, 1, &[2, 3, 4, 5]),
+        ],
+        entrance: Some(1),
+        final_room: FinalRoom::NoBossRoom,
+    };
+    for (id, t) in [(2, 1), (3, 2), (4, 3), (5, 4)] {
+        set_tiles(&mut m, id, t);
+    }
+    let mut i = input();
+    i.map = Some(m);
+    let o = run(&world(), &i).unwrap();
+    let w = walks(&o);
+    assert_eq!(w.len(), 3);
+    let ranks: Vec<i64> = w.iter().map(|e| int_of(&e.task.action, "rank")).collect();
+    assert_eq!(ranks, [1, 2, 3]);
+    assert_eq!(w[0].target.as_deref(), Some("coH1"));
+    assert!(skipped_has(
+        &o,
+        "walk:coH4",
+        Unresolved::Unsupported("more than three walk targets (rank 1..=3 only)")
+    ));
+    assert_eq!(MAX_WALK_RANK, 3);
 }

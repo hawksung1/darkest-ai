@@ -92,6 +92,51 @@ fn the_refused_operations_are_exactly_the_unmodelled_ones() {
     );
 }
 
+#[test]
+fn the_readiness_labels_are_pinned() {
+    let tag = |r: Readiness| match r {
+        Readiness::Live(_) => "live",
+        Readiness::Partial(_) => "partial",
+        Readiness::NeedsData(_) => "needs_data",
+        Readiness::NeedsReader(_) => "needs_reader",
+        Readiness::Refused(_) => "refused",
+    };
+    let got: Vec<(&str, &str)> = CATALOGUE
+        .iter()
+        .map(|r| (r.name, tag(r.readiness)))
+        .collect();
+    let want = [
+        ("walk_to_next_room", "live"),
+        ("enter_boss", "needs_reader"),
+        ("open_curio", "needs_data"),
+        ("disarm_trap", "needs_data"),
+        ("clear_obstacle", "needs_reader"),
+        ("use_torch", "live"),
+        ("make_camp", "needs_reader"),
+        ("retreat", "partial"),
+        ("pick_up_loot", "needs_reader"),
+        ("discard_loot", "refused"),
+        ("dungeon_panel", "refused"),
+        ("camp_meal", "needs_reader"),
+        ("camp_skill", "needs_reader"),
+        ("end_camp", "needs_reader"),
+        ("choose_quest", "needs_reader"),
+        ("select_party", "needs_reader"),
+        ("equip_trinket", "partial"),
+        ("buy_provisions", "needs_reader"),
+        ("embark", "needs_reader"),
+        ("prep_stage", "refused"),
+        ("upgrade_building", "needs_reader"),
+        ("recruit", "needs_reader"),
+        ("dismiss", "needs_reader"),
+        ("treat", "needs_reader"),
+        ("open_building", "partial"),
+        ("spend_gear", "refused"),
+        ("sell_item", "refused"),
+    ];
+    assert_eq!(got, want);
+}
+
 // ---- helpers ---------------------------------------------------------------------
 
 fn kind_of(e: &DungeonEntry) -> Decided {

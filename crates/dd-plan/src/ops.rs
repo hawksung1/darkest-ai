@@ -228,7 +228,7 @@ pub const CATALOGUE: &[OpSpec] = &[
         MD,
         S::DungeonExplore,
         Live(
-            "map, position, quest type from the walk snapshot; the meaning of `knowledge` is a caller opt-in (M3, unverified); the auto-tier marker also needs party HP and the props here",
+            "map, position, quest type from the walk snapshot; the meaning of `knowledge` is a caller opt-in (M3, unverified); the auto-tier marker also needs party HP, the props here and the boss-room fact",
         ),
     ),
     row(

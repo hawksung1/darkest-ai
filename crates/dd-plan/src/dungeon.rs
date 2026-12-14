@@ -18,10 +18,10 @@
 //!
 //! Rules kept here (CLAUDE.md 2, 3):
 //! - Every output leaves through [`legalize`]; nothing is returned that is not
-//!   in the caller's legal list (rule 2). [`Dungeon::candidate_actions`]
-//!   lists what the live state supports so a caller without its own
-//!   legality generator can pass it; it is not a bypass, `rank` filters
-//!   again.
+//!   in the caller's legal list (rule 2). The legal list must come from
+//!   `StateSource::legal_actions` (the game's own legality), never from this
+//!   module: a test-only helper lists what the live state supports to drive
+//!   the tables, and `rank` filters again.
 //! - A value that was not read stays `None` and the candidate it feeds is
 //!   left out with a named [`Unresolved`] in [`DungeonOutput::skipped`]; if
 //!   nothing is left the whole answer is that reason. No default is filled
@@ -53,7 +53,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dd_core::score::{DEFAULT_RESAMPLES, rank_by_paired_utilities};
-use dd_core::{Action, ActionKind, ParamValue, RankedAction, Screen, enforce_legal};
+use dd_core::{Action, ActionKind, ParamValue, Phase, RankedAction, Screen, enforce_legal};
 use dd_data::outofcombat::OocDomain;
 use dd_sim::rng::Pcg32;
 
@@ -126,9 +126,32 @@ pub struct DungeonMap {
     pub areas: Vec<MapArea>,
     /// The entrance room's id; `None` = not read.
     pub entrance: Option<i32>,
-    /// The boss/final room's id; `None` = none or not read (an explore quest
-    /// stores a sentinel that names no area).
-    pub final_room: Option<i32>,
+    /// The boss/final room. Unread is kept apart from "the quest has none"
+    /// (an explore quest stores a sentinel that names no area).
+    pub final_room: FinalRoom,
+}
+
+/// What is known about the boss/final room.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FinalRoom {
+    /// Not read (the default). A hazard fact is missing, so the auto-tier
+    /// `room = "regular"` marker is withheld.
+    #[default]
+    Unread,
+    /// Read, and the map names no boss room (the explore sentinel).
+    NoBossRoom,
+    /// Read: the area id of the boss room.
+    Room(i32),
+}
+
+impl FinalRoom {
+    /// The boss room's area id, when read and present.
+    pub fn id(self) -> Option<i32> {
+        match self {
+            FinalRoom::Room(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 /// Where the party stands.
@@ -562,10 +585,13 @@ pub struct DungeonOutput {
     pub skipped: Vec<Skipped>,
 }
 
-/// Whether the ConfirmGate must ask before this action. An action whose kind
-/// is not a known [`ActionKind`] counts as irreversible (deny by default).
+/// Whether the ConfirmGate must ask before this action: everything outside
+/// the reversible auto tier (D-083, [`Action::reversible_auto_eligible`]).
+/// So `camp` and `use_item` ask, and a `walk` asks unless it carries the
+/// `room = "regular"` marker. An action whose kind is not a known
+/// [`ActionKind`] asks too (deny by default).
 pub fn needs_confirm(action: &Action) -> bool {
-    action.typed_kind().is_none_or(ActionKind::is_irreversible)
+    !action.reversible_auto_eligible(Phase::Dungeon)
 }
 
 // ---------------------------------------------------------------------------
@@ -751,9 +777,24 @@ fn health(party: &[DungeonHero]) -> Result<Health, &'static str> {
     })
 }
 
-fn stack_of<'a>(inv: &'a [Stack], id: &str) -> Option<&'a Stack> {
-    inv.iter()
-        .find(|s| s.id.as_deref() == Some(id) && s.amount.is_some_and(|a| a > 0))
+/// The name an unreadable pack stack carries in a refusal.
+const UNREAD_STACK: &str = "inventory_stack";
+
+/// Looks for a stack of `id` in the pack. `Ok(Some)` = a stack with a
+/// positive amount; `Ok(None)` = every stack is read and none holds `id`;
+/// `Err` = a stack with an unread id, or an `id` stack with an unread amount,
+/// could hide it (rule 3: not "no item").
+fn stack_state<'a>(inv: &'a [Stack], id: &str) -> Result<Option<&'a Stack>, &'static str> {
+    let mut unread = false;
+    for s in inv {
+        match (s.id.as_deref(), s.amount) {
+            (Some(i), Some(a)) if i == id && a > 0 => return Ok(Some(s)),
+            (Some(i), None) if i == id => unread = true,
+            (None, _) => unread = true,
+            _ => {}
+        }
+    }
+    if unread { Err(UNREAD_STACK) } else { Ok(None) }
 }
 
 fn area_of(map: &DungeonMap, id: i32) -> Option<&MapArea> {
@@ -761,12 +802,12 @@ fn area_of(map: &DungeonMap, id: i32) -> Option<&MapArea> {
 }
 
 /// Path costs by Dijkstra over visible areas (cost of a step = tiles of the
-/// area entered). `blocked` is reached but not expanded. An unread tile
+/// area entered). `blocked` areas are reached but not expanded (never routed through). An unread tile
 /// count is a refusal, never a default.
 fn dijkstra_from(
     map: &DungeonMap,
     start: i32,
-    blocked: Option<i32>,
+    blocked: &[i32],
     visible: &dyn Fn(&MapArea) -> bool,
 ) -> Result<BTreeMap<i32, u32>, &'static str> {
     let mut dist: BTreeMap<i32, u32> = BTreeMap::new();
@@ -780,7 +821,7 @@ fn dijkstra_from(
             .map(|(id, d)| (*id, *d));
         let Some((cur, d)) = next else { break };
         done.insert(cur);
-        if Some(cur) == blocked && cur != start {
+        if blocked.contains(&cur) && cur != start {
             continue;
         }
         let Some(a) = area_of(map, cur) else { continue };
@@ -829,7 +870,7 @@ fn retreat_trigger(c: &Ctx<'_>) -> Option<Reason> {
         && c.input
             .inventory
             .as_ref()
-            .is_some_and(|inv| stack_of(inv, &r.torch_item).is_none())
+            .is_some_and(|inv| matches!(stack_state(inv, &r.torch_item), Ok(None)))
     {
         return Some(Reason::RetreatLight);
     }
@@ -839,11 +880,24 @@ fn retreat_trigger(c: &Ctx<'_>) -> Option<Reason> {
     None
 }
 
+/// Whether "the light is out and no torch is left" cannot be decided: the
+/// torch is at 0 and the pack (or one of its stacks) is unread. Names the
+/// unread input.
+fn light_unknown(c: &Ctx<'_>) -> Option<&'static str> {
+    if c.world.torch != Some(0) {
+        return None;
+    }
+    match c.input.inventory.as_deref() {
+        None => Some("inventory"),
+        Some(inv) => stack_state(inv, &c.rules().torch_item).err(),
+    }
+}
+
 /// Walk and enter-boss candidates.
 fn walk_candidates(
     c: &Ctx<'_>,
     pending: bool,
-    torch_fix: bool,
+    torch_fix: Option<u8>,
     out: &mut Vec<Cand>,
     skipped: &mut Vec<Skipped>,
 ) {
@@ -863,7 +917,8 @@ fn walk_candidates(
     // number is "not visible" (never routed through).
     let known = |a: &MapArea| a.knowledge.and_then(|k| km.classify(k));
     let visible = |a: &MapArea| known(a).is_some();
-    let final_room = c.map.final_room.and_then(|f| area_of(c.map, f));
+    let final_id = c.map.final_room.id();
+    let final_room = final_id.and_then(|f| area_of(c.map, f));
     let boss_quest = quest == "kill_monster";
 
     // The boss door: only from a neighbour of the boss room, only when fit.
@@ -896,7 +951,8 @@ fn walk_candidates(
 
     // Target: the boss room (kill quest, visible) else the nearest
     // unexplored visible area.
-    let fwd = match dijkstra_from(c.map, c.here.id, None, &visible) {
+    // The boss room is never routed through: it is entered only by `enter_boss`.
+    let fwd = match dijkstra_from(c.map, c.here.id, final_id.as_slice(), &visible) {
         Ok(d) => d,
         Err(n) => {
             skip(skipped, "walk", Unresolved::MissingInput(n));
@@ -909,7 +965,8 @@ fn walk_candidates(
             .map
             .areas
             .iter()
-            .filter(|a| a.id != c.here.id && known(a) == Some(Known::Seen))
+            .filter(|a| a.id != c.here.id && Some(a.id) != final_id)
+            .filter(|a| known(a) == Some(Known::Seen))
             .filter(|a| fwd.contains_key(&a.id))
             .min_by_key(|a| (fwd[&a.id], a.kind != Some(AreaKind::Room), a.id)),
     };
@@ -929,28 +986,33 @@ fn walk_candidates(
         );
         return;
     }
-    let rev = match dijkstra_from(c.map, target.id, Some(c.here.id), &visible) {
+    let blocked: Vec<i32> = std::iter::once(c.here.id).chain(final_id).collect();
+    let rev = match dijkstra_from(c.map, target.id, &blocked, &visible) {
         Ok(d) => d,
         Err(n) => {
             skip(skipped, "walk", Unresolved::MissingInput(n));
             return;
         }
     };
-    // Cost of going first to neighbour n: tiles(n) + cost(n -> target).
+    let Some(target_tiles) = target.tiles else {
+        skip(skipped, "walk", Unresolved::MissingInput("area_tiles"));
+        return;
+    };
+    // Cost of going first to neighbour n: `rev[n]` already holds the tiles of
+    // n and of every area up to (not including) the target, so the true
+    // route cost is `rev[n] + tiles(target)`; n's tiles are not added again.
     let mut cands: Vec<(u32, &MapArea)> = Vec::new();
     for &nid in &c.here.neighbors {
         let Some(n) = area_of(c.map, nid) else {
             continue;
         };
-        if !visible(n) || Some(nid) == boss_step || nid == c.here.id {
+        // A walk never targets the boss room (any quest string): that door
+        // opens only through `enter_boss`.
+        if !visible(n) || Some(nid) == final_id || nid == c.here.id {
             continue;
         }
         let Some(&rest) = rev.get(&nid) else { continue };
-        let Some(t) = n.tiles else {
-            skip(skipped, "walk", Unresolved::MissingInput("area_tiles"));
-            return;
-        };
-        cands.push((t.saturating_add(rest), n));
+        cands.push((rest.saturating_add(target_tiles), n));
     }
     if cands.is_empty() {
         if boss_step.is_none() {
@@ -974,8 +1036,14 @@ fn walk_candidates(
         cands.truncate(MAX_WALK_RANK);
     }
     let best = f64::from(cands[0].0.max(1));
-    let near_final =
-        final_room.is_some_and(|f| f.id == c.here.id || c.here.neighbors.contains(&f.id));
+    // The marker needs the boss-room fact read: an unread final room, or a
+    // boss quest that names none, withholds it (fail closed).
+    let final_known = match c.map.final_room {
+        FinalRoom::Unread => false,
+        FinalRoom::NoBossRoom => !boss_quest,
+        FinalRoom::Room(_) => final_room.is_some(),
+    };
+    let near_final = final_id.is_some_and(|f| f == c.here.id || c.here.neighbors.contains(&f));
     let props_clear = c.input.props.as_ref().is_some_and(|p| {
         p.curio == Some(Prop::Absent)
             && p.trap == Some(Prop::Absent)
@@ -983,7 +1051,7 @@ fn walk_candidates(
     });
     let need = c.health.as_ref().ok().map(|h| h.need);
     let severe = retreat_trigger(c).is_some();
-    let to_boss = Some(target.id) == c.map.final_room;
+    let to_boss = Some(target.id) == final_id;
     for (k, (cost, a)) in cands.iter().enumerate() {
         let mut t = [0.0; N_TERMS];
         t[PROGRESS] = best / f64::from((*cost).max(1));
@@ -993,16 +1061,22 @@ fn walk_candidates(
             } else {
                 0.0
             };
-        t[REST] = -need.unwrap_or(0.0);
+        // The rest term is the same for every walk, so leaving it out when
+        // the health is unread changes no walk ranking; it is not a guessed
+        // value (no default need is assumed).
+        if let Some(n) = need {
+            t[REST] = -n;
+        }
         t[PENDING] = f64::from(u8::from(pending));
-        if torch_fix {
-            t[LIGHT] = -(1.0 - f64::from(c.world.torch.unwrap_or(100)) / 100.0);
+        if let Some(torch) = torch_fix {
+            t[LIGHT] = -(1.0 - f64::from(torch) / 100.0);
         }
         let regular = c.health.is_ok()
             && props_clear
+            && final_known
             && a.trap_present == Some(false)
             && !near_final
-            && Some(a.id) != c.map.final_room;
+            && Some(a.id) != final_id;
         out.push(Cand {
             action: walk_action(k + 1, regular),
             target: Some(a.name.clone()),
@@ -1082,14 +1156,27 @@ fn interact_candidates(c: &Ctx<'_>, out: &mut Vec<Cand>, skipped: &mut Vec<Skipp
                 _ => "unidentified".to_string(),
             };
             let mut has_shovel = false;
+            let mut shovel_unread: Option<&'static str> = None;
             match inv {
-                None => skip(
-                    skipped,
-                    format!("obstacle:{id}/shovel"),
-                    Unresolved::MissingInput("inventory"),
-                ),
-                Some(inv) => {
-                    if let Some(s) = stack_of(inv, &c.rules().shovel_item) {
+                None => {
+                    shovel_unread = Some("inventory");
+                    skip(
+                        skipped,
+                        format!("obstacle:{id}/shovel"),
+                        Unresolved::MissingInput("inventory"),
+                    );
+                }
+                Some(inv) => match stack_state(inv, &c.rules().shovel_item) {
+                    Err(n) => {
+                        shovel_unread = Some(n);
+                        skip(
+                            skipped,
+                            format!("obstacle:{id}/shovel"),
+                            Unresolved::MissingInput(n),
+                        );
+                    }
+                    Ok(None) => {}
+                    Ok(Some(s)) => {
                         has_shovel = true;
                         let mut t = [0.0; N_TERMS];
                         t[PROGRESS] = 1.0;
@@ -1101,12 +1188,18 @@ fn interact_candidates(c: &Ctx<'_>, out: &mut Vec<Cand>, skipped: &mut Vec<Skipp
                             terms: t,
                         });
                     }
-                }
+                },
             }
             match unit(c.rules().obstacle_hand_risk) {
                 // Research rule 11 [confirmed in the wiki, second-hand]: use
                 // a shovel when one is owned; by hand costs HP, stress and
                 // light.
+                // Whether a shovel is owned is unknown: no by-hand guess.
+                _ if shovel_unread.is_some() => skip(
+                    skipped,
+                    format!("obstacle:{id}/hand"),
+                    Unresolved::MissingInput(shovel_unread.unwrap_or(UNREAD_STACK)),
+                ),
                 _ if has_shovel => skip(
                     skipped,
                     format!("obstacle:{id}/hand"),
@@ -1164,8 +1257,14 @@ fn curio_candidates(
                 format!("curio:{id}/item"),
                 Unresolved::MissingInput("inventory"),
             ),
-            Some(inv) => {
-                if let Some(s) = stack_of(inv, item) {
+            Some(inv) => match stack_state(inv, item) {
+                Err(n) => skip(
+                    skipped,
+                    format!("curio:{id}/item"),
+                    Unresolved::MissingInput(n),
+                ),
+                Ok(None) => {}
+                Ok(Some(s)) => {
                     let mut t = [0.0; N_TERMS];
                     t[LOOT] = loot;
                     t[RISK] = p;
@@ -1177,7 +1276,7 @@ fn curio_candidates(
                         terms: t,
                     });
                 }
-            }
+            },
         }
     }
     // By hand, only when the risk is acceptable (hazard-aware).
@@ -1218,17 +1317,20 @@ fn camp_candidate(
         skip(skipped, "camp", Unresolved::MissingInput("inventory"));
         return;
     };
+    // A stack with an unread id or amount could be firewood: not "none".
     let mut firewood = 0u32;
-    for s in inv
-        .iter()
-        .filter(|s| s.id.as_deref() == Some(r.firewood_item.as_str()))
-    {
-        match s.amount {
-            Some(a) => firewood = firewood.saturating_add(a),
-            None => {
+    for s in inv {
+        match (s.id.as_deref(), s.amount) {
+            (Some(i), Some(a)) if i == r.firewood_item => firewood = firewood.saturating_add(a),
+            (Some(i), None) if i == r.firewood_item => {
                 skip(skipped, "camp", Unresolved::MissingInput("firewood"));
                 return;
             }
+            (None, _) => {
+                skip(skipped, "camp", Unresolved::MissingInput(UNREAD_STACK));
+                return;
+            }
+            _ => {}
         }
     }
     let camp_in = CampInput {
@@ -1321,26 +1423,27 @@ fn candidates(
     let pending = !out.is_empty();
 
     // Torch.
-    let mut torch_fix = false;
+    let mut torch_fix: Option<u8> = None;
     if torch <= r.torch_use_at_or_below {
         match input.inventory.as_deref() {
             None => skip(skipped, "torch", Unresolved::MissingInput("inventory")),
-            Some(inv) => match stack_of(inv, &r.torch_item) {
-                None => skip(
+            Some(inv) => match stack_state(inv, &r.torch_item) {
+                Err(n) => skip(skipped, "torch", Unresolved::MissingInput(n)),
+                Ok(None) => skip(
                     skipped,
                     "torch",
                     Unresolved::Pending("no torch in the pack"),
                 ),
-                Some(_) if u16::from(torch) + u16::from(r.torch_gain) > TORCH_MAX => skip(
+                Ok(Some(_)) if u16::from(torch) + u16::from(r.torch_gain) > TORCH_MAX => skip(
                     skipped,
                     "torch",
                     Unresolved::Pending("a torch would be partly wasted"),
                 ),
-                Some(s) => {
+                Ok(Some(s)) => {
                     let mut t = [0.0; N_TERMS];
                     t[LIGHT] = 1.0 - f64::from(torch) / 100.0;
                     t[SUPPLY] = 1.0;
-                    torch_fix = true;
+                    torch_fix = Some(torch);
                     out.push(Cand {
                         action: Action::use_item(&r.torch_item, s.slot),
                         target: Some(r.torch_item.clone()),
@@ -1386,10 +1489,12 @@ fn candidates(
                 terms: t,
             });
         }
-        (None, _) if need.is_none() => {
-            skip(skipped, "abandon", Unresolved::MissingInput(health_unread));
-        }
-        (None, _) => {}
+        (None, _) => match (light_unknown(&c), need) {
+            // The light may be out for good: name the unread pack input.
+            (Some(n), _) => skip(skipped, "abandon", Unresolved::MissingInput(n)),
+            (None, None) => skip(skipped, "abandon", Unresolved::MissingInput(health_unread)),
+            (None, Some(_)) => {}
+        },
     }
 
     // Walking and the boss door.
@@ -1532,10 +1637,13 @@ impl Dungeon {
         plan(world, input, &self.config, legal)
     }
 
-    /// Every action the live state supports (before any legal list). A
-    /// caller without its own legality generator can pass this as `legal`;
-    /// `rank` still filters through `enforce_legal`. Errors like [`plan`].
-    pub fn candidate_actions(&self, world: &WorldView) -> Resolved<Vec<Action>> {
+    /// Every action the live state supports (before any legal list). Test
+    /// support only: a real caller's `legal` must come from
+    /// `StateSource::legal_actions`, never from the module that is being
+    /// filtered; `rank` still filters through `enforce_legal`. Errors like
+    /// [`plan`].
+    #[cfg(test)]
+    pub(crate) fn candidate_actions(&self, world: &WorldView) -> Resolved<Vec<Action>> {
         world_gate(world)?;
         let input = self
             .input
@@ -1593,7 +1701,8 @@ pub struct LootOutput {
     pub entries: Vec<DungeonEntry>,
 }
 
-/// Take everything when it fits; otherwise the best-valued item first (the
+/// Take everything when it fits (and `take_all` is legal); otherwise the
+/// best-valued legal item first (the
 /// best items share the whole 100, the others stay at 0: a rule, not a
 /// chance). Discarding to make room is not decided (the actuator does not
 /// map `discard_item`). An unread value or room count is `Unresolved`,
@@ -1615,20 +1724,30 @@ pub fn decide_loot(input: &LootInput, legal: &[Action]) -> Resolved<LootOutput> 
     }
     let mut tasks: Vec<(Task, f64)> = Vec::new();
     let mut meta: Vec<(Action, Option<String>, Reason)> = Vec::new();
-    if items.len() as u64 <= u64::from(free) {
+    if items.len() as u64 <= u64::from(free) && is_legal(&take_all_action(), legal) {
         let a = take_all_action();
         meta.push((a.clone(), None, Reason::LootAllFits));
         tasks.push((task_of(a), 1.0));
     } else {
+        // The best is chosen among the items that can legally be taken: a
+        // more valuable item the game does not offer must not take the whole
+        // 100 and leave nothing after `enforce_legal`.
+        let takeable: Vec<&LootItem> = items
+            .iter()
+            .filter(|i| is_legal(&take_item_action(i.slot), legal))
+            .collect();
+        if takeable.is_empty() {
+            return Err(Unresolved::NoLegalAction);
+        }
         let mut best = f64::NEG_INFINITY;
-        for i in items {
+        for i in &takeable {
             let v = i
                 .value
                 .filter(|v| v.is_finite() && *v >= 0.0)
                 .ok_or(Unresolved::MissingInput("loot_value"))?;
             best = best.max(v);
         }
-        for i in items {
+        for i in takeable {
             let a = take_item_action(i.slot);
             let w = if i.value == Some(best) { 1.0 } else { 0.0 };
             meta.push((a.clone(), Some(i.id.clone()), Reason::LootBestValue));

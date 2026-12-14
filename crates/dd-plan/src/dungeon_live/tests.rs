@@ -3,7 +3,7 @@
 //! refusal; unusable values are `None`, never clamped.
 
 use super::*;
-use crate::dungeon::{Dungeon, DungeonConfig, KnowledgeMap, REQUIRED_DATA};
+use crate::dungeon::{Dungeon, DungeonConfig, FinalRoom, KnowledgeMap, REQUIRED_DATA};
 use crate::{PlanModule, Unresolved, WorldView};
 
 fn area(id: i32, name: &str, kind: i32, k: i32, tiles: usize, nb: &[i32]) -> AreaRead {
@@ -44,7 +44,7 @@ fn full() -> DungeonRead {
             area(3, "rooB", 0, 1, 1, &[2]),
         ]),
         entrance: Some(1),
-        final_room: None,
+        final_room: Some(None),
         here_area: Some(1),
         here_tile: Some(0),
         here_curio: Some(none_here()),
@@ -122,6 +122,7 @@ fn blank(f: DungeonField, r: &mut DungeonRead, d: &mut DungeonPlanData) -> Optio
         F::AreaTiles => r.areas.as_mut().unwrap()[1].tiles = None,
         F::AreaTrap => r.areas.as_mut().unwrap()[1].tile_traps[2] = None,
         F::Entrance => r.entrance = None,
+        F::FinalRoom => r.final_room = None,
         F::Position => r.here_area = None,
         F::HereCurio => r.here_curio = None,
         F::HereTrap => r.here_trap = None,
@@ -144,7 +145,7 @@ fn blank(f: DungeonField, r: &mut DungeonRead, d: &mut DungeonPlanData) -> Optio
 
 #[test]
 fn every_field_blanked_alone_is_reported_by_name() {
-    assert_eq!(DungeonField::ALL.len(), 20);
+    assert_eq!(DungeonField::ALL.len(), 21);
     let mut names = BTreeSet::new();
     let mut keys = BTreeSet::new();
     for f in DungeonField::ALL {
@@ -302,11 +303,41 @@ fn props_follow_the_hash() {
 }
 
 #[test]
-fn final_room_none_is_not_an_unread_field() {
-    // An explore quest stores a sentinel that names no area.
+fn final_room_unread_is_kept_apart_from_no_boss_room() {
+    // An explore quest stores a sentinel that names no area: a read fact.
     let l = build(&full(), &data());
-    assert_eq!(l.input.map.unwrap().final_room, None);
+    assert_eq!(l.input.map.unwrap().final_room, FinalRoom::NoBossRoom);
     assert!(l.report.is_complete());
+    // Not read: reported, and the map says so.
+    let mut r = full();
+    r.final_room = None;
+    let l = build(&r, &data());
+    assert_eq!(l.input.map.unwrap().final_room, FinalRoom::Unread);
+    assert!(
+        l.report
+            .entries()
+            .iter()
+            .any(|u| u.field == DungeonField::FinalRoom && u.cause == Cause::NotRead)
+    );
+    // A boss room that names an area.
+    let mut r = full();
+    r.final_room = Some(Some(r.areas.as_ref().unwrap()[1].id));
+    let l = build(&r, &data());
+    assert_eq!(
+        l.input.map.unwrap().final_room,
+        FinalRoom::Room(r.areas.as_ref().unwrap()[1].id)
+    );
+    // A boss room id that is not on the map is unusable, never trusted.
+    let mut r = full();
+    r.final_room = Some(Some(9999));
+    let l = build(&r, &data());
+    assert_eq!(l.input.map.unwrap().final_room, FinalRoom::Unread);
+    assert!(
+        l.report
+            .entries()
+            .iter()
+            .any(|u| u.field == DungeonField::FinalRoom && u.cause == Cause::Unusable)
+    );
 }
 
 #[test]
