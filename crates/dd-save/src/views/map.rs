@@ -367,7 +367,7 @@ impl<'a> TileView<'a> {
     /// is unreadable, or the hash is not in `names` (an unknown hash stays a
     /// number, [`TileView::curio_prop`]). The bundled [`crate::NameTable::builtin`]
     /// resolves `crate`, `sack`, `sconce`, `stack_of_books`, `pile_of_bones` and
-    /// `occult_scrawlings` in the fixture map [confirmed]; extend it with the
+    /// `occult_scrawlings` in the fixture map (confirmed); extend it with the
     /// ids loaded from the install (`dd_data::econ`) for the rest.
     ///
     /// Whether a nonzero `curio_prop` means "curio still unopened" is
