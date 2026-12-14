@@ -406,14 +406,21 @@ fn parse_unit(ln: usize, key: &str, kv: &[&str]) -> Result<UnitObs, ValidateErro
     })
 }
 
+/// Whether a path is refused: any component named `profile_0` (the user's
+/// real campaign slot), compared without case. Shared by every `dd-train`
+/// command that takes a path.
+pub fn refuses_path(path: &Path) -> bool {
+    path.components().any(|c| match c {
+        Component::Normal(n) => n.to_string_lossy().eq_ignore_ascii_case("profile_0"),
+        _ => false,
+    })
+}
+
 /// Reads and parses one snapshot file. Only the given path is touched; a
 /// path with a component named `profile_0` (the user's real campaign slot) is
 /// refused before anything is opened.
 pub fn load_snapshot(path: &Path) -> Result<Snapshot, ValidateError> {
-    if path.components().any(|c| match c {
-        Component::Normal(n) => n.to_string_lossy().eq_ignore_ascii_case("profile_0"),
-        _ => false,
-    }) {
+    if refuses_path(path) {
         return Err(ValidateError::Io(
             "refused: path names profile_0 (use copies of a spare slot such as profile_1)".into(),
         ));

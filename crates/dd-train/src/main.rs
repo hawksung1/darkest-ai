@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! dd-train validate --before FILE --after FILE [--seeds N] [--json]   (offline sim check)
+//! dd-train planner-ab [--seeds N] [--samples N] [--json] [--out FILE] (synthetic town A/B)
 //! dd-train <train|bc|ppo|eval> [options]
 //!   --out DIR            run directory (default runs/default)
 //!   --resume             continue from DIR/latest.ddck
@@ -65,6 +66,10 @@ fn parse() -> Args {
     if std::env::args().nth(1).as_deref() == Some("validate") {
         let rest: Vec<String> = std::env::args().skip(2).collect();
         std::process::exit(dd_train::validate::run_cli(&rest));
+    }
+    if std::env::args().nth(1).as_deref() == Some("planner-ab") {
+        let rest: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(dd_train::planner_ab::run_cli(&rest));
     }
     let mut it = std::env::args().skip(1);
     let cmd = it.next().unwrap_or_else(|| usage());
