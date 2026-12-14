@@ -1,6 +1,6 @@
 # HANDOFF - read this first when resuming
 
-Last updated: 2026-12-14 (A6 camp logic added on `feature/camp-logic`). Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Older state (2026-12-12 and earlier, full detail) is in `docs/archive/HANDOFF-2026-12-12.md`.
+Last updated: 2026-12-14 (PR #70 merged; run guide `docs/run-guide.md` added). Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Older state (2026-12-12 and earlier, full detail) is in `docs/archive/HANDOFF-2026-12-12.md`.
 Placeholders: `<ID>` = Steam ID, `<PC>` = PC name, `<user>` = Windows user name, `<Steam>` = Steam install (never write real values in the repo).
 Tags: [confirmed] seen in a primary source or the user's files, [reported] stated in session reports, [unverified] not measured or not run, [proposed] awaiting user approval.
 
@@ -28,6 +28,8 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 - Screen router and live-input conversion (sprint-2 A10 + A9, `feature/screen-router`): `dd-plan` `router.rs` (screen -> module; popup/combat never planner modules; `None`/`Other`/future variants = "screen not read", no action) and `plan_live.rs` (pure `LiveRead` + `PlanData` -> `WorldView`/`TownInput`/`PrepInput`, `UnreadReport` with a named n/a reason per field). Not wired into dd-app (advice-only hook proposed in the PR); no click path; hero level/status, week/deaths, quest/town lists stay unread until the reader can fill them. STATUS PARTIAL (A9, A10): open criteria are A9 (1) no save/fixture path yet, A9 (2) no per-read provenance, A10 budgets not implemented, A10 one-`enforce_legal`-exit holds only inside dd-plan (`PlanModule::rank` is public). Built in dd-plan, not dd-app/dd-brain as sprint-2 names (dd-plan cannot depend on dd-brain). `dispatch` also enforces a per-module `ActionKind` allowlist. Details: planner.md.
 - Release: README and release zip (PR #39), Korean catalog (PR #40), rules coverage matrix and 20-item backlog (PR #41, `docs/research/rules-coverage.md`).
 - dd-save test flake fix (2026-12-14): `common::scratch_dir` now adds an atomic counter and uses `create_dir`; same-named scratch dirs in parallel tests (coarse Windows clock) let one test's cleanup delete another's tree (path-not-found / GameNotFound flakes). Test-only; no profile_0 behaviour change.
+
+- Run guide (`docs/run-guide.md`, linked from README): how to start from the CI zip, checklist, honest automation table, gate-blocker meanings. PR #70 (router / `plan_live`) is merged. Wiring blockers before any planner module can drive dd-app: a confirm flag in dd-core, a trusted mapping from click plans to screen points, a single dispatch exit (one `enforce_legal` path), `StateVersion`, quirk-book reasons, and i18n keys for plan text.
 
 ## Open PRs and CI (2026-12-14)
 - #60 dd-core Screen/ActionKinds/score: security GO-with-fixes; its decision is being renumbered to D-079 (not yet in the log); fixes in progress.
