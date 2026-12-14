@@ -20,9 +20,11 @@ pub mod exped;
 pub mod headline;
 pub mod kernel;
 pub mod party;
+pub mod plan_live;
 pub mod prep;
 pub mod provision;
 pub mod quirks;
+pub mod router;
 pub mod town;
 pub mod world;
 
