@@ -38,8 +38,12 @@
 //! RNG: all random numbers of this module come from its own PCG32 stream
 //! ([`AfflictionState`]), seeded on first use from a *copy* of the combat
 //! stream (the combat stream itself is not advanced), so enabling the module
-//! never shifts the draws of hits, crits or effects, and paired rollouts stay
-//! paired. Draw contract: one draw per onset pick (always, even with no
+//! never shifts the draws of hits, crits or effects. The stream's seed is
+//! read from the combat stream's state at first use, so two rollouts that
+//! reached that point with different earlier actions get different affliction
+//! draws: pairing of the affliction draws between rollouts is **not**
+//! guaranteed (an alternative is seeding it from the episode seed at spawn).
+//! Draw contract: one draw per onset pick (always, even with no
 //! candidate), one per act-out roll of a hero with a usable table (always,
 //! even when spacing blocks it), plus 2 for a random skill (entry, target)
 //! when a legal skill exists.
@@ -76,9 +80,11 @@ pub struct AfflictionRules {
     /// more chance each time), which this linear model does not capture:
     /// **unverified**, kept as a switch].
     pub affliction_weight_step: f32,
-    /// Onset weight of a virtue with no history [wiki: 4].
+    /// Onset weight of a virtue with no history [wiki-2nd, conflicting:
+    /// research doc line 12 (verified-wiki) vs line 14 (guess)]: 4.
     pub virtue_weight_base: f32,
-    /// Weight added per earlier acquisition of the same virtue [wiki: +1].
+    /// Weight added per earlier acquisition of the same virtue [wiki-2nd,
+    /// conflicting: research doc line 12 vs 14 guess]: +1.
     pub virtue_weight_step: f32,
     /// Virtue chance lost per level the hero is below the dungeon level
     /// [wiki: 5 %]. Used by [`apply_level_gap`].
@@ -187,8 +193,11 @@ pub enum IdEvidence {
 }
 
 /// The act-out ids the simulator understands, with the evidence for each
-/// spelling. The census (`dd-data-check` "Traits" section) decides which of
-/// these exist in the install; edit this table, not the code, afterwards.
+/// spelling. This table is the gate: `kind_of` returns `Unsupported` for any
+/// id not listed here (a test checks that the match arms and the table
+/// agree). Once the census (`dd-data-check` "Traits" section) has been read,
+/// reconcile the table with the install's real ids: remove spellings that do
+/// not exist, correct the evidence, add real ids together with a match arm.
 pub const ACT_OUT_IDS: &[(&str, IdEvidence)] = &[
     ("nothing", IdEvidence::Fixture),
     ("bark_stress", IdEvidence::Fixture),
@@ -230,6 +239,12 @@ pub struct TraitBehaviour {
     pub reactions: Vec<String>,
 }
 
+/// Evidence of an act-out id spelling (`None` = the id is not in
+/// [`ACT_OUT_IDS`], so it is unsupported).
+pub fn id_evidence(id: &str) -> Option<IdEvidence> {
+    ACT_OUT_IDS.iter().find(|(k, _)| *k == id).map(|(_, e)| *e)
+}
+
 fn kind_of(row: &ActOut) -> ActOutKind {
     let number = row.data.as_ref().and_then(|d| d.number_value);
     let text_empty = row
@@ -237,6 +252,11 @@ fn kind_of(row: &ActOut) -> ActOutKind {
         .as_ref()
         .and_then(|d| d.string_value.as_deref())
         .is_none_or(str::is_empty);
+    // The table is the gate: an id that is not in `ACT_OUT_IDS` is never
+    // simulated, whatever the match below says.
+    if id_evidence(&row.id).is_none() {
+        return ActOutKind::Unsupported;
+    }
     match row.id.as_str() {
         "nothing" => ActOutKind::Nothing,
         "bark_stress" => match number {
@@ -490,7 +510,10 @@ fn assign(c: &Content, s: &mut BattleState, h: usize, idx: usize, apply: bool) {
 }
 
 /// Removes the trait of hero `h` (a broken virtue or a dead hero): its
-/// permanent buffs (one instance per delta) and its max HP change.
+/// permanent buffs (one instance per delta) and its max HP change. The buff
+/// removal matches by (stat, amount, threshold) among permanent buffs, so an
+/// identical permanent buff from another source may be removed instead
+/// (approximated, listed by [`report`]).
 fn drop_trait(c: &Content, s: &mut BattleState, h: usize) {
     let idx = s.affliction.trait_idx[h];
     s.affliction.trait_idx[h] = NO_TRAIT;
@@ -517,6 +540,7 @@ fn drop_trait(c: &Content, s: &mut BattleState, h: usize) {
     let before = s.affliction.max_hp_before[h];
     if before != i16::MIN && s.occupied(h) {
         s.max_hp[h] = before;
+        s.hp[h] = s.hp[h].min(s.max_hp[h]);
     }
     s.affliction.max_hp_before[h] = i16::MIN;
 }
@@ -737,6 +761,10 @@ pub fn before_turn(c: &Content, s: &mut BattleState, slot: usize) -> TurnFlow {
         s.affliction.prev_turn_acted_out = did;
     }
     if virtue {
+        // [unverified] design choice: a virtuous hero's turn counts as "not an
+        // act-out" for the back-to-back rule, so the next afflicted hero may
+        // act out (virtue rows have no spacing of their own). Covered by
+        // `a_virtue_turn_resets_the_back_to_back_rule`.
         s.affliction.prev_turn_acted_out = false;
     }
     if matches!(acted, Roll::TurnUsed) || !s.active(slot) {
@@ -915,10 +943,13 @@ pub fn report(c: &Content) -> AfflictionReport {
         [
             "onset weights: base 4, +2 per acquisition linear (diminishing returns not modelled), Refracted base 3 [wiki; ids unverified]; generate_chance_modifier of the data not applied",
             "act-out roll: weights normalised by their sum; blocked roll = normal turn; spacing counted in hero turns [unverified]",
-            "virtue pick: weights 4, +1 per acquisition [wiki page example]; exact distribution not stated [guess]",
+            "virtue pick: weights 4, +1 per acquisition [wiki-2nd, conflicting: research doc line 12 vs 14 guess]; exact distribution not stated",
             "an affliction never ends inside a fight; a virtue ends at 200 stress [wiki]",
             "hurt self: 10 % of max HP [wiki], not the data's number",
             "heroes already flagged at spawn have an unknown trait unless set_trait is called",
+            "a broken virtue or dead hero removes one identical permanent buff per trait delta, which may be another source's buff [approximated]",
+            "class- and DLC-gated afflictions (Rapturous is Flagellant-only, Refracted needs the Farmstead DLC) are NOT gated at onset [approximated]",
+            "level gap as the source of the onset chance: effectiveDifficultyAfflictionOnsetModifiers may be the game's source of the level gap [unverified]",
         ]
         .map(String::from),
     );
@@ -933,13 +964,21 @@ pub fn report(c: &Content) -> AfflictionReport {
             rep.unsupported.push(format!("trait {}: {p}", t.id));
         }
         for a in &t.behaviour.act_outs {
+            if let Some(ev @ (IdEvidence::Recalled | IdEvidence::Fixture)) = id_evidence(&a.id) {
+                let tag = match ev {
+                    IdEvidence::Recalled => "recalled",
+                    IdEvidence::Fixture => "fixture",
+                };
+                rep.approximated
+                    .push(format!("trait {}: act-out {} [{tag} id]", t.id, a.id));
+            }
             match a.kind {
                 ActOutKind::Unsupported => rep.unsupported.push(format!(
                     "trait {}: act-out {} (id not understood or data unusable)",
                     t.id, a.id
                 )),
                 ActOutKind::AttackAlly => rep.unsupported.push(format!(
-                    "trait {}: act-out {} (attack on an ally, class-specific damage)",
+                    "trait {}: act-out {} (attack on an ally, class-specific damage; data lead: hero.affliction_combat_skill_id in crates/dd-data/src/hero.rs [unverified])",
                     t.id, a.id
                 )),
                 _ => {}

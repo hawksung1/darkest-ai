@@ -17,7 +17,8 @@ use dd_sim::{Content, Pcg32, Seed, SimRules, compile, random_legal, synthetic};
 const BUFFS: &str = r#"{"buffs": [
  {"id": "t_dodge_down", "stat_type": "combat_stat_add", "stat_sub_type": "defense_rating", "amount": -0.1},
  {"id": "t_maxhp_down", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": -0.1},
- {"id": "t_acc_up", "stat_type": "combat_stat_add", "stat_sub_type": "attack_rating", "amount": 0.1}
+ {"id": "t_acc_up", "stat_type": "combat_stat_add", "stat_sub_type": "attack_rating", "amount": 0.1},
+ {"id": "t_maxhp_up", "stat_type": "combat_stat_multiply", "stat_sub_type": "max_hp", "amount": 0.5}
 ]}"#;
 
 /// Three generated afflictions (a, b, c), one not generated, two generated
@@ -619,4 +620,158 @@ fn trait_records_that_the_install_check_prints_parse_and_sum() {
     assert!(text.contains("vir_a"));
     assert!(text.contains("heal_self:25=10"));
     assert!(text.contains("mark_self:?"), "unusable weight shown as ?");
+}
+
+// ------------------------------------------- review fixes (PR #65 review) ----
+
+#[test]
+fn only_traits_with_is_generated_true_are_candidates() {
+    // `is_generated` true, false and absent: the absent one is not generated
+    // (None is never defaulted), so it is never weighted and never picked.
+    let traits = r#"{"traits": [
+     {"id": "g_yes", "overstress_type": "affliction", "buff_ids": [], "is_generated": true, "combat_start_turn_act_outs": [{"id": "nothing", "chance": 1}]},
+     {"id": "g_no", "overstress_type": "affliction", "buff_ids": [], "is_generated": false, "combat_start_turn_act_outs": [{"id": "nothing", "chance": 1}]},
+     {"id": "g_absent", "overstress_type": "affliction", "buff_ids": [], "combat_start_turn_act_outs": [{"id": "nothing", "chance": 1}]}
+    ]}"#;
+    let mut c = content_from(traits, true);
+    c.rules.virtue_chance = 0.0;
+    c.rules.virtue_chance_range = (0.0, 1.0);
+    let base = fight(&c);
+    let yes = affliction::trait_index(&c, "g_yes").unwrap();
+    assert_eq!(
+        affliction::onset_weights(&c, &base, 0, false),
+        vec![(yes, 4.0)]
+    );
+    for i in 0..300u64 {
+        let mut s = base;
+        reseed(&mut s, i);
+        sim::add_stress(&c, &mut s, 0, 100);
+        affliction::sync(&c, &mut s);
+        assert_eq!(s.affliction.trait_of(0), Some(yes), "seed {i}");
+    }
+}
+
+#[test]
+fn refracted_starts_at_three_and_grows_by_two() {
+    let traits = r#"{"traits": [
+     {"id": "refracted", "overstress_type": "affliction", "buff_ids": [], "is_generated": true, "combat_start_turn_act_outs": [{"id": "nothing", "chance": 1}]},
+     {"id": "aff_a", "overstress_type": "affliction", "buff_ids": [], "is_generated": true, "combat_start_turn_act_outs": [{"id": "nothing", "chance": 1}]}
+    ]}"#;
+    let c = content_from(traits, true);
+    let mut s = fight(&c);
+    let (r, a) = (
+        affliction::trait_index(&c, "refracted").unwrap(),
+        affliction::trait_index(&c, "aff_a").unwrap(),
+    );
+    assert_eq!(
+        affliction::onset_weights(&c, &s, 0, false),
+        vec![(a, 4.0), (r, 3.0)]
+    );
+    assert!(affliction::set_history(&c, &mut s, 0, "refracted", 2));
+    assert!(affliction::set_history(&c, &mut s, 0, "aff_a", 1));
+    assert_eq!(
+        affliction::onset_weights(&c, &s, 0, false),
+        vec![(a, 6.0), (r, 7.0)],
+        "Refracted 3 + 2n, others 4 + 2n"
+    );
+}
+
+#[test]
+fn a_virtue_turn_resets_the_back_to_back_rule() {
+    // [unverified] design choice (see `before_turn`): hero 0 acts out, hero 1
+    // (virtuous) takes a turn, hero 2 may act out right after.
+    let c = content(true);
+    let mut s = with_trait(&c, 0, "t_bark");
+    affliction::set_trait(&c, &mut s, 1, "vir_b", false).unwrap();
+    affliction::set_trait(&c, &mut s, 2, "t_bark", false).unwrap();
+    affliction::before_turn(&c, &mut s, 0);
+    assert_eq!(s.affliction.counters.act_outs, 1);
+    affliction::before_turn(&c, &mut s, 1);
+    affliction::before_turn(&c, &mut s, 2);
+    assert_eq!(s.affliction.counters.act_outs, 2, "not blocked");
+    assert_eq!(s.affliction.counters.blocked_by_spacing, 0);
+    // Without the virtue turn in between, the second act-out is blocked.
+    let mut s = with_trait(&c, 0, "t_bark");
+    affliction::set_trait(&c, &mut s, 2, "t_bark", false).unwrap();
+    affliction::before_turn(&c, &mut s, 0);
+    affliction::before_turn(&c, &mut s, 2);
+    assert_eq!(s.affliction.counters.act_outs, 1);
+    assert_eq!(s.affliction.counters.blocked_by_spacing, 1);
+}
+
+#[test]
+fn a_broken_virtue_restores_max_hp_and_caps_current_hp() {
+    let traits = r#"{"traits": [
+     {"id": "tough_vir", "overstress_type": "virtue", "buff_ids": ["t_maxhp_up"], "is_generated": true, "combat_start_turn_act_outs": [{"id": "nothing", "chance": 1}]}
+    ]}"#;
+    let mut c = content_from(traits, true);
+    c.rules.virtue_chance = 1.0;
+    c.rules.virtue_chance_range = (0.0, 1.0);
+    let mut s = fight(&c);
+    let max0 = s.max_hp[1];
+    sim::add_stress(&c, &mut s, 1, 100);
+    affliction::sync(&c, &mut s);
+    assert!(s.max_hp[1] > max0, "virtue raised max HP");
+    s.hp[1] = s.max_hp[1];
+    s.stress[1] = 190;
+    sim::add_stress(&c, &mut s, 1, 30);
+    affliction::sync(&c, &mut s);
+    assert_eq!(s.max_hp[1], max0);
+    assert!(s.hp[1] <= s.max_hp[1], "hp {} max {}", s.hp[1], s.max_hp[1]);
+}
+
+#[test]
+fn act_out_kind_table_and_match_arms_agree() {
+    // Every id in the table compiles to a supported kind with usable data;
+    // an id outside the table is unsupported even with the same data.
+    for (id, _) in affliction::ACT_OUT_IDS {
+        let t = format!(
+            r#"{{"traits": [{{"id": "x", "overstress_type": "affliction", "buff_ids": [], "combat_start_turn_act_outs":
+              [{{"id": "{id}", "chance": 10, "data": {{"number_value": 1, "string_value": ""}}}}]}}]}}"#
+        );
+        let mut d = Diagnostics::new();
+        let t = dd_data::traits::parse_traits(&t, &mut d).remove(0);
+        let b = affliction::compile_behaviour(&t);
+        assert_ne!(
+            b.act_outs[0].kind,
+            affliction::ActOutKind::Unsupported,
+            "table id {id} has no match arm"
+        );
+    }
+    let t = r#"{"traits": [{"id": "x", "overstress_type": "affliction", "buff_ids": [], "combat_start_turn_act_outs":
+              [{"id": "not_in_table", "chance": 10, "data": {"number_value": 1}}]}]}"#;
+    let mut d = Diagnostics::new();
+    let t = dd_data::traits::parse_traits(t, &mut d).remove(0);
+    assert_eq!(
+        affliction::compile_behaviour(&t).act_outs[0].kind,
+        affliction::ActOutKind::Unsupported
+    );
+}
+
+#[test]
+fn the_report_lists_recalled_and_fixture_act_out_ids_as_approximated() {
+    let c = content(true);
+    let rep = affliction::report(&c);
+    assert!(
+        rep.approximated
+            .iter()
+            .any(|l| l.contains("trait t_move: act-out change_position [recalled id]")),
+        "{:?}",
+        rep.approximated
+    );
+    assert!(
+        rep.approximated
+            .iter()
+            .any(|l| l.contains("trait vir_a: act-out heal_self [fixture id]"))
+    );
+    assert!(
+        rep.approximated
+            .iter()
+            .any(|l| l.contains("class- and DLC-gated"))
+    );
+    assert!(
+        !rep.approximated
+            .iter()
+            .any(|l| l.contains("[wiki page example]"))
+    );
 }
