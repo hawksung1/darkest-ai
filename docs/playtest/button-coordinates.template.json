@@ -1,0 +1,1320 @@
+{
+  "schema": "dd-button-coordinates/1",
+  "client": {
+    "w": 1280,
+    "h": 720
+  },
+  "game_build": null,
+  "window_mode": null,
+  "dpi_percent": null,
+  "origin_screen_px": null,
+  "measured_on": null,
+  "capture_ids": [],
+  "buttons": [
+    {
+      "id": "popup.ok",
+      "group": "own",
+      "screen": "popup",
+      "effect": "ui",
+      "measure": "M-ACT-2",
+      "stage": "S9",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "PopupInfo"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "popup.confirm_yes",
+      "group": "own",
+      "screen": "popup",
+      "effect": "COMMIT",
+      "measure": "M-ACT-2",
+      "stage": "S9",
+      "capture_mode": "hover",
+      "subscreens": [
+        "PopupConfirm"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "popup.confirm_no",
+      "group": "own",
+      "screen": "popup",
+      "effect": "ui",
+      "measure": "M-ACT-2",
+      "stage": "S9",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "PopupConfirm"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "popup.choice",
+      "group": "own",
+      "screen": "popup",
+      "effect": "COMMIT",
+      "measure": "M-ACT-2",
+      "stage": "S9",
+      "capture_mode": "hover",
+      "subscreens": [
+        "PopupChoice"
+      ],
+      "max_index": 4,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.hallway_ahead",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "play",
+      "measure": "M-ACT-3",
+      "stage": "S10",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hallway"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.hallway_back",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "play",
+      "measure": "M-ACT-3",
+      "stage": "S10",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hallway"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.door",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "play",
+      "measure": "M-ACT-3",
+      "stage": "S10",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hallway",
+        "Room"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.boss_door",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "COMMIT",
+      "measure": "M-ACT-3",
+      "stage": "S10",
+      "capture_mode": "hover",
+      "subscreens": [
+        "Hallway",
+        "Room"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.curio",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "COMMIT",
+      "measure": "M-ACT-4",
+      "stage": "S10",
+      "capture_mode": "hover",
+      "subscreens": [
+        "Hallway",
+        "Room"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.trap",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "COMMIT",
+      "measure": "M-ACT-4",
+      "stage": "S10",
+      "capture_mode": "hover",
+      "subscreens": [
+        "Hallway"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.obstacle",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "COMMIT",
+      "measure": "M-ACT-4",
+      "stage": "S10",
+      "capture_mode": "hover",
+      "subscreens": [
+        "Hallway"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.hero",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "ui",
+      "measure": "M-ACT-5",
+      "stage": "S10",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hallway",
+        "Room",
+        "InventoryPanel"
+      ],
+      "max_index": 4,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.panel_map",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "ui",
+      "measure": "M-ACT-3",
+      "stage": "S10",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "InventoryPanel"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.panel_inventory",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "ui",
+      "measure": "M-ACT-5",
+      "stage": "S10",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "MapPanel"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.camp",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "COMMIT",
+      "measure": "M-ACT-7",
+      "stage": "S10",
+      "capture_mode": "hover",
+      "subscreens": [
+        "Hallway",
+        "Room"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "dungeon.retreat",
+      "group": "own",
+      "screen": "dungeon_explore",
+      "effect": "COMMIT",
+      "measure": "M-ACT-6",
+      "stage": "S10",
+      "capture_mode": "hover",
+      "subscreens": [
+        "Hallway",
+        "Room",
+        "MapPanel"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "loot.item",
+      "group": "own",
+      "screen": "popup",
+      "effect": "play",
+      "measure": "M-ACT-4",
+      "stage": "S9",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "PopupLoot"
+      ],
+      "max_index": 8,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "camp.meal",
+      "group": "own",
+      "screen": "camp",
+      "effect": "COMMIT",
+      "measure": "M-ACT-7",
+      "stage": "S11",
+      "capture_mode": "hover",
+      "subscreens": [
+        "CampMeal"
+      ],
+      "max_index": 4,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "camp.hero",
+      "group": "own",
+      "screen": "camp",
+      "effect": "ui",
+      "measure": "M-ACT-7",
+      "stage": "S11",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "CampSkills"
+      ],
+      "max_index": 4,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "camp.skill",
+      "group": "own",
+      "screen": "camp",
+      "effect": "COMMIT",
+      "measure": "M-ACT-7",
+      "stage": "S11",
+      "capture_mode": "hover",
+      "subscreens": [
+        "CampSkills"
+      ],
+      "max_index": 7,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "camp.target",
+      "group": "own",
+      "screen": "camp",
+      "effect": "ui",
+      "measure": "M-ACT-7",
+      "stage": "S11",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "CampSkills"
+      ],
+      "max_index": 4,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "camp.end",
+      "group": "own",
+      "screen": "camp",
+      "effect": "COMMIT",
+      "measure": "M-ACT-7",
+      "stage": "S11",
+      "capture_mode": "hover",
+      "subscreens": [
+        "CampMeal",
+        "CampSkills"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.abbey",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-8",
+      "stage": "S1",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hamlet"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.tavern",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-8",
+      "stage": "S1",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hamlet"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.sanitarium",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-8",
+      "stage": "S1",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hamlet"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.blacksmith",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-8",
+      "stage": "S1",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hamlet"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.guild",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-8",
+      "stage": "S1",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hamlet"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.nomad_wagon",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-8",
+      "stage": "S1",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hamlet"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.stage_coach",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-8",
+      "stage": "S1",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hamlet"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.survivalist",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-8",
+      "stage": "S1",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hamlet"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.graveyard",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-8",
+      "stage": "S1",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hamlet"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.building_close",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-8",
+      "stage": "S2",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Abbey",
+        "Tavern",
+        "Sanitarium",
+        "Blacksmith",
+        "Guild",
+        "NomadWagon",
+        "StageCoach",
+        "Survivalist",
+        "Graveyard",
+        "Roster",
+        "HeroDetail"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.roster_open",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-11",
+      "stage": "S1",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hamlet"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.roster_hero",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-11",
+      "stage": "S7",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Roster"
+      ],
+      "max_index": 24,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.hero_dismiss",
+      "group": "own",
+      "screen": "town",
+      "effect": "COMMIT",
+      "measure": "M-ACT-11",
+      "stage": "S7",
+      "capture_mode": "hover",
+      "subscreens": [
+        "HeroDetail"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.treat_slot",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-9",
+      "stage": "S2",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Abbey",
+        "Tavern",
+        "Sanitarium"
+      ],
+      "max_index": 3,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.treat_hero",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-9",
+      "stage": "S2",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Abbey",
+        "Tavern",
+        "Sanitarium"
+      ],
+      "max_index": 24,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.treat_activity",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-9",
+      "stage": "S2",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Abbey",
+        "Tavern",
+        "Sanitarium"
+      ],
+      "max_index": 4,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.treat_confirm",
+      "group": "own",
+      "screen": "town",
+      "effect": "COMMIT",
+      "measure": "M-ACT-9",
+      "stage": "S2",
+      "capture_mode": "hover",
+      "subscreens": [
+        "Abbey",
+        "Tavern",
+        "Sanitarium"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.upgrade_node",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-10",
+      "stage": "S2",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Abbey",
+        "Tavern",
+        "Sanitarium",
+        "Blacksmith",
+        "Guild"
+      ],
+      "max_index": 40,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.upgrade_confirm",
+      "group": "own",
+      "screen": "town",
+      "effect": "COMMIT",
+      "measure": "M-ACT-10",
+      "stage": "S2",
+      "capture_mode": "hover",
+      "subscreens": [
+        "Abbey",
+        "Tavern",
+        "Sanitarium",
+        "Blacksmith",
+        "Guild"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.recruit_card",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-8",
+      "stage": "S6",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "StageCoach"
+      ],
+      "max_index": 9,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.recruit_confirm",
+      "group": "own",
+      "screen": "town",
+      "effect": "COMMIT",
+      "measure": "M-ACT-8",
+      "stage": "S6",
+      "capture_mode": "hover",
+      "subscreens": [
+        "StageCoach"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.smith_weapon",
+      "group": "own",
+      "screen": "town",
+      "effect": "COMMIT",
+      "measure": "M-ACT-10",
+      "stage": "S3",
+      "capture_mode": "hover",
+      "subscreens": [
+        "Blacksmith"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.smith_armour",
+      "group": "own",
+      "screen": "town",
+      "effect": "COMMIT",
+      "measure": "M-ACT-10",
+      "stage": "S3",
+      "capture_mode": "hover",
+      "subscreens": [
+        "Blacksmith"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.building_hero",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-10",
+      "stage": "S3",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Blacksmith",
+        "Guild"
+      ],
+      "max_index": 24,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.guild_skill",
+      "group": "own",
+      "screen": "town",
+      "effect": "COMMIT",
+      "measure": "M-ACT-10",
+      "stage": "S4",
+      "capture_mode": "hover",
+      "subscreens": [
+        "Guild"
+      ],
+      "max_index": 7,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.stash_item",
+      "group": "own",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-10",
+      "stage": "S5",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "NomadWagon"
+      ],
+      "max_index": 16,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "town.sell_confirm",
+      "group": "own",
+      "screen": "town",
+      "effect": "COMMIT",
+      "measure": "M-ACT-10",
+      "stage": "S5",
+      "capture_mode": "hover",
+      "subscreens": [
+        "NomadWagon"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "prep.quest",
+      "group": "own",
+      "screen": "prep",
+      "effect": "ui",
+      "measure": "M-ACT-12",
+      "stage": "S8",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "PrepQuest"
+      ],
+      "max_index": 9,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "prep.proceed",
+      "group": "own",
+      "screen": "prep",
+      "effect": "ui",
+      "measure": "M-ACT-12",
+      "stage": "S8",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "PrepQuest",
+        "PrepParty"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "prep.roster_card",
+      "group": "own",
+      "screen": "prep",
+      "effect": "ui",
+      "measure": "M-ACT-12",
+      "stage": "S8",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "PrepParty"
+      ],
+      "max_index": 24,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "prep.party_slot",
+      "group": "own",
+      "screen": "prep",
+      "effect": "ui",
+      "measure": "M-ACT-12",
+      "stage": "S8",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "PrepParty"
+      ],
+      "max_index": 4,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "prep.trinket_stash",
+      "group": "own",
+      "screen": "prep",
+      "effect": "ui",
+      "measure": "M-ACT-12",
+      "stage": "S8",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "PrepParty"
+      ],
+      "max_index": 16,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "prep.trinket_slot",
+      "group": "own",
+      "screen": "prep",
+      "effect": "ui",
+      "measure": "M-ACT-12",
+      "stage": "S8",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "PrepParty"
+      ],
+      "max_index": 8,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "prep.provision_buy",
+      "group": "own",
+      "screen": "prep",
+      "effect": "COMMIT",
+      "measure": "M-ACT-12",
+      "stage": "S8",
+      "capture_mode": "hover",
+      "subscreens": [
+        "PrepProvision"
+      ],
+      "max_index": 12,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "prep.provision_sell",
+      "group": "own",
+      "screen": "prep",
+      "effect": "COMMIT",
+      "measure": "M-ACT-12",
+      "stage": "S8",
+      "capture_mode": "hover",
+      "subscreens": [
+        "PrepProvision"
+      ],
+      "max_index": 12,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "prep.embark",
+      "group": "own",
+      "screen": "prep",
+      "effect": "COMMIT",
+      "measure": "M-ACT-12",
+      "stage": "S8",
+      "capture_mode": "hover",
+      "subscreens": [
+        "PrepProvision"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "registry.enemy_3",
+      "group": "registry",
+      "screen": "combat",
+      "effect": "play",
+      "measure": "M-ACT-1",
+      "stage": "S12",
+      "capture_mode": "screenshot",
+      "subscreens": [],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": "registry value is extrapolated"
+    },
+    {
+      "id": "registry.enemy_4",
+      "group": "registry",
+      "screen": "combat",
+      "effect": "play",
+      "measure": "M-ACT-1",
+      "stage": "S12",
+      "capture_mode": "screenshot",
+      "subscreens": [],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": "registry value is extrapolated"
+    },
+    {
+      "id": "registry.retreat",
+      "group": "registry",
+      "screen": "combat",
+      "effect": "COMMIT",
+      "measure": "M-ACT-1",
+      "stage": "S12",
+      "capture_mode": "hover",
+      "subscreens": [],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": "combat flee button"
+    },
+    {
+      "id": "registry.combat_inventory",
+      "group": "registry",
+      "screen": "combat",
+      "effect": "COMMIT",
+      "measure": "M-ACT-1",
+      "stage": "S12",
+      "capture_mode": "hover",
+      "subscreens": [],
+      "max_index": 16,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": "slots at dungeon positions?"
+    },
+    {
+      "id": "registry.dungeon_inventory",
+      "group": "registry",
+      "screen": "dungeon_explore",
+      "effect": "COMMIT",
+      "measure": "M-ACT-5",
+      "stage": "S10",
+      "capture_mode": "hover",
+      "subscreens": [
+        "InventoryPanel"
+      ],
+      "max_index": 16,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": "slots 1-4 verified in the registry (re-check), 5-16 not"
+    },
+    {
+      "id": "registry.trinket",
+      "group": "registry",
+      "screen": "dungeon_explore",
+      "effect": "ui",
+      "measure": "M-ACT-5",
+      "stage": "S10",
+      "capture_mode": "screenshot",
+      "subscreens": [],
+      "max_index": 2,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": ""
+    },
+    {
+      "id": "registry.walk_target",
+      "group": "registry",
+      "screen": "dungeon_explore",
+      "effect": "play",
+      "measure": "M-ACT-3",
+      "stage": "S10",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "MapPanel"
+      ],
+      "max_index": 3,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "points": [],
+      "layout": null,
+      "status": "unmeasured",
+      "notes": "map icon positions; needs the map-to-screen transform (WALK_MAP_TRANSFORM_CALIBRATED)"
+    },
+    {
+      "id": "registry.popup_dismiss_continue",
+      "group": "registry",
+      "screen": "popup",
+      "effect": "ui",
+      "measure": "M-ACT-2",
+      "stage": "S9",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "PopupTutorial"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": "shares pixel (640,672) with embark/next: probe needed (BOTTOM_CENTER_PROBE_MEASURED)"
+    },
+    {
+      "id": "registry.next_or_return",
+      "group": "registry",
+      "screen": "popup",
+      "effect": "ui",
+      "measure": "M-ACT-3",
+      "stage": "S9",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "PopupResult"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": "same shared pixel; probe needed"
+    },
+    {
+      "id": "registry.embark_or_prepare",
+      "group": "registry",
+      "screen": "town",
+      "effect": "ui",
+      "measure": "M-ACT-3",
+      "stage": "S1",
+      "capture_mode": "screenshot",
+      "subscreens": [
+        "Hamlet"
+      ],
+      "max_index": 0,
+      "center_px": null,
+      "center_norm": null,
+      "size_px": null,
+      "status": "unmeasured",
+      "notes": "same shared pixel; probe needed"
+    }
+  ]
+}
