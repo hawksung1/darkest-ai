@@ -4,6 +4,8 @@ A read-only advisor for Darkest Dungeon 1 (DD1) on Windows. While you fight on a
 
 The long-term goal is a program that plays the whole game (`docs/roadmap.md`). **That is not what you get today.** This guide describes what the shipped `dd-advisor.exe` really does now.
 
+Coming home to run it? Start with the short checklist in `docs/run-guide.md`.
+
 ## Status (read this first)
 
 Every statement below comes from the code in this repository or from the live play-test notes in `docs/research/advice-mode-playtest.md`. Nothing here has been checked on more than one PC.
