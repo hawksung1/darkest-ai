@@ -12,10 +12,12 @@
 
 pub mod camp;
 pub mod campaign;
+pub mod campaign_sim;
 pub mod decision;
 pub mod dungeon;
 pub mod economy;
 pub mod exped;
+pub mod headline;
 pub mod kernel;
 pub mod party;
 pub mod prep;

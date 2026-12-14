@@ -13,6 +13,9 @@ use super::{
 };
 use crate::kernel::{FightResult, FightSample, HpBand, KernelKey, KernelTable, LightBand};
 
+/// Version string of the expedition simulator, written into reports.
+pub const EXPED_MODEL_VERSION: &str = "exped-sim-v0";
+
 /// Random stream purposes (mixed into the stream id).
 const FIGHT: u64 = 1;
 const HUNGER: u64 = 2;
