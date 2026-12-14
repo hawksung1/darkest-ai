@@ -1,6 +1,6 @@
 # HANDOFF - read this first when resuming
 
-Last updated: 2026-12-14 (after PRs #58-#71 merged; D-081 recorded). Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Older state (2026-12-12 and earlier, full detail) is in `docs/archive/HANDOFF-2026-12-12.md`.
+Last updated: 2026-12-14 (after PRs #58-#71 merged; D-081, D-083 recorded). Rule: update at the end of every work session and after every significant decision/commit; keep under ~150 lines. Older state (2026-12-12 and earlier, full detail) is in `docs/archive/HANDOFF-2026-12-12.md`.
 Placeholders: `<ID>` = Steam ID, `<PC>` = PC name, `<user>` = Windows user name, `<Steam>` = Steam install (never write real values in the repo).
 Tags: [confirmed] seen in a primary source or the user's files, [reported] stated in session reports, [unverified] not measured or not run, [proposed] awaiting user approval.
 
@@ -33,6 +33,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 ## PRs and CI (2026-12-14)
 - Merged into `develop` today: #58-#71 (incl. #60 dd-core Screen/ActionKinds D-079, #63 dd-save flake fix, #64/#68/#71 prep/town/camp rule phases, #65 affliction D-080, #66 expedition sim, #67 campaign sim, #69 dd-core estimate fixes, #70 router + plan_live D-082).
 - `develop` CI is red on clippy at 42e06c2; a fix is in progress by another agent (not in this docs PR). [reported]
+- PR #76 (`dd-act`, input crate, inert): independent security review 2026-12-14 = NO-GO, blockers B1-B5 (sealed backend, frozen plans, sub-screen checks, resolve-all-steps, effect labels) [`docs/reviews/2026-12-14-dd-act-security.md`]. D-083 (investor, 2026-12-14 about 20:30 KST, "둘 다 허락 (권장)"): SendInput exemption limited to `crates/dd-act/src/win/input.rs` and reversible-only auto-play without the confirm key (OFF by default, spare slot only) are APPROVED BUT NOT APPLIED until B1-B5 are fixed and re-reviewed; `auto_eligible` stays unchanged meanwhile. Standing investor priority: operation (every button click) first, probabilities second.
 - In progress: `feature/f10-start` (D-081: start automatic or by F10; needs independent security review; D-076 latch and existing gates unchanged until it merges).
 - PR #70 wiring blockers (D-082) before dd-app wiring: confirm flag in dd-core, trusted click-plan mapping, single dispatch exit, `StateVersion`, quirk-book reasons shown, i18n `plan-na-*` keys, trimmed allowlists, stress-cap source, decision-id check.
 
@@ -60,7 +61,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 6. Older pending list: `docs/adr/0001...` section 6 and "Pending user decisions" in `docs/archive/HANDOFF-2026-12-12.md` (rule 1 live-read wording is settled by D-052; ConfirmGate depth, burn `cpu` exception D-024, optional LLM, D-025, D-060, D-056 remain).
 
 ## Roles (company org since 2026-12-12, `docs/company.md`)
-- User = investor (direction, risks, irreversible things, real data). Head = CEO: manages, decides, replies in Korean, merges PRs into `develop` after green CI and recorded reviews. Departments and hiring limits: `docs/company.md`. Standups `docs/status/`, risks `docs/risk-register.md`, dashboard data `docs/roadmap-status.json`, decisions `docs/decision-log.md` (D-001..D-082), ADR index `docs/adr/README.md`, research index `docs/research/INDEX.md`.
+- User = investor (direction, risks, irreversible things, real data). Head = CEO: manages, decides, replies in Korean, merges PRs into `develop` after green CI and recorded reviews. Departments and hiring limits: `docs/company.md`. Standups `docs/status/`, risks `docs/risk-register.md`, dashboard data `docs/roadmap-status.json`, decisions `docs/decision-log.md` (D-001..D-083), ADR index `docs/adr/README.md`, research index `docs/research/INDEX.md`.
 
 ## Standing decisions (short)
 - Rust single language (ADR 0001 accepted 2026-12-09); reuse first; English working language, i18n from the start; local inference only, LLM optional and off.
