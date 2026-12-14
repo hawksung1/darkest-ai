@@ -11,6 +11,7 @@
 //! Dependencies: `dd-core`, `dd-data`, `dd-sim` only.
 
 pub mod camp;
+pub mod camp_skills;
 pub mod campaign;
 pub mod campaign_sim;
 pub mod decision;
