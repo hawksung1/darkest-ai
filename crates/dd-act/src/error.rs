@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use dd_ui::control::GateError;
+
 /// A reason for sending no input. Matched in tests, shown in logs.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Refusal {
@@ -54,6 +56,8 @@ pub enum Refusal {
     /// The mapped point is outside the client area or the virtual screen,
     /// or the window under it is not the game's.
     PointOutside,
+    /// The cursor is not where the move put it (a hand on the mouse).
+    CursorMoved,
     /// The user used the PC (input that is not ours).
     UserActive,
     /// No badge for this click has been presented.
@@ -71,7 +75,7 @@ pub enum Refusal {
     /// Another click is in flight.
     InFlight,
     /// The gate refused or aborted (description).
-    Gate(String),
+    Gate(GateError),
     /// The input backend failed (description).
     SendFailed(String),
     /// Too many anomalies in a row; the stop was latched.
@@ -87,7 +91,7 @@ impl fmt::Display for Refusal {
             Refusal::LayoutSizeUnverified { w, h } => {
                 write!(f, "client size {w}x{h} is not a measured layout size")
             }
-            Refusal::Gate(why) => write!(f, "gate: {why}"),
+            Refusal::Gate(why) => write!(f, "gate: {why:?}"),
             Refusal::SendFailed(why) => write!(f, "input backend: {why}"),
             other => write!(f, "{}", name_of(other)),
         }
@@ -113,6 +117,7 @@ fn name_of(r: &Refusal) -> &'static str {
         Refusal::ProcessChanged => "game process changed",
         Refusal::DpiUnaware => "tool is not per-monitor DPI aware",
         Refusal::PointOutside => "click point outside the game window",
+        Refusal::CursorMoved => "cursor is not at the click point",
         Refusal::UserActive => "user is using the PC",
         Refusal::NoBadge => "badge not shown",
         Refusal::BadgeStale => "badge is not current",

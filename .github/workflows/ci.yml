@@ -34,7 +34,9 @@ jobs:
         run: cargo clippy -p dd-ui -p dd-app -p dd-memscan -p dd-save -p dd-act --features dd-ui/win32-typecheck,dd-app/win32-typecheck,dd-memscan/win32-typecheck,dd-save/win32-typecheck,dd-act/win32-typecheck --all-targets -- -D warnings
       - run: cargo test --workspace --locked
       # Input-sending and input-hooking APIs (review P15; SendInput exemption for
-      # dd-act's mouse backend: proposal P-2, security sign-off pending): matched as bare
+      # dd-act's mouse backend: proposal P-2, approved by the investor in the
+      # head-session chat on 2026-12-14, recording as D-083 pending, independent
+      # security re-review pending): matched as bare
       # identifiers (word boundaries, so imports, aliases and comments count
       # too) plus any DllImport `EntryPoint =` renaming. Forbidden
       # everywhere, with two exemptions per call and per named file:
@@ -62,11 +64,26 @@ jobs:
           if git grep -nE "\b(INPUT_KEYBOARD|INPUT_HARDWARE|KEYBDINPUT|HARDWAREINPUT|KEYEVENTF_[A-Z]+)\b" "${ex[@]}"; then
             echo "::error::keyboard/hardware input structure (allowed nowhere)"; bad=1
           fi
-          if git grep -nE "impl[[:space:]]+(dd_ui::control::)?InputBackend[[:space:]]+for" -- crates ':!crates/dd-ui/src/control/tests.rs' ':!crates/dd-act/src/win/input.rs'; then
-            echo "::error::InputBackend implemented outside dd-act/src/win/input.rs"; bad=1
+          if git grep -nE "impl[[:space:]]+(dd_ui::control::)?InputBackend[[:space:]]+for" -- crates ':!crates/dd-ui/src/control/tests.rs' ':!crates/dd-act/src/win/input.rs' ':!crates/dd-act/src/actuator/tests.rs'; then
+            echo "::error::InputBackend implemented outside dd-act/src/win/input.rs (and test code)"; bad=1
           fi
           if git grep -nE "install_with_backend" -- crates ':!crates/dd-ui/' ':!crates/dd-act/' ':!crates/dd-app/src/main.rs'; then
             echo "::error::install_with_backend outside dd-ui, dd-act and the dd-app entry point"; bad=1
+          fi
+          # The only public way to get the Win32 backend is dd_act::win::install,
+          # called once by the advisor's entry point; the backend type is private.
+          if git grep -nE "SendInputBackend|win::install" "${ex[@]}" ':!crates/dd-act/' ':!crates/dd-app/src/main.rs'; then
+            echo "::error::SendInputBackend / win::install outside dd-act and the dd-app entry point"; bad=1
+          fi
+          # The fake-OS test harness of dd-ui is a dev-dependency of dd-act only.
+          if git grep -nE "test-support" -- '*Cargo.toml' ':!crates/dd-ui/Cargo.toml' ':!crates/dd-act/Cargo.toml'; then
+            echo "::error::dd-ui test-support enabled outside dd-act's dev-dependencies"; bad=1
+          fi
+          if git grep -nE "test-support" -- crates/dd-act/Cargo.toml | grep -vE "dd-ui = \{ workspace = true, features = \[\"test-support\"\] \}"; then
+            echo "::error::dd-act may only enable test-support on dd-ui, in [dev-dependencies]"; bad=1
+          fi
+          if awk '/^\[/{s=$0} /test-support/{print s}' crates/dd-act/Cargo.toml | grep -v "^\[dev-dependencies\]"; then
+            echo "::error::test-support in dd-act/Cargo.toml outside [dev-dependencies]"; bad=1
           fi
           # D-063 experiment: posted mouse messages only in act_msg.ps1.
           if git grep -nE "\bPostMessage[AW]?\b" "${ex[@]}" ':!tools/pc-helpers/act_msg.ps1'; then
@@ -175,6 +192,16 @@ jobs:
           for p in dd-app dd-data dd-save dd-memscan; do
             if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "test-profile-0"; then
               echo "::error::$p enables dd-save/test-profile-0 in a normal (non-dev) build"; exit 1
+            fi
+          done
+      # The fake-OS harness (dd-ui `test-support`) must not be in any shipped
+      # build either.
+      - name: test-support is not in the release feature set
+        shell: bash
+        run: |
+          for p in dd-app dd-data dd-save dd-memscan dd-act dd-ui; do
+            if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "test-support"; then
+              echo "::error::$p enables dd-ui/test-support in a normal (non-dev) build"; exit 1
             fi
           done
       # Windows is the product target: build the shipped exe and the verification tools.

@@ -25,6 +25,16 @@ jobs:
               echo "::error::$p enables dd-save/test-profile-0 in a normal (non-dev) build"; exit 1
             fi
           done
+      # The fake-OS harness (dd-ui `test-support`) must not be in any shipped
+      # build either.
+      - name: test-support is not in the release feature set
+        shell: bash
+        run: |
+          for p in dd-app dd-data dd-save dd-memscan dd-act dd-ui; do
+            if cargo tree --locked -p "$p" -e normal,features --target all | grep -q "test-support"; then
+              echo "::error::$p enables dd-ui/test-support in a normal (non-dev) build"; exit 1
+            fi
+          done
       - name: Build release binaries
         run: cargo build --release --locked -p dd-app -p dd-data -p dd-save
       - name: Package zip and checksums

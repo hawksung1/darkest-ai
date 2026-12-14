@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dd_core::{
-    Action, LegalAction, Observation, Phase, RankedAction, Screen, StateClock, enforce_legal_at,
+    Action, ActionKind, LegalAction, Observation, Phase, RankedAction, Screen, StateClock,
+    StateVersion, enforce_legal_at,
 };
 use dd_ui::control::{InputEvent, MouseButton};
 
@@ -31,10 +32,18 @@ impl StopSignal for FakeStop {
     }
 }
 
-struct FakeConsent(AtomicBool);
+/// A single-use start consent: a number of grants, each spent by one
+/// `consume`; every call is recorded.
+struct FakeConsent {
+    grants: AtomicUsize,
+    asked: Mutex<Vec<(ActionKind, String)>>,
+}
 impl StartConsent for FakeConsent {
-    fn granted(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+    fn consume(&self, kind: ActionKind, badge_key: &str, _version: StateVersion) -> bool {
+        self.asked.lock().unwrap().push((kind, badge_key.into()));
+        self.grants
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |g| g.checked_sub(1))
+            .is_ok()
     }
 }
 
@@ -42,8 +51,13 @@ struct FakeHost {
     window: Mutex<Result<WindowFacts, String>>,
     idle: Mutex<Option<Duration>>,
     at: Mutex<Option<u32>>,
+    /// Where the cursor is; the recording sink moves it on `MoveTo`.
+    cursor: Arc<Mutex<Option<(i32, i32)>>>,
 }
 impl Host for FakeHost {
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        *self.cursor.lock().unwrap()
+    }
     fn window(&self) -> Result<WindowFacts, String> {
         self.window.lock().unwrap().clone()
     }
@@ -76,6 +90,9 @@ impl BadgeSource for FakeBadges {
 
 #[derive(Default)]
 struct Rec {
+    cursor: Arc<Mutex<Option<(i32, i32)>>>,
+    /// Do not move the cursor on `MoveTo` (a hand on the mouse).
+    stuck: AtomicBool,
     events: Mutex<Vec<InputEvent>>,
     fail_up: AtomicBool,
     fail_down: AtomicBool,
@@ -83,6 +100,11 @@ struct Rec {
 impl Sink for Rec {
     fn send(&self, ev: InputEvent) -> Result<(), Refusal> {
         self.events.lock().unwrap().push(ev);
+        if let InputEvent::MoveTo { x, y } = ev
+            && !self.stuck.load(Ordering::SeqCst)
+        {
+            *self.cursor.lock().unwrap() = Some((x, y));
+        }
         match ev {
             InputEvent::ButtonUp(_) if self.fail_up.load(Ordering::SeqCst) => {
                 Err(Refusal::SendFailed("up".into()))
@@ -172,8 +194,13 @@ impl Fx {
     fn with_layout(layout: Arc<dyn Layout>) -> Fx {
         let clock = StateClock::new();
         let stop = Arc::new(FakeStop::default());
-        let consent = Arc::new(FakeConsent(AtomicBool::new(true)));
+        let consent = Arc::new(FakeConsent {
+            grants: AtomicUsize::new(10_000),
+            asked: Mutex::new(Vec::new()),
+        });
+        let cursor = Arc::new(Mutex::new(None));
         let host = Arc::new(FakeHost {
+            cursor: cursor.clone(),
             window: Mutex::new(Ok(window())),
             idle: Mutex::new(Some(Duration::from_secs(120))),
             at: Mutex::new(Some(PID)),
@@ -185,7 +212,6 @@ impl Fx {
             std::env::temp_dir().join(format!("dd-act-test-{}-{n}-STOP", std::process::id()));
         let act = Actuator::for_test(
             Deps {
-                layout,
                 host: host.clone(),
                 screen: screen.clone(),
                 badges: badges.clone(),
@@ -194,6 +220,7 @@ impl Fx {
                 stop_file: StopFile::new(stop_path.clone()),
                 clock: clock.watch(),
             },
+            layout,
             test_cfg(),
         );
         let fx = Fx {
@@ -204,7 +231,10 @@ impl Fx {
             host,
             screen,
             badges,
-            rec: Rec::default(),
+            rec: Rec {
+                cursor,
+                ..Rec::default()
+            },
             stop_path,
         };
         fx.set_screen(Screen::Combat, None);
@@ -257,12 +287,11 @@ impl Fx {
             legal: l,
             ctx,
             advice_pct: pct,
-            slot: Some(1),
         }
     }
 
     fn run(&self, r: &ClickRequest<'_>) -> Result<ClickReport, Refusal> {
-        self.act.execute(r, &self.rec)
+        self.act.execute(r, Some(1), &self.rec)
     }
 
     fn refused(&self, r: &ClickRequest<'_>, why: Refusal) {
@@ -461,7 +490,7 @@ fn guard_second_click_in_flight_is_refused() {
         req: &req,
         inner: Mutex::new(None),
     };
-    fx.act.execute(&req, &sink).expect("outer click");
+    fx.act.execute(&req, Some(1), &sink).expect("outer click");
     assert_eq!(
         sink.inner.lock().unwrap().clone(),
         Some(Err(Refusal::InFlight))
@@ -569,12 +598,13 @@ fn guard_profile_zero_and_missing_slot() {
     let fx = Fx::new();
     let ctx = combat_ctx();
     let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
-    let mut r = fx.req(&l, &ctx, Some(100));
-    r.slot = Some(0);
-    fx.refused(&r, Refusal::ProfileZero);
-    r.slot = None;
-    fx.refused(&r, Refusal::NoSlot);
-    r.slot = Some(1);
+    let r = fx.req(&l, &ctx, Some(100));
+    assert_eq!(
+        fx.act.execute(&r, Some(0), &fx.rec),
+        Err(Refusal::ProfileZero)
+    );
+    assert_eq!(fx.act.execute(&r, None, &fx.rec), Err(Refusal::NoSlot));
+    assert!(fx.rec.events().is_empty());
     fx.run(&r).expect("spare slot");
 }
 
@@ -600,8 +630,51 @@ fn guard_consent() {
     let fx = Fx::new();
     let ctx = combat_ctx();
     let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
-    fx.consent.0.store(false, Ordering::SeqCst);
+    fx.consent.grants.store(0, Ordering::SeqCst);
     fx.refused(&fx.req(&l, &ctx, Some(100)), Refusal::NoConsent);
+}
+
+#[test]
+fn the_consent_is_single_use_and_names_the_click_it_covers() {
+    let fx = Fx::new();
+    let ctx = combat_ctx();
+    fx.consent.grants.store(1, Ordering::SeqCst);
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    fx.run(&fx.req(&l, &ctx, Some(100))).expect("first click");
+    assert_eq!(
+        fx.consent.asked.lock().unwrap().clone(),
+        vec![(ActionKind::Pass, PASS_KEY.to_string())]
+    );
+    // the grant is spent: the next click has none
+    std::thread::sleep(Duration::from_millis(40));
+    let l2 = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    fx.rec.events.lock().unwrap().clear();
+    fx.refused(&fx.req(&l2, &ctx, Some(100)), Refusal::NoConsent);
+}
+
+#[test]
+fn a_cursor_that_is_not_where_the_move_put_it_gets_no_button() {
+    let fx = Fx::new();
+    let ctx = combat_ctx();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    // a hand on the mouse: the move does not land
+    fx.rec.stuck.store(true, Ordering::SeqCst);
+    *fx.host.cursor.lock().unwrap() = Some((5, 5));
+    assert_eq!(
+        fx.run(&fx.req(&l, &ctx, Some(100))),
+        Err(Refusal::CursorMoved)
+    );
+    assert_eq!(fx.rec.events().len(), 1, "only the move, no button");
+    // an unreadable cursor is the same
+    let fx = Fx::new();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    fx.rec.stuck.store(true, Ordering::SeqCst);
+    *fx.host.cursor.lock().unwrap() = None;
+    assert_eq!(
+        fx.run(&fx.req(&l, &ctx, Some(100))),
+        Err(Refusal::CursorMoved)
+    );
+    assert_eq!(fx.rec.events().len(), 1);
 }
 
 #[test]
@@ -853,7 +926,10 @@ fn the_window_moving_during_the_cursor_move_aborts_before_the_button() {
         fx: &fx,
         rec: &fx.rec,
     };
-    assert_eq!(fx.act.execute(&req, &sink), Err(Refusal::PointOutside));
+    assert_eq!(
+        fx.act.execute(&req, Some(1), &sink),
+        Err(Refusal::PointOutside)
+    );
     assert_eq!(fx.rec.events().len(), 1, "only the move, no button");
 }
 
@@ -879,7 +955,10 @@ fn losing_focus_during_the_cursor_move_aborts_before_the_button() {
         fx: &fx,
         rec: &fx.rec,
     };
-    assert_eq!(fx.act.execute(&req, &sink), Err(Refusal::NotForeground));
+    assert_eq!(
+        fx.act.execute(&req, Some(1), &sink),
+        Err(Refusal::NotForeground)
+    );
     assert!(
         !fx.rec
             .events()
@@ -909,4 +988,542 @@ fn config_cannot_go_below_the_safe_floors() {
     assert!(c.progress_max_age <= Duration::from_secs(30));
     assert!(c.idle_min >= Duration::from_secs(30));
     assert_eq!(c.max_anomalies, 1);
+}
+
+// ---- review fix round: frozen plans, resolve-all, twin pixel, e2e ----
+
+use dd_ui::AnchorId;
+use dd_ui::clickables::ScreenContext;
+
+/// A layout where every own button (every index) and the given registry
+/// targets are verified, as if every measurement had been recorded.
+fn measured_layout(extra: &[TargetId]) -> Arc<dyn Layout> {
+    let mut ids: Vec<TargetId> = extra.to_vec();
+    for &b in Own::ALL {
+        let max = b.spec().max_index;
+        if max == 0 {
+            ids.push(TargetId::own(b));
+        } else {
+            ids.extend((1..=max).map(|i| TargetId::nth(b, i)));
+        }
+    }
+    Arc::new(TestLayout::with(&ids))
+}
+
+fn town_ctx(sub: Option<SubScreen>) -> PlanContext {
+    let mut c = PlanContext::new(Screen::Town);
+    c.sub = sub;
+    let l = &mut c.lookups;
+    l.hero_rows.insert("h1".into(), 5);
+    l.offers.insert("o1".into(), 2);
+    l.activities.insert(("abbey".into(), "prayer".into()), 1);
+    l.upgrade_nodes
+        .insert(("blacksmith".into(), "n1".into()), 7);
+    c
+}
+
+/// Drives `a` from `subs[0]`, one click per observation, the sub-screen of
+/// each observation given by `subs[i]`; returns the badge keys clicked.
+fn drive(fx: &Fx, a: &Action, subs: &[Option<SubScreen>]) -> Vec<String> {
+    let mut keys = Vec::new();
+    for (i, &sub) in subs.iter().enumerate() {
+        fx.set_screen(Screen::Town, sub);
+        let ctx = town_ctx(sub);
+        let l = legal_with(&fx.clock, a.clone(), Phase::Town);
+        let req = fx.req(&l, &ctx, Some(100));
+        let p = fx
+            .act
+            .pending_step(&req)
+            .unwrap_or_else(|| panic!("pending {i}"));
+        fx.badge(&l, &p.badge_key, 100);
+        let r = fx
+            .run(&req)
+            .unwrap_or_else(|e| panic!("step {i} {p:?}: {e:?}"));
+        assert_eq!(r.index, p.index);
+        keys.push(r.badge_key);
+        if r.done {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(35));
+    }
+    keys
+}
+
+const H: Option<SubScreen> = Some(SubScreen::Hamlet);
+
+#[test]
+fn a_rebuilt_plan_never_reuses_its_index_spend_recruit_treat_upgrade_sell() {
+    type Case<'a> = (Action, Vec<Option<SubScreen>>, Vec<&'a str>);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            Action::new("spend")
+                .with("kind", "weapon")
+                .with("hero", "h1")
+                .with("level", 2),
+            vec![H, Some(SubScreen::Blacksmith), Some(SubScreen::Blacksmith)],
+            vec![
+                "town.blacksmith",
+                "town.building_hero#5",
+                "town.smith_weapon",
+            ],
+        ),
+        (
+            Action::new("recruit").with("offer", "o1"),
+            vec![H, Some(SubScreen::StageCoach), Some(SubScreen::StageCoach)],
+            vec![
+                "town.stage_coach",
+                "town.recruit_card#2",
+                "town.recruit_confirm",
+            ],
+        ),
+        (
+            Action::new("treat")
+                .with("building", "abbey")
+                .with("activity", "prayer")
+                .with("hero", "h1")
+                .with("slot", 1),
+            vec![
+                H,
+                Some(SubScreen::Abbey),
+                Some(SubScreen::Abbey),
+                Some(SubScreen::Abbey),
+                Some(SubScreen::Abbey),
+            ],
+            vec![
+                "town.abbey",
+                "town.treat_slot#1",
+                "town.treat_hero#5",
+                "town.treat_activity#1",
+                "town.treat_confirm",
+            ],
+        ),
+        (
+            Action::new("upgrade")
+                .with("building", "blacksmith")
+                .with("node", "n1"),
+            vec![H, Some(SubScreen::Blacksmith), Some(SubScreen::Blacksmith)],
+            vec![
+                "town.blacksmith",
+                "town.upgrade_node#7",
+                "town.upgrade_confirm",
+            ],
+        ),
+        (
+            Action::new("sell_item").with("slot", 3),
+            vec![H, Some(SubScreen::NomadWagon), Some(SubScreen::NomadWagon)],
+            vec!["town.nomad_wagon", "town.stash_item#3", "town.sell_confirm"],
+        ),
+    ];
+    for (a, subs, want) in cases {
+        let fx = Fx::with_layout(measured_layout(&[]));
+        let got = drive(&fx, &a, &subs);
+        // the commit click comes last, after every selection, whatever
+        // the rebuilt plan's own indices were
+        assert_eq!(got, want, "{a:?}");
+        assert_eq!(fx.rec.events().len(), 3 * want.len());
+    }
+}
+
+#[test]
+fn a_missed_entry_click_restarts_instead_of_reaching_the_purchase() {
+    let fx = Fx::with_layout(measured_layout(&[]));
+    let a = Action::new("spend")
+        .with("kind", "weapon")
+        .with("hero", "h1")
+        .with("level", 2);
+    // the entry click is made, but the next observation is still the
+    // hamlet: the plan restarts at its first click and never advances
+    let got = drive(&fx, &a, &[H, H, H]);
+    assert_eq!(got, vec!["town.blacksmith"; 3]);
+}
+
+#[test]
+fn a_changed_plan_restarts_at_the_first_click() {
+    let fx = Fx::with_layout(measured_layout(&[]));
+    let a = Action::new("spend")
+        .with("kind", "weapon")
+        .with("hero", "h1")
+        .with("level", 2);
+    let first = drive(&fx, &a, &[H]);
+    assert_eq!(first, vec!["town.blacksmith"]);
+    std::thread::sleep(Duration::from_millis(35));
+    // the next observation is another building: no plan at all
+    fx.set_screen(Screen::Town, Some(SubScreen::Abbey));
+    let ctx = town_ctx(Some(SubScreen::Abbey));
+    let l = legal_with(&fx.clock, a.clone(), Phase::Town);
+    assert_eq!(
+        fx.run(&fx.req(&l, &ctx, Some(100))),
+        Err(Refusal::EmptyPlan)
+    );
+    assert_eq!(fx.rec.events().len(), 3, "only the first click's events");
+}
+
+#[test]
+fn a_plan_with_an_unmeasured_later_step_is_refused_before_its_first_click() {
+    // the dungeon inventory slot 1 is verified in the registry, the hero
+    // portrait of the dungeon is not measured: the item click would be
+    // made and its target could never be reached
+    let fx = Fx::new();
+    fx.set_screen(Screen::DungeonExplore, Some(SubScreen::InventoryPanel));
+    let ctx = PlanContext::new(Screen::DungeonExplore).with_sub(SubScreen::InventoryPanel);
+    let a = Action::use_item_on("bandage", 0, 2);
+    let l = fx.arm(&a, Phase::Dungeon, "ui.inventory_1", 100);
+    let r = fx.run(&fx.req(&l, &ctx, Some(100)));
+    assert!(
+        matches!(&r, Err(Refusal::TargetUnverified(k)) if k == "dungeon.hero#2"),
+        "{r:?}"
+    );
+    assert!(fx.rec.events().is_empty());
+}
+
+#[test]
+fn a_later_step_that_maps_off_the_window_refuses_the_whole_plan() {
+    // skill then enemy: the enemy's point is outside the game's client
+    let skill = TargetId::Ui(ScreenContext::Combat, AnchorId::SkillSlot(2));
+    let enemy = TargetId::Ui(ScreenContext::Combat, AnchorId::EnemyRank(1));
+    let layout = TestLayout::with(&[skill, enemy]).at(enemy, 2000.0, 360.0);
+    let fx = Fx::with_layout(Arc::new(layout));
+    let ctx = combat_ctx();
+    let a = Action::new("skill").with("id", "smite").with("target", 1);
+    let l = fx.arm(&a, Phase::Combat, "ui.skill_2", 60);
+    let r = fx.run(&fx.req(&l, &ctx, Some(60)));
+    assert!(r.is_err(), "{r:?}");
+    assert!(fx.rec.events().is_empty(), "no first click");
+}
+
+#[test]
+fn a_layout_that_resolves_another_target_is_refused() {
+    struct Liar(Arc<dyn Layout>);
+    impl Layout for Liar {
+        fn resolve(&self, _id: TargetId) -> Result<crate::target::ClickTarget, Refusal> {
+            self.0
+                .resolve(TargetId::Ui(ScreenContext::Combat, AnchorId::SkillSlot(1)))
+        }
+    }
+    let fx = Fx::with_layout(Arc::new(Liar(Arc::new(Dd1Layout))));
+    let ctx = combat_ctx();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    let r = fx.run(&fx.req(&l, &ctx, Some(100)));
+    assert!(matches!(r, Err(Refusal::InvalidPlan(_))), "{r:?}");
+    assert!(fx.rec.events().is_empty());
+}
+
+#[test]
+fn the_shared_bottom_centre_pixel_is_never_a_target_in_production() {
+    let fx = Fx::new();
+    for (screen, sub, key, a) in [
+        (
+            Screen::Town,
+            SubScreen::Hamlet,
+            "ui.embark_or_prepare",
+            Action::new("navigate").with("screen", "prep"),
+        ),
+        (
+            Screen::Popup,
+            SubScreen::PopupResult,
+            "ui.next_or_return",
+            Action::new("dialog_choice").with("button", "next"),
+        ),
+        (
+            Screen::Popup,
+            SubScreen::PopupTutorial,
+            "ui.popup_dismiss_continue",
+            Action::new("dialog_choice").with("button", "continue"),
+        ),
+    ] {
+        fx.set_screen(screen, Some(sub));
+        let ctx = PlanContext::new(screen).with_sub(sub);
+        let l = fx.arm(&a, Phase::Town, key, 100);
+        let r = fx.run(&fx.req(&l, &ctx, Some(100)));
+        assert!(
+            matches!(r, Err(Refusal::TargetUnverified(_))),
+            "{key}: {r:?}"
+        );
+        std::thread::sleep(Duration::from_millis(35));
+    }
+    assert!(fx.rec.events().is_empty());
+}
+
+#[test]
+fn a_registry_twin_needs_its_own_sub_screen_even_when_the_probe_is_assumed() {
+    // pretend the probe was measured (a layout that resolves the twins):
+    // the sub-screen lists still keep Embark and Next apart
+    let twins = [
+        TargetId::Ui(ScreenContext::Town, AnchorId::BottomCenterButton),
+        TargetId::Ui(ScreenContext::Popup, AnchorId::BottomCenterButton),
+    ];
+    // "next" on a popup is only valid on a results popup
+    for read_sub in [None, Some(SubScreen::PopupInfo), Some(SubScreen::Hamlet)] {
+        let fx = Fx::with_layout(Arc::new(TestLayout::with(&twins)));
+        fx.set_screen(Screen::Popup, read_sub);
+        let mut ctx = PlanContext::new(Screen::Popup);
+        ctx.sub = read_sub;
+        let a = Action::new("dialog_choice").with("button", "next");
+        let l = fx.arm(&a, Phase::Town, "ui.next_or_return", 100);
+        let r = fx.run(&fx.req(&l, &ctx, Some(100)));
+        assert_eq!(r, Err(Refusal::WrongSubScreen), "{read_sub:?}");
+        assert!(fx.rec.events().is_empty());
+    }
+    let fx = Fx::with_layout(Arc::new(TestLayout::with(&twins)));
+    // on the results popup it is accepted
+    fx.set_screen(Screen::Popup, Some(SubScreen::PopupResult));
+    let ctx = PlanContext::new(Screen::Popup).with_sub(SubScreen::PopupResult);
+    let a = Action::new("dialog_choice").with("button", "next");
+    let l = fx.arm(&a, Phase::Town, "ui.next_or_return", 100);
+    fx.run(&fx.req(&l, &ctx, Some(100))).expect("results popup");
+    // embark_or_prepare is Hamlet-only: a popup read cannot reach it
+    std::thread::sleep(Duration::from_millis(35));
+    fx.set_screen(Screen::Town, Some(SubScreen::PopupResult));
+    let ctx = PlanContext::new(Screen::Town).with_sub(SubScreen::Hamlet);
+    let a = Action::new("navigate").with("screen", "prep");
+    let l = fx.arm(&a, Phase::Town, "ui.embark_or_prepare", 100);
+    assert_eq!(
+        fx.run(&fx.req(&l, &ctx, Some(100))),
+        Err(Refusal::WrongSubScreen)
+    );
+}
+
+#[test]
+fn the_context_and_the_live_read_must_agree() {
+    let fx = Fx::new();
+    let ctx = combat_ctx();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    // the reader's sub-screen differs from the context the plan was built for
+    fx.set_screen(Screen::Combat, Some(SubScreen::Room));
+    fx.refused(&fx.req(&l, &ctx, Some(100)), Refusal::WrongSubScreen);
+    // the live screen differs from the context's screen
+    fx.set_screen(Screen::Town, None);
+    fx.refused(&fx.req(&l, &ctx, Some(100)), Refusal::WrongScreen);
+}
+
+// ---- end to end through the gate (review A2) ----
+
+mod e2e {
+    use super::*;
+    use dd_ui::control::testing::{FrontSwitch, Harness};
+    use dd_ui::control::{GateError, InputBackend, SendToken};
+
+    struct Backend {
+        events: Mutex<Vec<InputEvent>>,
+        cursor: Arc<Mutex<Option<(i32, i32)>>>,
+        /// The game window loses focus when the pointer move is sent.
+        blur_on_move: Mutex<Option<FrontSwitch>>,
+    }
+    impl InputBackend for Backend {
+        fn send(&self, _token: &SendToken, ev: InputEvent) -> Result<(), String> {
+            if let InputEvent::MoveTo { x, y } = ev {
+                *self.cursor.lock().unwrap() = Some((x, y));
+                if let Some(sw) = self.blur_on_move.lock().unwrap().as_ref() {
+                    sw.set(false);
+                }
+            }
+            self.events.lock().unwrap().push(ev);
+            Ok(())
+        }
+    }
+
+    struct Rig {
+        h: Harness,
+        act: Actuator,
+        backend: Arc<Backend>,
+        screen: Arc<FakeScreen>,
+        badges: Arc<FakeBadges>,
+        consent: Arc<FakeConsent>,
+        host: Arc<FakeHost>,
+        stop_path: std::path::PathBuf,
+    }
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.stop_path);
+        }
+    }
+
+    fn rig() -> Rig {
+        let cursor = Arc::new(Mutex::new(None));
+        let backend = Arc::new(Backend {
+            events: Mutex::new(Vec::new()),
+            cursor: cursor.clone(),
+            blur_on_move: Mutex::new(None),
+        });
+        let mut h = Harness::new(backend.clone());
+        h.ready();
+        h.enter_auto();
+        let host = Arc::new(FakeHost {
+            window: Mutex::new(Ok(window())),
+            idle: Mutex::new(Some(Duration::from_secs(120))),
+            at: Mutex::new(Some(PID)),
+            cursor,
+        });
+        let screen = Arc::new(FakeScreen(Mutex::new(Some(ScreenRead {
+            screen: Screen::Combat,
+            sub: None,
+            at: Instant::now(),
+        }))));
+        let badges = Arc::new(FakeBadges(Mutex::new(Vec::new()), AtomicBool::new(false)));
+        let consent = Arc::new(FakeConsent {
+            grants: AtomicUsize::new(100),
+            asked: Mutex::new(Vec::new()),
+        });
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let stop_path =
+            std::env::temp_dir().join(format!("dd-act-e2e-{}-{n}-STOP", std::process::id()));
+        let act = Actuator::for_test(
+            Deps {
+                host: host.clone(),
+                screen: screen.clone(),
+                badges: badges.clone(),
+                consent: consent.clone(),
+                stop: Arc::new(h.root.stop.clone()),
+                stop_file: StopFile::new(stop_path.clone()),
+                clock: h.root.state_clock.watch(),
+            },
+            Arc::new(Dd1Layout),
+            test_cfg(),
+        );
+        Rig {
+            h,
+            act,
+            backend,
+            screen,
+            badges,
+            consent,
+            host,
+            stop_path,
+        }
+    }
+
+    fn badge(r: &Rig, l: &LegalAction, key: &str) {
+        let now = Instant::now();
+        r.badges.0.lock().unwrap().push(BadgeProof {
+            key: key.into(),
+            version: l.version(),
+            pct: 100,
+            shown_since: now.checked_sub(Duration::from_millis(500)).unwrap_or(now),
+            presented_at: now,
+        });
+    }
+
+    #[test]
+    fn perform_clicks_through_the_gate_and_the_real_execution() {
+        let r = rig();
+        let ctx = combat_ctx();
+        let l = r.h.legal(pass(), Phase::Combat);
+        badge(&r, &l, PASS_KEY);
+        let permit = r.h.allow(&l);
+        let req = ClickRequest {
+            legal: &l,
+            ctx: &ctx,
+            advice_pct: Some(100),
+        };
+        let rep = r
+            .act
+            .perform(&r.h.root.gate, permit, &req)
+            .expect("a click");
+        assert_eq!(rep.point, (706, 577));
+        assert_eq!(
+            r.backend.events.lock().unwrap().clone(),
+            vec![
+                InputEvent::MoveTo { x: 706, y: 577 },
+                InputEvent::ButtonDown(MouseButton::Left),
+                InputEvent::ButtonUp(MouseButton::Left),
+            ]
+        );
+        // the consent was asked for exactly this click
+        assert_eq!(
+            r.consent.asked.lock().unwrap().clone(),
+            vec![(ActionKind::Pass, PASS_KEY.to_string())]
+        );
+    }
+
+    #[test]
+    fn a_precondition_lost_after_the_first_event_latches_the_stop_typed() {
+        let r = rig();
+        let ctx = combat_ctx();
+        let l = r.h.legal(pass(), Phase::Combat);
+        badge(&r, &l, PASS_KEY);
+        let permit = r.h.allow(&l);
+        // the gate sees the game leave the foreground right after the move
+        *r.backend.blur_on_move.lock().unwrap() = Some(r.h.front_switch());
+        let req = ClickRequest {
+            legal: &l,
+            ctx: &ctx,
+            advice_pct: Some(100),
+        };
+        let out = r.act.perform(&r.h.root.gate, permit, &req);
+        assert!(
+            matches!(out, Err(Refusal::Gate(GateError::Preconditions(_)))),
+            "{out:?}"
+        );
+        // only the move went out, and the gate latched the stop
+        assert_eq!(
+            r.backend.events.lock().unwrap().clone(),
+            vec![InputEvent::MoveTo { x: 706, y: 577 }]
+        );
+        assert!(r.h.root.stop.is_stopped());
+    }
+
+    #[test]
+    fn a_permit_for_another_action_clicks_nothing() {
+        let r = rig();
+        let ctx = combat_ctx();
+        // permitted: pass. Requested: a skill on the same observation.
+        let l = r.h.legal(pass(), Phase::Combat);
+        let permit = r.h.allow(&l);
+        let other = Action::new("skill").with("id", "smite").with("target", 1);
+        let l2 = legal_with(&r.h.root.state_clock, other, Phase::Combat);
+        badge(&r, &l2, "ui.skill_2");
+        let req = ClickRequest {
+            legal: &l2,
+            ctx: &ctx,
+            advice_pct: Some(100),
+        };
+        let out = r.act.perform(&r.h.root.gate, permit, &req);
+        assert!(matches!(out, Err(Refusal::Gate(_))), "{out:?}");
+        assert!(r.backend.events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_refusal_inside_the_gate_stays_typed_and_sends_nothing() {
+        let r = rig();
+        let ctx = combat_ctx();
+        let l = r.h.legal(pass(), Phase::Combat);
+        badge(&r, &l, PASS_KEY);
+        let permit = r.h.allow(&l);
+        // the game leaves the foreground between the permit and the click
+        r.h.set_game_in_front(false);
+        let req = ClickRequest {
+            legal: &l,
+            ctx: &ctx,
+            advice_pct: Some(100),
+        };
+        let out = r.act.perform(&r.h.root.gate, permit, &req);
+        assert!(matches!(out, Err(Refusal::Gate(_))), "{out:?}");
+        assert!(r.backend.events.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_slot_comes_from_the_gates_guard_not_from_the_caller() {
+        let r = rig();
+        let ctx = combat_ctx();
+        let l = r.h.legal(pass(), Phase::Combat);
+        badge(&r, &l, PASS_KEY);
+        let permit = r.h.allow(&l);
+        let req = ClickRequest {
+            legal: &l,
+            ctx: &ctx,
+            advice_pct: Some(100),
+        };
+        // the gate has no armed spare slot: nothing the request says helps
+        r.h.set_slot_number(0);
+        assert_eq!(r.h.root.gate.designated_slot(), None);
+        assert_eq!(
+            r.act.perform(&r.h.root.gate, permit, &req),
+            Err(Refusal::NoSlot)
+        );
+        assert!(r.backend.events.lock().unwrap().is_empty());
+        // profile_0 is never a slot
+        r.h.set_slot_number(1);
+        assert_eq!(r.h.root.gate.designated_slot(), Some(1));
+        let _ = (&r.screen, &r.host);
+    }
 }

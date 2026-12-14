@@ -36,5 +36,10 @@ windows-sys = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[dev-dependencies]
+# The fake-OS safety root for the end-to-end test. Dev-dependency only: CI
+# fails if any other crate (or a shipped build) enables this feature.
+dd-ui = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

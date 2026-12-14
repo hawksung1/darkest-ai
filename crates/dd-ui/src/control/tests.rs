@@ -1436,7 +1436,7 @@ fn an_external_backend_gets_events_only_through_a_permitted_execution() {
 
     struct Ext(Arc<Recording>);
     impl InputBackend for Ext {
-        fn send(&self, ev: InputEvent) -> Result<(), String> {
+        fn send(&self, _token: &SendToken, ev: InputEvent) -> Result<(), String> {
             Backend::send(&*self.0, ev)
         }
     }

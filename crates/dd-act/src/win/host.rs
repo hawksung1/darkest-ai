@@ -15,8 +15,8 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GetAncestor, GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-    WindowFromPoint,
+    GA_ROOT, GetAncestor, GetClientRect, GetCursorPos, GetForegroundWindow,
+    GetWindowThreadProcessId, IsIconic, WindowFromPoint,
 };
 
 use super::input::virtual_screen;
@@ -150,5 +150,11 @@ impl Host for WinHost {
         // SAFETY: valid out pointer.
         unsafe { GetWindowThreadProcessId(w, &mut pid) };
         (pid != 0).then_some(pid)
+    }
+
+    fn cursor_pos(&self) -> Option<(i32, i32)> {
+        let mut p = POINT { x: 0, y: 0 };
+        // SAFETY: valid out pointer.
+        (unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y))
     }
 }

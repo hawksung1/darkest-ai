@@ -12,7 +12,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
-use dd_ui::control::{InputBackend, InputEvent, MouseButton, OUR_EXTRA_INFO_TAG};
+use dd_ui::control::{InputBackend, InputEvent, MouseButton, OUR_EXTRA_INFO_TAG, SendToken};
 
 use crate::geometry::{ScreenRect, normalize_absolute};
 
@@ -61,11 +61,18 @@ fn mouse(dx: i32, dy: i32, flags: u32) -> Result<(), String> {
 
 /// `SendInput` mouse backend; install with
 /// `SafetyRoot::install_with_backend`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SendInputBackend;
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SendInputBackend(());
+
+impl SendInputBackend {
+    /// Only `win::install` builds one, and hands it to the safety root.
+    pub(super) fn new() -> Self {
+        SendInputBackend(())
+    }
+}
 
 impl InputBackend for SendInputBackend {
-    fn send(&self, ev: InputEvent) -> Result<(), String> {
+    fn send(&self, _token: &SendToken, ev: InputEvent) -> Result<(), String> {
         match ev {
             InputEvent::MoveTo { x, y } => {
                 let vs = virtual_screen().ok_or("no virtual screen")?;

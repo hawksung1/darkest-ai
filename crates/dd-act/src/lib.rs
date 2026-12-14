@@ -27,6 +27,19 @@
 //! Nothing here sends input unless a `dd-app` wiring installs the backend
 //! with `SafetyRoot::install_with_backend`; no such wiring exists yet.
 
+/// The click path is sealed: the executing method and the sink are crate
+/// private, so a caller can only click through [`Actuator::perform`], which
+/// needs a gate `Permit`.
+///
+/// ```compile_fail,E0624
+/// fn bypass(a: &dd_act::Actuator, r: &dd_act::ClickRequest<'_>) {
+///     let _ = a.execute(r, Some(1), &());
+/// }
+/// ```
+///
+/// ```compile_fail,E0432
+/// use dd_act::Sink;
+/// ```
 pub mod actuator;
 pub mod error;
 pub mod geometry;
@@ -37,7 +50,7 @@ pub mod target;
 #[cfg(any(windows, feature = "win32-typecheck"))]
 pub mod win;
 
-pub use actuator::{Actuator, ClickReport, ClickRequest, Config, Deps, PendingStep, Sink};
+pub use actuator::{Actuator, ClickReport, ClickRequest, Config, Deps, PendingStep};
 pub use error::Refusal;
 pub use geometry::{ClientGeometry, ScreenRect, normalize_absolute};
 pub use host::{

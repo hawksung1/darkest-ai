@@ -105,9 +105,21 @@ pub(crate) trait Backend: Send + Sync {
 /// accepts one. CI limits implementations of this trait to `dd-ui` tests and `dd-act`.
 pub trait InputBackend: Send + Sync {
     /// Performs one event (a click is `MoveTo`, `ButtonDown`, `ButtonUp`).
-    /// Must refuse (return `Err`) anything it does not implement.
-    fn send(&self, ev: InputEvent) -> Result<(), String>;
+    /// Must refuse (return `Err`) anything it does not implement. The
+    /// token proves the call comes from [`Execution::send`] or the release
+    /// path of this module; nobody else can make one.
+    fn send(&self, token: &SendToken, ev: InputEvent) -> Result<(), String>;
 }
+
+/// Proof that an event comes through the gate. Only this module makes one
+/// (private field, private constructor), so no code outside `dd-ui` can
+/// call [`InputBackend::send`], even if it obtains a backend value.
+///
+/// ```compile_fail,E0423
+/// let _ = dd_ui::control::SendToken(());
+/// ```
+#[derive(Debug)]
+pub struct SendToken(());
 
 /// Adapter: the sealed internal trait over an external backend.
 pub(crate) struct External(pub(crate) Arc<dyn InputBackend>);
@@ -120,7 +132,7 @@ impl std::fmt::Debug for External {
 
 impl Backend for External {
     fn send(&self, ev: InputEvent) -> Result<(), String> {
-        self.0.send(ev)
+        self.0.send(&SendToken(()), ev)
     }
 }
 

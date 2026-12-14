@@ -7,12 +7,20 @@
 //! progress through a plan is kept here, bound to the action's identity and
 //! to an age limit.
 //!
-//! [`Actuator::execute`] contains every check of this crate and talks to
-//! the input only through a [`Sink`]; [`Actuator::perform`] is the thin
-//! wrapper that redeems a gate `Permit` and wires the sink to the gate's
-//! `Execution`, which re-checks the stop, the mode generation and the
-//! gate's own preconditions before every event and releases held input on
-//! every exit.
+//! `Actuator::execute` (crate-private) contains every check of this crate
+//! and talks to the input only through a `Sink`; [`Actuator::perform`] is
+//! the only public way to click: it redeems a gate `Permit`, takes the
+//! spare slot from the gate's own armed guard and wires the sink to the
+//! gate's `Execution`, which re-checks the stop, the mode generation and
+//! the gate's own preconditions before every event and releases held input
+//! on every exit.
+//!
+//! A plan is **frozen** when it starts: the target list is kept with the
+//! number of clicks done. A later observation continues it only when the
+//! plan rebuilt from that observation is exactly the rest of the frozen
+//! plan (or the same plan on a stationary sub-screen); anything else
+//! restarts at step 0, and the whole plan must be resolvable (every
+//! target verified and on the window) before its first click.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -26,8 +34,8 @@ use dd_ui::control::{
 use crate::error::Refusal;
 use crate::host::{BadgeSource, Host, ScreenProbe, StartConsent, StopFile, StopSignal};
 use crate::limits::{InFlight, RateLimiter};
-use crate::plan::{ClickPlan, PlanContext, build_plan};
-use crate::target::{ClickTarget, Layout};
+use crate::plan::{ClickPlan, PlanContext, build_plan, continues};
+use crate::target::{ClickTarget, Dd1Layout, Layout, TargetId};
 
 /// Timing and limits. [`Config::sanitized`] (applied by [`Actuator::new`])
 /// clamps every value to its safe range: a setting can only make the
@@ -92,7 +100,6 @@ impl Config {
 
 /// Inputs the Actuator depends on.
 pub struct Deps {
-    pub layout: Arc<dyn Layout>,
     pub host: Arc<dyn Host>,
     pub screen: Arc<dyn ScreenProbe>,
     pub badges: Arc<dyn BadgeSource>,
@@ -119,9 +126,6 @@ pub struct ClickRequest<'a> {
     /// The whole percent of the click as logged in the advice record; it
     /// must equal the number on the badge. `None` = no click.
     pub advice_pct: Option<u8>,
-    /// The profile number of the slot the advisor is bound to (spare slots
-    /// only); `None` or 0 = no click.
-    pub slot: Option<u8>,
 }
 
 /// The click the HUD must show a badge for before [`Actuator::perform`].
@@ -148,7 +152,7 @@ pub struct ClickReport {
 
 /// Where events go. The gate's `Execution` in production, a recorder in
 /// tests.
-pub trait Sink {
+pub(crate) trait Sink {
     fn send(&self, ev: InputEvent) -> Result<(), Refusal>;
 }
 
@@ -157,7 +161,7 @@ struct ExecSink<'a, 'g>(&'a Execution<'g>);
 impl Sink for ExecSink<'_, '_> {
     fn send(&self, ev: InputEvent) -> Result<(), Refusal> {
         self.0.send(ev).map_err(|e| match e {
-            ActuateError::Gate(g) => Refusal::Gate(format!("{g:?}")),
+            ActuateError::Gate(g) => Refusal::Gate(g),
             ActuateError::Failed(m) => Refusal::SendFailed(m),
         })
     }
@@ -167,6 +171,9 @@ impl Sink for ExecSink<'_, '_> {
 struct Progress {
     kind: String,
     params: std::collections::BTreeMap<String, dd_core::ParamValue>,
+    /// The whole plan as it was when it started.
+    frozen: Vec<TargetId>,
+    /// Clicks done (index of the next one in `frozen`).
     next: usize,
     at: Instant,
 }
@@ -184,6 +191,8 @@ struct State {
 /// The Actuator. Holds no OS handle and sends nothing by itself.
 pub struct Actuator {
     d: Deps,
+    /// The target source: the production layout, fixed. Only tests swap it.
+    layout: Arc<dyn Layout>,
     cfg: Config,
     rate: RateLimiter,
     flight: InFlight,
@@ -206,14 +215,16 @@ impl Actuator {
         let cfg = cfg.sanitized();
         Actuator::build(
             deps,
+            Arc::new(Dd1Layout),
             cfg.clone(),
             RateLimiter::new(cfg.min_interval, cfg.max_per_minute),
         )
     }
 
-    fn build(d: Deps, cfg: Config, rate: RateLimiter) -> Actuator {
+    fn build(d: Deps, layout: Arc<dyn Layout>, cfg: Config, rate: RateLimiter) -> Actuator {
         Actuator {
             d,
+            layout,
             cfg,
             rate,
             flight: InFlight::default(),
@@ -223,9 +234,9 @@ impl Actuator {
 
     /// Tests only: unclamped timing.
     #[cfg(test)]
-    pub(crate) fn for_test(d: Deps, cfg: Config) -> Actuator {
+    pub(crate) fn for_test(d: Deps, layout: Arc<dyn Layout>, cfg: Config) -> Actuator {
         let rate = RateLimiter::for_test(cfg.min_interval, cfg.max_per_minute);
-        Actuator::build(d, cfg, rate)
+        Actuator::build(d, layout, cfg, rate)
     }
 
     fn st(&self) -> std::sync::MutexGuard<'_, State> {
@@ -242,19 +253,27 @@ impl Actuator {
         build_plan(req.legal, req.ctx)
     }
 
-    fn step_index(&self, req: &ClickRequest<'_>, plan: &ClickPlan, now: Instant) -> usize {
+    /// The frozen plan and the index of the click to make now: the
+    /// started plan when the rebuilt `plan` continues it, else the rebuilt
+    /// plan from its first click.
+    fn pick(
+        &self,
+        req: &ClickRequest<'_>,
+        plan: &ClickPlan,
+        now: Instant,
+    ) -> (Vec<TargetId>, usize) {
         let a = req.legal.action();
-        match &self.st().progress {
-            Some(p)
-                if p.kind == a.kind
-                    && p.params == a.params
-                    && p.next < plan.steps().len()
-                    && now.saturating_duration_since(p.at) <= self.cfg.progress_max_age =>
-            {
-                p.next
-            }
-            _ => 0,
+        let rebuilt: Vec<TargetId> = plan.steps().iter().map(|s| s.target).collect();
+        if let Some(p) = &self.st().progress
+            && p.kind == a.kind
+            && p.params == a.params
+            && p.next < p.frozen.len()
+            && now.saturating_duration_since(p.at) <= self.cfg.progress_max_age
+            && continues(&p.frozen, p.next, &rebuilt, req.ctx.sub)
+        {
+            return (p.frozen.clone(), p.next);
         }
+        (rebuilt, 0)
     }
 
     /// The click whose badge must be on screen before it is sent. No side
@@ -264,16 +283,17 @@ impl Actuator {
         if plan.is_empty() {
             return None;
         }
-        let index = self.step_index(req, &plan, Instant::now());
+        let (frozen, index) = self.pick(req, &plan, Instant::now());
         Some(PendingStep {
             index,
-            total: plan.steps().len(),
-            badge_key: plan.steps()[index].target.badge_key(),
+            total: frozen.len(),
+            badge_key: frozen[index].badge_key(),
         })
     }
 
-    /// Checks that need no plan: stop, STOP file, consent, slot, version.
-    fn guards(&self, req: &ClickRequest<'_>) -> Result<(), Refusal> {
+    /// Checks that need no plan: stop, STOP file, slot, version. (The start
+    /// consent is spent separately, right before the first event.)
+    fn guards(&self, req: &ClickRequest<'_>, slot: Option<u8>) -> Result<(), Refusal> {
         if self.d.stop.is_stopped() {
             return Err(Refusal::Stopped);
         }
@@ -281,10 +301,7 @@ impl Actuator {
             self.d.stop.trigger();
             return Err(Refusal::StopFile);
         }
-        if !self.d.consent.granted() {
-            return Err(Refusal::NoConsent);
-        }
-        match req.slot {
+        match slot {
             None => return Err(Refusal::NoSlot),
             Some(0) => return Err(Refusal::ProfileZero),
             Some(_) => {}
@@ -299,16 +316,24 @@ impl Actuator {
         Ok(())
     }
 
-    /// The facts that must hold right before an event: the screen, the
-    /// window, the process, the point. Returns the screen pixel.
-    fn live(&self, target: &ClickTarget) -> Result<(i32, i32), Refusal> {
+    /// The facts that must hold right before an event: the screen and
+    /// sub-screen (the live read, the request's context and the target must
+    /// all agree), the window, the process, the point. `targets` are the
+    /// rest of the plan, the first being the click about to be made: every
+    /// one must map to a point on the window. Returns the screen pixel of
+    /// the first.
+    fn live(&self, req: &ClickRequest<'_>, targets: &[ClickTarget]) -> Result<(i32, i32), Refusal> {
+        let target = targets.first().ok_or(Refusal::EmptyPlan)?;
         let now = Instant::now();
         let read = self.d.screen.current().ok_or(Refusal::ScreenUnread)?;
         if read.at > now || now.duration_since(read.at) > SCREEN_MAX_AGE {
             return Err(Refusal::ScreenUnread);
         }
-        if read.screen != target.screen() {
+        if read.screen != req.ctx.screen || read.screen != target.screen() {
             return Err(Refusal::WrongScreen);
+        }
+        if read.sub != req.ctx.sub {
+            return Err(Refusal::WrongSubScreen);
         }
         if !target.subs().is_empty() {
             match read.sub {
@@ -334,10 +359,15 @@ impl Actuator {
                 Some(_) => {}
             }
         }
-        let (px, py) = w.geometry.to_screen(target.point())?;
-        if !w.virtual_screen.contains(px, py) {
-            return Err(Refusal::PointOutside);
+        let mut first = None;
+        for t in targets {
+            let (px, py) = w.geometry.to_screen(t.point())?;
+            if !w.virtual_screen.contains(px, py) {
+                return Err(Refusal::PointOutside);
+            }
+            first.get_or_insert((px, py));
         }
+        let (px, py) = first.ok_or(Refusal::EmptyPlan)?;
         if self.d.host.pid_at(px, py) != Some(w.pid) {
             return Err(Refusal::PointOutside);
         }
@@ -379,9 +409,16 @@ impl Actuator {
         }
     }
 
-    /// Every check, then one click through `sink`.
-    pub fn execute(&self, req: &ClickRequest<'_>, sink: &dyn Sink) -> Result<ClickReport, Refusal> {
-        let r = self.execute_inner(req, sink);
+    /// Every check, then one click through `sink`. Crate-private: the
+    /// public way to click is [`Actuator::perform`], which carries the
+    /// gate's permit.
+    pub(crate) fn execute(
+        &self,
+        req: &ClickRequest<'_>,
+        slot: Option<u8>,
+        sink: &dyn Sink,
+    ) -> Result<ClickReport, Refusal> {
+        let r = self.execute_inner(req, slot, sink);
         let mut s = self.st();
         match &r {
             Ok(_) => s.anomalies = 0,
@@ -407,33 +444,53 @@ impl Actuator {
     fn execute_inner(
         &self,
         req: &ClickRequest<'_>,
+        slot: Option<u8>,
         sink: &dyn Sink,
     ) -> Result<ClickReport, Refusal> {
         let _flight = self.flight.acquire().ok_or(Refusal::InFlight)?;
-        self.guards(req)?;
+        self.guards(req, slot)?;
         let plan = self.plan(req);
         if plan.is_empty() {
             return Err(Refusal::EmptyPlan);
         }
+        let kind = plan.kind().ok_or(Refusal::EmptyPlan)?;
         let now = Instant::now();
-        let total = plan.steps().len();
-        let index = self.step_index(req, &plan, now);
-        let step = plan.steps()[index];
-        let target = self.d.layout.resolve(step.target)?;
-        let key = step.target.badge_key();
+        let (frozen, index) = self.pick(req, &plan, now);
+        // Resolve the whole rest of the plan before the first click: a plan
+        // with a step that can never run is refused, not half done.
+        let mut targets = Vec::with_capacity(frozen.len() - index);
+        for &id in &frozen[index..] {
+            let t = self.layout.resolve(id)?;
+            if t.id() != id {
+                return Err(Refusal::InvalidPlan("layout resolved another target"));
+            }
+            targets.push(t);
+        }
+        let key = frozen[index].badge_key();
         // The screen and window checks come before the badge and user
         // checks so that a click aimed at the wrong place is never "almost
         // sent".
-        let (x, y) = self.live(&target)?;
+        let (x, y) = self.live(req, &targets)?;
         self.badge(&key, req, now)?;
         self.user_away(now)?;
         self.rate.check(now)?;
+        // The start consent is single use and covers exactly this click.
+        if !self.d.consent.consume(kind, &key, req.legal.version()) {
+            return Err(Refusal::NoConsent);
+        }
 
         sink.send(InputEvent::MoveTo { x, y })?;
+        // The cursor must be where the move put it: a hand on the mouse
+        // (or a missed move) means no button goes down.
+        if self.d.host.cursor_pos() != Some((x, y)) {
+            return Err(Refusal::CursorMoved);
+        }
         // Re-check right before the button goes down (the window may have
         // moved or lost focus during the move).
-        let again = self.guards(req).and_then(|()| self.live(&target));
-        match again {
+        match self
+            .guards(req, slot)
+            .and_then(|()| self.live(req, &targets))
+        {
             Ok(p) if p == (x, y) => {}
             Ok(_) => return Err(Refusal::PointOutside),
             Err(e) => return Err(e),
@@ -443,6 +500,7 @@ impl Actuator {
         let up = sink.send(InputEvent::ButtonUp(MouseButton::Left));
         let finished = Instant::now();
         self.rate.record(finished);
+        let total = frozen.len();
         {
             let mut s = self.st();
             s.last_ours = Some(finished);
@@ -450,6 +508,7 @@ impl Actuator {
             s.progress = (index + 1 < total).then(|| Progress {
                 kind: a.kind.clone(),
                 params: a.params.clone(),
+                frozen,
                 next: index + 1,
                 at: finished,
             });
@@ -465,33 +524,40 @@ impl Actuator {
     }
 
     /// The production entry: redeems the gate `permit` for `req.legal` and
-    /// sends one click through the gate's `Execution`. A refusal sends no
-    /// button event. A backend failure latches the gate's stop (the gate's
-    /// rule for any actuator failure) and releases held input.
+    /// sends one click through the gate's `Execution`. The spare slot is
+    /// the one the gate's own armed test-slot guard designates (nothing the
+    /// caller says). A refusal sends no button event. A backend failure
+    /// latches the gate's stop (the gate's rule for any actuator failure)
+    /// and releases held input; a gate error stays typed end to end so that
+    /// a lost precondition after the first event latches the stop too.
     pub fn perform(
         &self,
         gate: &Gate,
         permit: Permit,
         req: &ClickRequest<'_>,
     ) -> Result<ClickReport, Refusal> {
+        let slot = gate.designated_slot();
         // Cheap checks before the permit is spent.
-        self.guards(req)?;
+        self.guards(req, slot)?;
         let mut body = Body {
             act: self,
             req,
+            slot,
             out: None,
         };
         actuate(gate, &mut body, permit, req.legal).map_err(|e| match e {
-            ActuateError::Gate(g) => Refusal::Gate(format!("{g:?}")),
+            ActuateError::Gate(g) => Refusal::Gate(g),
             ActuateError::Failed(m) => Refusal::SendFailed(m),
         })?;
-        body.out.unwrap_or(Err(Refusal::Gate("no result".into())))
+        body.out
+            .unwrap_or(Err(Refusal::InvalidPlan("no result from the body")))
     }
 }
 
 struct Body<'a, 'r> {
     act: &'a Actuator,
     req: &'a ClickRequest<'r>,
+    slot: Option<u8>,
     out: Option<Result<ClickReport, Refusal>>,
 }
 
@@ -500,10 +566,10 @@ impl dd_ui::control::Actuator for Body<'_, '_> {
         if exec.action() != self.req.legal.action() {
             return Err(ActuateError::Gate(GateError::ActionMismatch));
         }
-        let r = self.act.execute(self.req, &ExecSink(exec));
+        let r = self.act.execute(self.req, self.slot, &ExecSink(exec));
         let hard = match &r {
             Err(Refusal::SendFailed(m)) => Some(ActuateError::Failed(m.clone())),
-            Err(Refusal::Gate(_)) => Some(ActuateError::Gate(GateError::Aborted)),
+            Err(Refusal::Gate(g)) => Some(ActuateError::Gate(g.clone())),
             _ => None,
         };
         self.out = Some(r);

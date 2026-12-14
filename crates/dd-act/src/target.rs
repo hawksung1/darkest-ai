@@ -30,9 +30,13 @@ pub enum Effect {
     /// Normal play inside the risk the ConfirmGate already accepts for the
     /// auto-eligible kinds (a combat attack, a pass, a step down a hallway).
     Play,
-    /// Spends or consumes something, removes a hero, leaves the dungeon or
-    /// makes a permanent choice. Only ever the **last** click of a plan,
-    /// and only in a plan whose kind the gate never runs unconfirmed.
+    /// Spends or consumes something (an item stack click and the camp
+    /// button included, conservatively), removes a hero, leaves the
+    /// dungeon or makes a permanent choice. A plan with such a click is
+    /// only of a kind the gate never runs without the user's confirm, so a
+    /// hardware confirm precedes every one of its clicks. (A Commit click
+    /// is not necessarily the last of its plan: an item click may come
+    /// before its hero target.)
     Commit,
 }
 
@@ -75,6 +79,10 @@ pub enum SubScreen {
     PopupChoice,
     PopupLoot,
     PopupInfo,
+    /// The tutorial/tip popup kind whose close X was measured (D-073).
+    PopupTutorial,
+    /// A results/return popup with the bottom-centre next/return button.
+    PopupResult,
 }
 
 /// A button of this crate's own inventory (everything not already in the
@@ -99,7 +107,6 @@ pub enum Own {
     PanelInventory,
     DungeonCamp,
     DungeonRetreat,
-    DungeonRetreatConfirm,
     LootItem,
     CampMeal,
     CampHero,
@@ -119,7 +126,6 @@ pub enum Own {
     TownRosterOpen,
     TownRosterHero,
     TownHeroDismiss,
-    TownDismissConfirm,
     TownTreatSlot,
     TownTreatHero,
     TownTreatActivity,
@@ -132,7 +138,6 @@ pub enum Own {
     TownSmithArmour,
     TownBuildingHero,
     TownGuildSkill,
-    TownSpendConfirm,
     TownStashItem,
     TownSellConfirm,
     PrepQuest,
@@ -205,7 +210,6 @@ impl Own {
         Own::PanelInventory,
         Own::DungeonCamp,
         Own::DungeonRetreat,
-        Own::DungeonRetreatConfirm,
         Own::LootItem,
         Own::CampMeal,
         Own::CampHero,
@@ -225,7 +229,6 @@ impl Own {
         Own::TownRosterOpen,
         Own::TownRosterHero,
         Own::TownHeroDismiss,
-        Own::TownDismissConfirm,
         Own::TownTreatSlot,
         Own::TownTreatHero,
         Own::TownTreatActivity,
@@ -238,7 +241,6 @@ impl Own {
         Own::TownSmithArmour,
         Own::TownBuildingHero,
         Own::TownGuildSkill,
-        Own::TownSpendConfirm,
         Own::TownStashItem,
         Own::TownSellConfirm,
         Own::PrepQuest,
@@ -343,7 +345,7 @@ impl Own {
             Own::DungeonCamp => sp(
                 "dungeon.camp",
                 D,
-                Play,
+                Commit,
                 0,
                 "M-ACT-7",
                 &[S::Hallway, S::Room],
@@ -355,14 +357,6 @@ impl Own {
                 0,
                 "M-ACT-6",
                 &[S::Hallway, S::Room, S::MapPanel],
-            ),
-            Own::DungeonRetreatConfirm => sp(
-                "dungeon.retreat_confirm",
-                Popup,
-                Commit,
-                0,
-                "M-ACT-6",
-                &[S::PopupConfirm],
             ),
             Own::LootItem => sp("loot.item", Popup, Play, 8, "M-ACT-4", &[S::PopupLoot]),
             Own::CampMeal => sp("camp.meal", Camp, Commit, 4, "M-ACT-7", &[S::CampMeal]),
@@ -458,14 +452,6 @@ impl Own {
                 "M-ACT-11",
                 &[S::HeroDetail],
             ),
-            Own::TownDismissConfirm => sp(
-                "town.dismiss_confirm",
-                Popup,
-                Commit,
-                0,
-                "M-ACT-11",
-                &[S::PopupConfirm],
-            ),
             Own::TownTreatSlot => sp("town.treat_slot", Town, Ui, 3, "M-ACT-9", TREAT_SUBS),
             Own::TownTreatHero => sp("town.treat_hero", Town, Ui, 24, "M-ACT-9", TREAT_SUBS),
             Own::TownTreatActivity => sp("town.treat_activity", Town, Ui, 4, "M-ACT-9", TREAT_SUBS),
@@ -529,14 +515,6 @@ impl Own {
                 &[S::Blacksmith, S::Guild],
             ),
             Own::TownGuildSkill => sp("town.guild_skill", Town, Commit, 7, "M-ACT-10", &[S::Guild]),
-            Own::TownSpendConfirm => sp(
-                "town.spend_confirm",
-                Town,
-                Commit,
-                0,
-                "M-ACT-10",
-                &[S::Blacksmith, S::Guild],
-            ),
             Own::TownStashItem => sp(
                 "town.stash_item",
                 Town,
@@ -678,11 +656,19 @@ impl TargetId {
         }
     }
 
+    /// The sub-screens the click is valid on (empty: the combat bar).
+    pub fn subs(&self) -> &'static [SubScreen] {
+        match *self {
+            TargetId::Ui(ctx, a) => ui_subs(ctx, a),
+            TargetId::Own(b, _) => b.spec().subs,
+        }
+    }
+
     /// The effect of clicking.
     pub fn effect(&self) -> Effect {
         match *self {
             TargetId::Own(b, _) => b.spec().effect,
-            TargetId::Ui(_, AnchorId::RetreatButton) => Effect::Commit,
+            TargetId::Ui(_, AnchorId::RetreatButton | AnchorId::InventorySlot(_)) => Effect::Commit,
             TargetId::Ui(_, AnchorId::SkillSlot(_))
             | TargetId::Ui(_, AnchorId::MoveButton)
             | TargetId::Ui(_, AnchorId::PassButton)
@@ -726,7 +712,7 @@ impl ClickTarget {
     }
 
     /// Sub-screens where the click is valid (empty = the coarse screen is
-    /// enough, legacy measured registry entries only).
+    /// enough: the combat bar only).
     pub fn subs(&self) -> &'static [SubScreen] {
         self.subs
     }
@@ -749,6 +735,46 @@ pub const WALK_MAP_TRANSFORM_CALIBRATED: bool = false;
 /// middle of it is not a button), so it is never a target.
 fn ui_clickable(id: AnchorId) -> bool {
     !matches!(id, AnchorId::MapPanel)
+}
+
+/// Whether a probe that tells the bottom-centre button's meaning apart has
+/// been measured (`M-ACT-3`): the pixel (640,672) is the Embark button on
+/// the preparation screen, the proceed button of a town stage, the "next"
+/// or "return" button of a results popup and the position of a tutorial
+/// popup's continue button. Until a recorded probe separates those, **no
+/// click on that pixel is ever sent** ([`AnchorId::BottomCenterButton`] and
+/// [`AnchorId::PopupDismissContinue`] are refused whatever their registry
+/// flag says). Flipping it needs the measurement and a review.
+pub const BOTTOM_CENTER_PROBE_MEASURED: bool = false;
+
+/// Whether the registry anchor is on the shared bottom-centre pixel.
+fn bottom_center(a: AnchorId) -> bool {
+    matches!(
+        a,
+        AnchorId::BottomCenterButton | AnchorId::PopupDismissContinue
+    )
+}
+
+/// The sub-screens a registry target is valid on. Empty only for the
+/// combat bar, where the coarse screen is the whole context. A twin
+/// pixel never gets an empty list.
+pub fn ui_subs(ctx: ScreenContext, a: AnchorId) -> &'static [SubScreen] {
+    use ScreenContext::*;
+    match (ctx, a) {
+        (Town, AnchorId::BottomCenterButton) => &[S::Hamlet],
+        (Popup, AnchorId::BottomCenterButton) => &[S::PopupResult],
+        (Popup, AnchorId::PopupDismissContinue | AnchorId::PopupDismissClose)
+        | (Popup, AnchorId::PopupClose) => &[S::PopupTutorial],
+        (Popup, AnchorId::LootTakeAll) => &[S::PopupLoot],
+        (DungeonExplore, AnchorId::InventorySlot(_)) => &[S::InventoryPanel],
+        (DungeonExplore, AnchorId::WalkMapTarget(_)) => &[S::MapPanel],
+        (DungeonExplore, AnchorId::TrinketSlot(_)) => &[S::InventoryPanel],
+        (Combat, AnchorId::InventorySlot(_)) => &[S::InventoryPanel],
+        (Combat, _) => &[],
+        // anything else a registry gains later is refused until it is
+        // given its sub-screens here
+        _ => &[],
+    }
 }
 
 fn ctx_screen(ctx: ScreenContext) -> Option<Screen> {
@@ -776,6 +802,13 @@ impl Layout for Dd1Layout {
                 if matches!(a, AnchorId::WalkMapTarget(_)) && !WALK_MAP_TRANSFORM_CALIBRATED {
                     return Err(Refusal::TargetUnverified(id.badge_key()));
                 }
+                if bottom_center(a) && !BOTTOM_CENTER_PROBE_MEASURED {
+                    return Err(Refusal::TargetUnverified(id.badge_key()));
+                }
+                let subs = ui_subs(ctx, a);
+                if subs.is_empty() && ctx != ScreenContext::Combat {
+                    return Err(Refusal::UnknownTarget);
+                }
                 let k = clickables::registry(ctx)
                     .into_iter()
                     .find(|k| k.id == a)
@@ -790,7 +823,7 @@ impl Layout for Dd1Layout {
                     cy: k.cy,
                     w: k.w,
                     h: k.h,
-                    subs: &[],
+                    subs,
                 })
             }
             TargetId::Own(b, index) => {
@@ -852,6 +885,24 @@ impl TestLayout {
 }
 
 #[cfg(test)]
+impl TestLayout {
+    /// `id` verified at `(cx, cy)` in addition to the existing entries.
+    pub(crate) fn at(mut self, id: TargetId, cx: f32, cy: f32) -> Self {
+        self.entries.retain(|(i, _)| *i != id);
+        self.entries.push((
+            id,
+            Placement {
+                cx,
+                cy,
+                w: 40.0,
+                h: 40.0,
+            },
+        ));
+        self
+    }
+}
+
+#[cfg(test)]
 impl Layout for TestLayout {
     fn resolve(&self, id: TargetId) -> Result<ClickTarget, Refusal> {
         let p = self
@@ -862,7 +913,10 @@ impl Layout for TestLayout {
             .ok_or_else(|| Refusal::TargetUnverified(id.badge_key()))?;
         let (screen, subs): (Screen, &'static [SubScreen]) = match id {
             TargetId::Own(b, _) => (b.spec().screen, b.spec().subs),
-            TargetId::Ui(ctx, _) => (ctx_screen(ctx).ok_or(Refusal::UnknownTarget)?, &[]),
+            TargetId::Ui(ctx, a) => (
+                ctx_screen(ctx).ok_or(Refusal::UnknownTarget)?,
+                ui_subs(ctx, a),
+            ),
         };
         Ok(ClickTarget {
             id,
@@ -1051,5 +1105,94 @@ mod tests {
         );
         assert_eq!(TargetId::own(Own::Door).badge_key(), "dungeon.door");
         assert_eq!(TargetId::nth(Own::CampMeal, 3).badge_key(), "camp.meal#3");
+    }
+
+    #[test]
+    fn consuming_clicks_are_commit_so_they_never_run_unconfirmed() {
+        use ScreenContext::*;
+        // an item stack click uses the item, the camp button spends the
+        // camp's supplies, a camp skill spends the camp's time (review B5)
+        for ctx in [Combat, DungeonExplore] {
+            for n in 1..=16 {
+                assert_eq!(
+                    TargetId::Ui(ctx, AnchorId::InventorySlot(n)).effect(),
+                    Effect::Commit
+                );
+            }
+        }
+        assert_eq!(TargetId::own(Own::DungeonCamp).effect(), Effect::Commit);
+        assert_eq!(TargetId::nth(Own::CampSkill, 1).effect(), Effect::Commit);
+        assert_eq!(TargetId::own(Own::DungeonRetreat).effect(), Effect::Commit);
+        assert_eq!(
+            TargetId::Ui(Combat, AnchorId::RetreatButton).effect(),
+            Effect::Commit
+        );
+        // the clicks of the auto-eligible kinds stay play / ui
+        for id in [
+            AnchorId::SkillSlot(1),
+            AnchorId::MoveButton,
+            AnchorId::PassButton,
+            AnchorId::EnemyRank(1),
+        ] {
+            assert_eq!(TargetId::Ui(Combat, id).effect(), Effect::Play);
+        }
+    }
+
+    #[test]
+    fn every_registry_target_outside_combat_names_its_sub_screens() {
+        use ScreenContext::*;
+        for ctx in [DungeonExplore, Popup, Town] {
+            for k in clickables::registry(ctx) {
+                if !ui_clickable(k.id) {
+                    continue;
+                }
+                assert!(
+                    !ui_subs(ctx, k.id).is_empty(),
+                    "{} has no sub-screen list",
+                    k.name
+                );
+            }
+        }
+        // the twins of the shared pixel are told apart by sub-screen
+        let town = ui_subs(Town, AnchorId::BottomCenterButton);
+        let popup = ui_subs(Popup, AnchorId::BottomCenterButton);
+        let cont = ui_subs(Popup, AnchorId::PopupDismissContinue);
+        for (a, b) in [(town, popup), (town, cont), (popup, cont)] {
+            assert!(a.iter().all(|s| !b.contains(s)), "{a:?} / {b:?}");
+        }
+    }
+
+    #[test]
+    fn the_shared_pixel_stays_refused_until_a_probe_is_recorded() {
+        // Flipping BOTTOM_CENTER_PROBE_MEASURED needs the M-ACT-3 probe and
+        // a review; this test must change with it.
+        const { assert!(!BOTTOM_CENTER_PROBE_MEASURED) };
+        for (ctx, id) in [
+            (ScreenContext::Town, AnchorId::BottomCenterButton),
+            (ScreenContext::Popup, AnchorId::BottomCenterButton),
+            (ScreenContext::Popup, AnchorId::PopupDismissContinue),
+        ] {
+            assert!(
+                matches!(
+                    Dd1Layout.resolve(TargetId::Ui(ctx, id)),
+                    Err(Refusal::TargetUnverified(_))
+                ),
+                "{ctx:?} {id:?}"
+            );
+        }
+        // the one measured popup button is available, with its sub-screen
+        let t = Dd1Layout
+            .resolve(TargetId::Ui(
+                ScreenContext::Popup,
+                AnchorId::PopupDismissClose,
+            ))
+            .expect("measured");
+        assert_eq!(t.subs(), &[SubScreen::PopupTutorial]);
+    }
+
+    #[test]
+    fn a_target_knows_its_own_id_and_the_layout_returns_what_was_asked() {
+        let id = TargetId::Ui(ScreenContext::Combat, AnchorId::PassButton);
+        assert_eq!(Dd1Layout.resolve(id).expect("pass").id(), id);
     }
 }

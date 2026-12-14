@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use dd_core::{Screen, StateVersion};
+use dd_core::{ActionKind, Screen, StateVersion};
 
 use crate::geometry::{ClientGeometry, ScreenRect};
 use crate::target::SubScreen;
@@ -40,6 +40,8 @@ pub trait Host: Send + Sync {
     fn user_idle(&self) -> Option<Duration>;
     /// The process owning the top-level window under screen point `(x, y)`.
     fn pid_at(&self, x: i32, y: i32) -> Option<u32>;
+    /// Where the cursor is now (screen pixels), `None` when unreadable.
+    fn cursor_pos(&self) -> Option<(i32, i32)>;
 }
 
 /// What the screen reader recognized.
@@ -81,10 +83,17 @@ pub trait BadgeSource: Send + Sync {
 /// The F10-start consent (D-081). Implemented by the F10 start handler of
 /// `feature/f10-start`; this crate only asks. Default for any build that
 /// does not wire it is [`NoConsent`].
+///
+/// The consent is **single use**: it is spent by the click it covers (the
+/// grant of the first-contact click of one press: bound to a click kind,
+/// the badge of the target and the observation, and expiring on its own
+/// TTL). A second click needs a second grant.
 pub trait StartConsent: Send + Sync {
-    /// Whether the user has given the start consent that is still valid
-    /// (not revoked by a stop, a slot change or a restart).
-    fn granted(&self) -> bool;
+    /// Spends the grant for a click of `kind` on the target whose badge key
+    /// is `badge_key`, in observation `version`. `false` = no valid grant
+    /// (none, spent, expired, for another kind or target, or revoked by a
+    /// stop, a slot change or a restart); the click must not be sent.
+    fn consume(&self, kind: ActionKind, badge_key: &str, version: StateVersion) -> bool;
 }
 
 /// Never granted.
@@ -92,7 +101,7 @@ pub trait StartConsent: Send + Sync {
 pub struct NoConsent;
 
 impl StartConsent for NoConsent {
-    fn granted(&self) -> bool {
+    fn consume(&self, _kind: ActionKind, _badge_key: &str, _version: StateVersion) -> bool {
         false
     }
 }
@@ -173,6 +182,15 @@ pub fn image_matches(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_consent_is_never_granted() {
+        let clock = dd_core::StateClock::new();
+        let v = clock.observe();
+        for kind in [ActionKind::Pass, ActionKind::Skill, ActionKind::Embark] {
+            assert!(!NoConsent.consume(kind, "ui.pass", v));
+        }
+    }
 
     #[test]
     fn only_the_games_image_in_its_folder_matches() {

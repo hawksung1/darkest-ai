@@ -11,7 +11,9 @@
 //! **empty plan = no click**.
 //!
 //! Invariants checked by [`ClickPlan::validate`] on every plan:
-//! - at most [`MAX_STEPS`] clicks, the first on the screen the context says;
+//! - at most [`MAX_STEPS`] clicks, **all** on the screen the context says
+//!   (a plan never spans screens: each observation rebuilds the plan, so a
+//!   click on another screen could never be the next one safely);
 //! - a plan with a `Commit` click is of a kind that no phase runs without
 //!   the user's confirm (`ActionKind::auto_eligible` is false everywhere);
 //! - a plan of an auto-eligible kind (combat skill, move, pass) has only
@@ -72,10 +74,10 @@ impl ClickPlan {
         }
         let phases = [Phase::Town, Phase::Dungeon, Phase::Combat];
         let auto = phases.iter().any(|&p| kind.auto_eligible(p));
-        for (i, s) in self.steps.iter().enumerate() {
+        for s in &self.steps {
             let sc = s.target.screen().ok_or("target without a screen")?;
-            if i == 0 && sc != screen {
-                return Err("first click is not on the current screen");
+            if sc != screen {
+                return Err("a click is not on the current screen (a plan never spans screens)");
             }
             let effect = s.target.effect();
             if effect == Effect::Commit && auto {
@@ -140,6 +142,10 @@ pub struct Lookups {
     pub offers: BTreeMap<String, u8>,
     /// (hero id, guild skill id) -> guild skill position.
     pub guild_skills: BTreeMap<(String, String), u8>,
+    /// The hero whose detail page is open (`SubScreen::HeroDetail`), `None`
+    /// when unread. A dismissal continues from the detail page only for
+    /// the hero named here.
+    pub detail_hero: Option<String>,
 }
 
 /// What the screen reader says right now, for building a plan.
@@ -302,6 +308,62 @@ fn enter(ctx: &PlanContext, b: (Own, SubScreen)) -> Result<Option<TargetId>, Why
     }
 }
 
+/// Whether a rebuilt plan continues a started one: `frozen` is the whole
+/// plan as it began, `next` the clicks done, `rebuilt` the plan the current
+/// observation gives and `sub` its sub-screen. True when
+/// - the rebuilt plan is exactly the rest of the frozen one (the screen
+///   moved on and the plan shrank accordingly), or
+/// - it is the frozen plan without its leading entry click and every click
+///   is valid on the sub-screen we are on (a stationary plan: the screen
+///   does not change between its clicks, e.g. skill then target, or a
+///   hero pick then a purchase inside a building), or the frozen plan
+///   itself on such a sub-screen (the entry was not needed).
+///
+/// Anything else restarts at the first click: an index into the rebuilt
+/// plan is never reused.
+pub(crate) fn continues(
+    frozen: &[TargetId],
+    next: usize,
+    rebuilt: &[TargetId],
+    sub: Option<SubScreen>,
+) -> bool {
+    if next == 0 || next >= frozen.len() {
+        return false;
+    }
+    if rebuilt == &frozen[next..] {
+        return true;
+    }
+    let entry = usize::from(frozen.first().is_some_and(|t| is_entry(*t)));
+    let stationary = |plan: &[TargetId]| {
+        plan.iter().all(|t| {
+            let subs = t.subs();
+            subs.is_empty() || sub.is_some_and(|s| subs.contains(&s))
+        })
+    };
+    (rebuilt == frozen || (entry == 1 && next >= 1 && rebuilt == &frozen[1..]))
+        && stationary(rebuilt)
+}
+
+/// A click that only enters a building or the roster from the hamlet.
+fn is_entry(t: TargetId) -> bool {
+    matches!(
+        t,
+        TargetId::Own(
+            Own::TownAbbey
+                | Own::TownTavern
+                | Own::TownSanitarium
+                | Own::TownBlacksmith
+                | Own::TownGuild
+                | Own::TownNomadWagon
+                | Own::TownStageCoach
+                | Own::TownSurvivalist
+                | Own::TownGraveyard
+                | Own::TownRosterOpen,
+            _
+        )
+    )
+}
+
 fn steps_for(kind: ActionKind, a: &Action, ctx: &PlanContext) -> Result<Vec<TargetId>, Why> {
     use ActionKind as K;
     let l = &ctx.lookups;
@@ -417,10 +479,12 @@ fn steps_for(kind: ActionKind, a: &Action, ctx: &PlanContext) -> Result<Vec<Targ
             v.push(TargetId::own(Own::DungeonCamp));
         }
         K::Abandon => {
+            // Only the retreat button. The game's "really leave?" dialog is
+            // a popup: it is answered by its own `dialog_choice yes`
+            // action, with its own confirm (a plan never spans screens).
             need(ctx, &[Screen::DungeonExplore])?;
             P::new(a, &[])?;
             v.push(TargetId::own(Own::DungeonRetreat));
-            v.push(TargetId::own(Own::DungeonRetreatConfirm));
         }
         K::EnterBoss => {
             need(ctx, &[Screen::DungeonExplore])?;
@@ -546,11 +610,17 @@ fn steps_for(kind: ActionKind, a: &Action, ctx: &PlanContext) -> Result<Vec<Targ
             match ctx.sub {
                 Some(SubScreen::Hamlet) => v.push(TargetId::own(Own::TownRosterOpen)),
                 Some(SubScreen::Roster) => {}
-                _ => return Err("start from the hamlet or the roster"),
+                // the open detail page is that hero's: only the button is left
+                Some(SubScreen::HeroDetail) if l.detail_hero.as_deref() == Some(p.s("hero")?) => {
+                    v.push(TargetId::own(Own::TownHeroDismiss));
+                    return Ok(v);
+                }
+                _ => return Err("start from the hamlet, the roster or that hero's page"),
             }
             v.push(TargetId::nth(Own::TownRosterHero, idx(i64::from(row), 24)?));
+            // The "really dismiss?" dialog is a popup, answered by its own
+            // `dialog_choice yes` action (a plan never spans screens).
             v.push(TargetId::own(Own::TownHeroDismiss));
-            v.push(TargetId::own(Own::TownDismissConfirm));
         }
         K::Treat => {
             need(ctx, &[Screen::Town])?;
@@ -621,6 +691,7 @@ fn steps_for(kind: ActionKind, a: &Action, ctx: &PlanContext) -> Result<Vec<Targ
                     idx(p.i("level")?, 5)?;
                     v.extend(enter(ctx, building("blacksmith")?)?);
                     v.push(TargetId::nth(Own::TownBuildingHero, row));
+                    // the purchase button is the commit (no second dialog)
                     v.push(TargetId::own(if k == "weapon" {
                         Own::TownSmithWeapon
                     } else {
@@ -638,7 +709,6 @@ fn steps_for(kind: ActionKind, a: &Action, ctx: &PlanContext) -> Result<Vec<Targ
                 }
                 _ => return Err("unknown purchase kind"),
             }
-            v.push(TargetId::own(Own::TownSpendConfirm));
         }
         K::SellItem => {
             need(ctx, &[Screen::Town])?;
@@ -722,6 +792,8 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::legal;
     use super::*;
+
+    const H: Option<SubScreen> = Some(SubScreen::Hamlet);
 
     fn combat_ctx() -> PlanContext {
         let mut c = PlanContext::new(Screen::Combat);
@@ -895,10 +967,7 @@ mod tests {
         );
         assert_eq!(
             d(Action::new("abandon")),
-            Ok(vec![
-                TargetId::own(Own::DungeonRetreat),
-                TargetId::own(Own::DungeonRetreatConfirm)
-            ])
+            Ok(vec![TargetId::own(Own::DungeonRetreat)])
         );
         assert_eq!(
             d(Action::new("enter_boss")),
@@ -1068,8 +1137,7 @@ mod tests {
             Ok(vec![
                 TargetId::own(Own::TownRosterOpen),
                 TargetId::nth(Own::TownRosterHero, 5),
-                TargetId::own(Own::TownHeroDismiss),
-                TargetId::own(Own::TownDismissConfirm)
+                TargetId::own(Own::TownHeroDismiss)
             ])
         );
         assert_eq!(
@@ -1083,8 +1151,7 @@ mod tests {
             Ok(vec![
                 TargetId::own(Own::TownBlacksmith),
                 TargetId::nth(Own::TownBuildingHero, 5),
-                TargetId::own(Own::TownSmithWeapon),
-                TargetId::own(Own::TownSpendConfirm)
+                TargetId::own(Own::TownSmithWeapon)
             ])
         );
         assert!(
@@ -1370,5 +1437,73 @@ mod tests {
         // a commit click is fine in a confirm-only kind
         let p = raw(ActionKind::Treat, &[ui, commit]);
         assert!(p.validate(Screen::Town).is_ok());
+    }
+
+    #[test]
+    fn a_plan_never_spans_screens() {
+        // a later click on another screen is rejected (review B2: each
+        // observation rebuilds the plan from its own screen)
+        let p = raw(
+            ActionKind::Abandon,
+            &[
+                TargetId::own(Own::DungeonRetreat),
+                TargetId::own(Own::PopupConfirmYes),
+            ],
+        );
+        assert!(p.validate(Screen::DungeonExplore).is_err());
+        // the two confirm dialogs are separate actions
+        let ctx = PlanContext::new(Screen::DungeonExplore).with_sub(SubScreen::Hallway);
+        let (l, _c) = legal(Action::new("abandon"), Phase::Dungeon);
+        assert_eq!(try_build(&l, &ctx).map(|p| p.steps().len()), Ok(1));
+    }
+
+    #[test]
+    fn dismissal_continues_from_the_hero_page_only_for_that_hero() {
+        let mut ctx = PlanContext::new(Screen::Town).with_sub(SubScreen::HeroDetail);
+        ctx.lookups.hero_rows.insert("h1".into(), 5);
+        let a = Action::new("dismiss_hero").with("hero", "h1");
+        // reader did not say whose page it is: no plan
+        assert!(plan(a.clone(), Phase::Town, &ctx).is_err());
+        ctx.lookups.detail_hero = Some("h2".into());
+        assert!(plan(a.clone(), Phase::Town, &ctx).is_err());
+        ctx.lookups.detail_hero = Some("h1".into());
+        assert_eq!(
+            plan(a, Phase::Town, &ctx),
+            Ok(vec![TargetId::own(Own::TownHeroDismiss)])
+        );
+    }
+
+    #[test]
+    fn continuation_needs_the_rest_of_the_frozen_plan_or_a_stationary_screen() {
+        let bs = Some(SubScreen::Blacksmith);
+        let f = vec![
+            TargetId::own(Own::TownBlacksmith),
+            TargetId::nth(Own::TownBuildingHero, 5),
+            TargetId::own(Own::TownSmithWeapon),
+        ];
+        // never at the start (nothing is frozen yet) or past the end
+        assert!(!continues(&f, 0, &f, H));
+        assert!(!continues(&f, 3, &f[3..], bs));
+        // the screen moved on: the rebuilt plan is the rest
+        assert!(continues(&f, 1, &f[1..], bs));
+        assert!(continues(&f, 2, &f[2..], bs));
+        // stationary inside the building: the plan without its entry
+        assert!(continues(&f, 2, &f[1..], bs));
+        // not stationary (the entry click missed: still the hamlet)
+        assert!(!continues(&f, 1, &f, H));
+        // a plan that is neither the rest nor the frozen one
+        let other = vec![TargetId::nth(Own::TownBuildingHero, 6), f[2]];
+        assert!(!continues(&f, 1, &other, bs));
+        assert!(!continues(&f, 2, &[], bs));
+        // unread sub-screen is never stationary for an own button
+        assert!(!continues(&f, 2, &f[1..], None));
+        // the combat bar has no sub-screens: skill then target
+        let c = vec![
+            combat(AnchorId::SkillSlot(2)),
+            combat(AnchorId::EnemyRank(1)),
+        ];
+        assert!(continues(&c, 1, &c, None));
+        assert!(continues(&c, 1, &c[1..], None));
+        assert!(!continues(&c, 1, &c[..1], None));
     }
 }
