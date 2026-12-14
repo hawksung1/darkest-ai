@@ -57,8 +57,7 @@ pub struct SimStamp {
     pub kernel: KernelStamp,
 }
 
-/// Version string of the expedition layer behind P(clear dungeon).
-pub const EXPED_MODEL_VERSION: &str = "exped-sim-v0";
+pub use crate::exped::sim::EXPED_MODEL_VERSION;
 
 // ---------------------------------------------------------------------------
 // P(clear dungeon)
@@ -330,6 +329,29 @@ pub fn headline_text(h: &Headline) -> HeadlineText {
     }
 }
 
+/// The note that must travel with a P(clear game) text: the model is
+/// partial, so the number is about the model, not the game.
+pub fn game_partial_note(rep: &GameReport) -> HeadlineText {
+    HeadlineText {
+        key: "plan-headline-clear-game-partial",
+        english: format!(
+            "partial model: economy/hero growth/Heart not modelled (omitted: {})",
+            rep.omitted.join(", ")
+        ),
+    }
+}
+
+/// The text of a P(clear game) report: the headline text followed by the
+/// partial-model note, so the percent never appears without it.
+pub fn game_text(rep: &GameReport) -> HeadlineText {
+    let h = headline_text(&rep.headline);
+    let note = game_partial_note(rep);
+    HeadlineText {
+        key: kind_key(HeadlineKind::ClearGame),
+        english: format!("{}; {}", h.english, note.english),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,7 +459,8 @@ mod tests {
                     supplies: supplies(torches),
                     party_size: 4,
                     weeks: 1,
-                    boss: i == 2,
+                    boss: false,
+                    is_final: i == 2,
                 })
                 .collect(),
         }
@@ -473,7 +496,22 @@ mod tests {
         );
         assert_eq!(headline_text(&g.headline).english, "n/a: no simulation yet");
         assert!(g.stamp.is_none());
-        assert_eq!(g.omitted, ["economy", "hero_growth", "final_fight"]);
+        assert_eq!(
+            g.omitted,
+            [
+                "economy",
+                "hero_growth",
+                "final_fight",
+                "town_time",
+                "same_week_dispatch",
+                "dungeon_rerun"
+            ]
+        );
+        assert!(
+            game_text(&g)
+                .english
+                .contains("partial model: economy/hero growth/Heart not modelled")
+        );
 
         // A simulation without a spec: missing input, not a number.
         let kernel = demo::table();

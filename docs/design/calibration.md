@@ -21,10 +21,10 @@ Inputs with no confirmed save field are `Option` and `None` is n/a: the week cou
 
 ## 2. What the campaign model leaves out (read before trusting any value)
 
-`campaign_sim::LEDGER` is the source of truth; a test checks it. Three mechanics are **omitted** without an n/a, so a P(clear game) from this model is a statement about a simplified world:
+`campaign_sim::LEDGER` is the source of truth; a test checks it. Six mechanics are **omitted** without an n/a (the first three below, then three optimistic shortcuts: free idle weeks and repeated treatment visits, treated heroes sent the same week, and heroes rerunning Darkest Dungeon stages with no 'Never Again' restriction or stress reset; all three bias the clear rate upward), so a P(clear game) from this model is a statement about a simplified world:
 - **Economy**: no gold, heirlooms, prices or upgrades; supplies and recruits are free (bias: optimistic).
 - **Hero growth**: no levels, equipment, trinkets, quirks or diseases (bias: unknown).
-- **The final fight**: the Heart's instant kills at 2/3 and 1/3 HP [wiki] are not modelled (bias: optimistic). A real boss step is `Unsupported` in the expedition simulator, so a ladder with real boss steps is n/a until A7b-A7e.
+- **The final fight**: the Heart's instant kills at 2/3 and 1/3 HP [wiki] are not modelled (bias: optimistic). A stage flagged `boss` without a boss step, or a ladder whose last stage is not marked final, is `Unsupported` (the flag alone would be a guess). A real boss step is `Unsupported` in the expedition simulator, so a ladder with real boss steps is n/a until A7b-A7e.
 The rest is approximated and tagged (dead heroes drawn uniformly from the party, survivors get the mean stress, HP full at each embark, one week per expedition [unverified], the stage list supplied by the caller because prerequisites are unknown). Until the omitted rows are modelled, calibration (section 4, steps 4-6) cannot succeed for P(clear game); that is a finding, not a failure of the plan.
 
 ## 3. What can be done offline now (steps 1 to 4)
@@ -55,11 +55,11 @@ The rest is approximated and tagged (dead heroes drawn uniformly from the party,
 
 ## 5. Town A/B on the campaign plan (A5 acceptance 3)
 
-The comparison "rules-only town vs planner town" is `campaign_sim::compare`: both arms run the same seeds (the expedition dice depend only on the seed and the week, so a policy difference is not noise from different dice), failed pairs are dropped and counted (`dropped_na`), and the report gives, each with a 95 % interval:
+The comparison "rules-only town vs planner town" is `campaign_sim::compare`: both arms run the same seeds (the expedition dice depend only on the seed and the week, so a policy difference is not noise from different dice), a pair with an n/a arm is counted (`dropped_na`) and makes the whole report `incomplete` with no metric (an estimate that dropped n/a seeds would be a guess, same as the headline), and the report carries the model version, kernel stamp, limit source and omitted list. A complete report gives, each with a 95 % interval:
 - P(clear game) of both arms and the paired difference (Newcombe interval over the Wilson intervals, `exped::provision::paired_difference`);
-- hero deaths per N weeks: the per-campaign rate with a paired mean-difference interval (normal approximation, rough below about 30 pairs), plus the pooled rate (total deaths over total weeks) as a point value;
+- hero deaths per N weeks: the per-campaign rate with a paired mean-difference interval (normal approximation; `None` below 30 pairs), plus the pooled rate (total deaths over total weeks) as a point value;
 - bosses killed per campaign (paired mean difference);
-- week slack (weeks left before the limit at completion), over the seeds where **both** arms cleared; when one arm never clears there is no slack to compare and the report says `None`.
+- week slack (playable weeks left after the completion week: with `fail_on_reaching` the limit week is not playable, so a completion in the last playable week has slack 0), over the seeds where **both** arms cleared; when one arm never clears there is no slack to compare and the report says `None`.
 
 **Status: the planner arm is pending A4.** `town.rs` is a stub that answers `NotImplemented` for complete inputs, so there is no planner town to run. What exists is the machinery and the baseline `RulesOnlyTown` (treat the most stressed heroes, recruit the first missing class, send heroes under a stress cap); its numbers are placeholders [unverified]. The tests exercise `compare` on two baseline variants (more vs less treatment, recruiting vs none) on the demo kernel; those numbers are invented and say nothing about the game. When A4 lands: implement `TownPolicy` for the planner town; extend `CampaignSpec` with the economy A4 needs (gold, prices, slots), which also removes the "economy" omission for both arms; run `compare` with the real kernel and report the four metrics; the planner town is adopted only if the paired interval on the difference excludes zero in the right direction (D-053 gate, planner.md section 9 item 8).
 

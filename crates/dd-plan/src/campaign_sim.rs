@@ -37,8 +37,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dd_sim::rng::{Pcg32, splitmix64};
 
 use crate::campaign::{
-    CampaignOutcome, CampaignState, Clock, ClockStatus, FailReason, FinalQuest, Limits,
-    campaign_outcome,
+    CampaignOutcome, CampaignState, Clock, ClockStatus, FailReason, FinalQuest, LimitSource,
+    Limits, campaign_outcome,
 };
 use crate::exped::provision::{PairedDiff, paired_difference};
 use crate::exped::sim::ExpedSim;
@@ -87,11 +87,19 @@ pub enum CampaignMechanic {
     HeroGrowth,
     /// The Heart of Darkness fight and its forced deaths.
     FinalFight,
+    /// Time spent in town: idle weeks and repeated treatment visits cost no
+    /// time or gold.
+    TownTime,
+    /// Heroes treated in a visit are sent on the expedition of the same week.
+    SameWeekDispatch,
+    /// Rules for sending heroes back into a dungeon they already ran (the
+    /// re-entry restriction after a quest and the stress reset after it).
+    DungeonRerun,
 }
 
 impl CampaignMechanic {
     /// Number of mechanics.
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 15;
     /// All mechanics, in ledger order.
     pub const ALL: [CampaignMechanic; Self::COUNT] = [
         CampaignMechanic::Clock,
@@ -106,6 +114,9 @@ impl CampaignMechanic {
         CampaignMechanic::Economy,
         CampaignMechanic::HeroGrowth,
         CampaignMechanic::FinalFight,
+        CampaignMechanic::TownTime,
+        CampaignMechanic::SameWeekDispatch,
+        CampaignMechanic::DungeonRerun,
     ];
 
     /// Index into [`LEDGER`] and the counters.
@@ -128,6 +139,9 @@ impl CampaignMechanic {
             CampaignMechanic::Economy => "economy",
             CampaignMechanic::HeroGrowth => "hero_growth",
             CampaignMechanic::FinalFight => "final_fight",
+            CampaignMechanic::TownTime => "town_time",
+            CampaignMechanic::SameWeekDispatch => "same_week_dispatch",
+            CampaignMechanic::DungeonRerun => "dungeon_rerun",
         }
     }
 }
@@ -227,8 +241,9 @@ pub const LEDGER: [CampaignLedgerEntry; CampaignMechanic::COUNT] = [
         mechanic: CampaignMechanic::HpReset,
         fidelity: CampFidelity::Approximated,
         tag: "[unverified]",
-        note: "every expedition starts at full HP (HP is assumed restored in town); no \
-               disease, no quirk effect on HP",
+        note: "every expedition starts at full HP (HP is assumed restored in town, \
+               [unverified]); no disease, no quirk effect on HP; a recruit arrives with stress \
+               `TownRules::recruit_stress` (default 0, [unverified])",
     },
     CampaignLedgerEntry {
         mechanic: CampaignMechanic::Economy,
@@ -250,6 +265,30 @@ pub const LEDGER: [CampaignLedgerEntry; CampaignMechanic::COUNT] = [
         tag: "[wiki]",
         note: "the Heart's instant kills at 2/3 and 1/3 HP (research 1.9) are not modelled; a \
                final stage is whatever kernel fights the caller gives it (bias: optimistic)",
+    },
+    CampaignLedgerEntry {
+        mechanic: CampaignMechanic::TownTime,
+        fidelity: CampFidelity::Omitted,
+        tag: "[unverified]",
+        note: "an idle week and a repeated stress-treatment visit cost nothing: treatment has \
+               no gold cost and no slot or week limit across visits (bias: optimistic, the \
+               clear rate and the week slack are too high)",
+    },
+    CampaignLedgerEntry {
+        mechanic: CampaignMechanic::SameWeekDispatch,
+        fidelity: CampFidelity::Omitted,
+        tag: "[unverified]",
+        note: "a hero treated in the town visit is sent on the expedition of the same week \
+               (bias: optimistic, a treated hero may not be available that week in the game)",
+    },
+    CampaignLedgerEntry {
+        mechanic: CampaignMechanic::DungeonRerun,
+        fidelity: CampFidelity::Omitted,
+        tag: "[unverified]",
+        note: "heroes may rerun Darkest Dungeon stages freely: the 'Never Again' re-entry \
+               restriction and the stress reset after a Darkest Dungeon quest are not modelled \
+               (bias: optimistic on re-entry, the stress reset would help the party and its \
+               direction is not known)",
     },
 ];
 
@@ -353,8 +392,14 @@ pub struct Stage {
     pub party_size: usize,
     /// Weeks the stage occupies, at least 1 [unverified: 1 per expedition].
     pub weeks: u32,
-    /// Counts towards "bosses killed" when cleared.
+    /// Counts towards "bosses killed" when cleared. Needs a [`Step::Boss`]
+    /// in the route; a flag without one is `Unsupported` (the flag alone
+    /// would be a guess), and a boss step is n/a in the expedition simulator
+    /// until A7e, so a real boss ladder has no number yet.
     pub boss: bool,
+    /// This is the final quest. Exactly the last stage of the ladder must be
+    /// marked; the model does not guess which quest ends the game.
+    pub is_final: bool,
 }
 
 /// A campaign to simulate from a given state.
@@ -435,6 +480,8 @@ pub struct TownRules {
     /// Recruits per visit while the roster is smaller than
     /// `class_order.len()`.
     pub recruits_per_visit: usize,
+    /// Stress of a recruit (placeholder **[unverified]**: 0).
+    pub recruit_stress: i16,
 }
 
 impl TownRules {
@@ -448,6 +495,7 @@ impl TownRules {
             treat_amount: 30,
             send_stress_cap: 75,
             recruits_per_visit: 1,
+            recruit_stress: 0,
         }
     }
 }
@@ -517,7 +565,7 @@ impl TownPolicy for RulesOnlyTown {
             roster.push(HeroSlot {
                 class: class.clone(),
                 max_hp: Some(r.recruit_max_hp),
-                stress: Some(0),
+                stress: Some(r.recruit_stress),
             });
         }
         Ok(())
@@ -571,7 +619,9 @@ pub struct GameRun {
     pub end: GameEnd,
     /// Week counter at the end (the completion week when cleared).
     pub week_end: u32,
-    /// Weeks simulated: `week_end` minus the starting week.
+    /// Weeks consumed: `expeditions * stage weeks + idle_weeks`. For a run
+    /// that reached a completion it is `week_end + 1 - start week` (the
+    /// completion week is consumed); otherwise `week_end - start week`.
     pub weeks_elapsed: u32,
     /// Hero deaths in the run (not counting deaths before the start).
     pub deaths_in_run: u32,
@@ -583,8 +633,10 @@ pub struct GameRun {
     pub stages_cleared: u32,
     /// Boss stages cleared in the run.
     pub bosses_killed: u32,
-    /// Weeks left before the week limit at completion; `Some` only when
-    /// cleared.
+    /// Playable weeks left after the completion week; `Some` only when
+    /// cleared. With `fail_on_reaching` the limit week itself is not
+    /// playable, so the slack is `limit - 1 - week_end` (0 for a completion
+    /// in the last playable week); otherwise `limit - week_end`.
     pub week_slack: Option<u32>,
 }
 
@@ -601,6 +653,10 @@ impl GameRun {
 /// Safety bound on weeks simulated in one run (a run ends at the week limit,
 /// but a limit set absurdly high must not loop for long).
 pub const MAX_WEEKS_SIMULATED: u32 = 2_000;
+
+/// Bound on the weeks one stage may occupy (keeps `week + weeks` far from
+/// overflow).
+pub const MAX_STAGE_WEEKS: u32 = 1_000;
 
 /// The campaign simulator: an expedition simulator and the stamp of the
 /// fight kernel behind it. Shareable between threads.
@@ -752,6 +808,12 @@ impl<'a, 'k> CampaignSim<'a, 'k> {
                 ));
             }
             let stage = &spec.ladder[progress];
+            if week.checked_add(stage.weeks).is_none() {
+                return Err(na(
+                    CampaignMechanic::Clock,
+                    CampaignNaWhy::Invalid("week counter overflow"),
+                ));
+            }
             let ctx = TownCtx {
                 week,
                 deaths,
@@ -788,27 +850,15 @@ impl<'a, 'k> CampaignSim<'a, 'k> {
                 .map_err(|n| na(CampaignMechanic::Expedition, CampaignNaWhy::Exped(n)))?;
             run.expeditions += 1;
 
-            // Deaths: drawn uniformly without replacement from the party.
             let dead = usize::from(out.deaths).min(party_idx.len());
             let mut death_rng = Pcg32::new(stream(seed, week, DEATHS), splitmix64(DEATHS));
-            let mut pool = party_idx.clone();
-            let mut gone: Vec<usize> = Vec::with_capacity(dead);
-            for _ in 0..dead {
-                let k = death_rng.below(pool.len() as u32) as usize;
-                gone.push(pool.swap_remove(k));
-            }
-            // `pool` now holds the survivors.
-            if !pool.is_empty() {
-                let mean = (f64::from(out.stress_sum) / pool.len() as f64).round();
-                let mean = mean.clamp(0.0, f64::from(i16::MAX)) as i16;
-                for &i in &pool {
-                    roster[i].stress = Some(mean);
-                }
-            }
-            gone.sort_unstable_by(|a, b| b.cmp(a));
-            for i in gone {
-                roster.remove(i);
-            }
+            settle(
+                &mut roster,
+                &party_idx,
+                dead,
+                out.stress_sum,
+                &mut death_rng,
+            );
             deaths += dead as u32;
             run.deaths_in_run += dead as u32;
 
@@ -841,7 +891,12 @@ impl<'a, 'k> CampaignSim<'a, 'k> {
                     match outcome {
                         CampaignOutcome::Cleared => {
                             run.end = GameEnd::Cleared;
-                            run.week_slack = Some(limits.week_limit.saturating_sub(run.week_end));
+                            let last_playable = if limits.fail_on_reaching {
+                                limits.week_limit.saturating_sub(1)
+                            } else {
+                                limits.week_limit
+                            };
+                            run.week_slack = Some(last_playable.saturating_sub(run.week_end));
                         }
                         CampaignOutcome::Failed(r) => run.end = GameEnd::Failed(r),
                         CampaignOutcome::InProgress => {
@@ -851,15 +906,49 @@ impl<'a, 'k> CampaignSim<'a, 'k> {
                             ));
                         }
                     }
-                    run.weeks_elapsed = run.week_end.saturating_sub(week0);
+                    run.weeks_elapsed = (run.week_end + 1).saturating_sub(week0);
                     return Ok(run);
                 }
             }
-            week += weeks_used;
+            week = week.checked_add(weeks_used).ok_or(na(
+                CampaignMechanic::Clock,
+                CampaignNaWhy::Invalid("week counter overflow"),
+            ))?;
         }
         run.week_end = week;
         run.weeks_elapsed = week.saturating_sub(week0);
         Ok(run)
+    }
+}
+
+/// Applies an expedition's outcome to the roster: `dead` heroes are drawn
+/// uniformly without replacement from the party and removed, and every
+/// survivor gets the rounded mean of the survivors' stress sum (the outcome
+/// has a sum, not per-hero values).
+fn settle(
+    roster: &mut Vec<HeroSlot>,
+    party_idx: &[usize],
+    dead: usize,
+    stress_sum: i32,
+    rng: &mut Pcg32,
+) {
+    let mut pool = party_idx.to_vec();
+    let mut gone: Vec<usize> = Vec::with_capacity(dead);
+    for _ in 0..dead {
+        let k = rng.below(pool.len() as u32) as usize;
+        gone.push(pool.swap_remove(k));
+    }
+    // `pool` now holds the survivors.
+    if !pool.is_empty() {
+        let mean = (f64::from(stress_sum) / pool.len() as f64).round();
+        let mean = mean.clamp(0.0, f64::from(i16::MAX)) as i16;
+        for &i in &pool {
+            roster[i].stress = Some(mean);
+        }
+    }
+    gone.sort_unstable_by(|a, b| b.cmp(a));
+    for i in gone {
+        roster.remove(i);
     }
 }
 
@@ -871,9 +960,21 @@ fn validate_ladder(ladder: &[Stage], done: usize) -> Result<(), CampaignNa> {
     if done >= ladder.len() {
         return Err(bad("the final quest is already done"));
     }
-    for s in ladder {
+    let unsupported = |why| na(CampaignMechanic::Ladder, CampaignNaWhy::Unsupported(why));
+    for (i, s) in ladder.iter().enumerate() {
         if s.weeks == 0 {
             return Err(bad("a stage occupies 0 weeks"));
+        }
+        if s.weeks > MAX_STAGE_WEEKS {
+            return Err(bad("a stage occupies more than MAX_STAGE_WEEKS weeks"));
+        }
+        if s.boss && !s.route.iter().any(|x| matches!(x, Step::Boss)) {
+            return Err(unsupported("a boss stage has no boss step in its route"));
+        }
+        if s.is_final != (i + 1 == ladder.len()) {
+            return Err(unsupported(
+                "exactly the last stage of the ladder must be marked final",
+            ));
         }
         if !(1..=4).contains(&s.party_size) {
             return Err(bad("a stage's party size is not 1 to 4"));
@@ -903,7 +1004,8 @@ fn check_party(idx: &[usize], roster_len: usize, party_size: usize) -> Result<()
 
 /// Mean of a per-campaign metric under two policies and the paired
 /// difference with a 95 % interval (normal approximation of the mean of the
-/// paired differences; needs at least 2 pairs and is rough below about 30).
+/// paired differences; needs at least [`PAIRED_MEAN_MIN_N`] pairs, below
+/// which the normal quantile 1.96 would be too narrow).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PairedMean {
     /// Pairs behind the numbers.
@@ -927,10 +1029,17 @@ impl PairedMean {
     }
 }
 
+/// Fewest pairs [`paired_mean`] accepts (the normal approximation of the
+/// interval is not trusted below it).
+pub const PAIRED_MEAN_MIN_N: usize = 30;
+
 /// Paired mean difference. `None` for slices of different length, fewer than
-/// 2 pairs or a non-finite value.
+/// [`PAIRED_MEAN_MIN_N`] pairs or a non-finite value.
 pub fn paired_mean(a: &[f64], b: &[f64]) -> Option<PairedMean> {
-    if a.len() != b.len() || a.len() < 2 || a.iter().chain(b).any(|v| !v.is_finite()) {
+    if a.len() != b.len()
+        || a.len() < PAIRED_MEAN_MIN_N
+        || a.iter().chain(b).any(|v| !v.is_finite())
+    {
         return None;
     }
     let n = a.len() as f64;
@@ -959,9 +1068,20 @@ pub struct AbReport {
     pub policy_b: String,
     /// Seeds given.
     pub seeds: u32,
-    /// Seeds where either arm was n/a (dropped from every number below; a
-    /// non-zero value is a warning, not a result).
+    /// Seeds where either arm was n/a. When non-zero the report is
+    /// `incomplete` and carries no metric: an estimate that dropped the n/a
+    /// seeds would be a guess (rule 3, same as the headline).
     pub dropped_na: u32,
+    /// `dropped_na > 0`: every metric below is `None`.
+    pub incomplete: bool,
+    /// Model version that produced the numbers.
+    pub model: &'static str,
+    /// Stamp of the fight kernel behind them.
+    pub kernel: KernelStamp,
+    /// Where the mode limits came from (`WikiUnverified` means second-hand).
+    pub limit_source: LimitSource,
+    /// Mechanics the model omits; the numbers are about the model only.
+    pub omitted: Vec<&'static str>,
     /// The N of "deaths per N weeks".
     pub per_weeks: u32,
     /// P(clear game) of the two arms and the paired difference (Newcombe,
@@ -975,7 +1095,7 @@ pub struct AbReport {
     pub pooled_deaths_per_n_weeks: Option<(f64, f64)>,
     /// Boss stages cleared per campaign.
     pub bosses_killed: Option<PairedMean>,
-    /// Week slack over the seeds where **both** arms cleared the game.
+    /// Week slack (see [`GameRun::week_slack`]) over the seeds where **both** arms cleared the game.
     pub week_slack: Option<PairedMean>,
 }
 
@@ -1005,6 +1125,7 @@ pub fn compare(
         return None;
     }
     let dropped_na = total - pairs.len() as u32;
+    let incomplete = dropped_na > 0;
     let flag = |r: &GameRun| Some(r.cleared());
     let fa: Vec<Option<bool>> = pairs.iter().map(|(x, _)| flag(x)).collect();
     let fb: Vec<Option<bool>> = pairs.iter().map(|(_, y)| flag(y)).collect();
@@ -1042,17 +1163,23 @@ pub fn compare(
     let slack_a: Vec<f64> = both.iter().map(|(x, _)| f64::from(*x)).collect();
     let slack_b: Vec<f64> = both.iter().map(|(_, y)| f64::from(*y)).collect();
 
+    let keep = !incomplete;
     Some(AbReport {
         policy_a: a.id().to_owned(),
         policy_b: b.id().to_owned(),
         seeds: total,
         dropped_na,
+        incomplete,
+        model: MODEL_VERSION,
+        kernel: sim.kernel_stamp().clone(),
+        limit_source: spec.limits.source,
+        omitted: omitted_mechanics(),
         per_weeks,
-        clear: paired_difference(&fa, &fb),
-        deaths_per_n_weeks: paired_mean(&rates_a, &rates_b),
-        pooled_deaths_per_n_weeks: pooled_a.zip(pooled_b),
-        bosses_killed: paired_mean(&bosses_a, &bosses_b),
-        week_slack: paired_mean(&slack_a, &slack_b),
+        clear: paired_difference(&fa, &fb).filter(|_| keep),
+        deaths_per_n_weeks: paired_mean(&rates_a, &rates_b).filter(|_| keep),
+        pooled_deaths_per_n_weeks: pooled_a.zip(pooled_b).filter(|_| keep),
+        bosses_killed: paired_mean(&bosses_a, &bosses_b).filter(|_| keep),
+        week_slack: paired_mean(&slack_a, &slack_b).filter(|_| keep),
     })
 }
 
@@ -1129,7 +1256,7 @@ mod tests {
         }
     }
 
-    fn stage(id: &str, fights: usize, torches: u32, boss: bool) -> Stage {
+    fn stage(id: &str, fights: usize, torches: u32, is_final: bool) -> Stage {
         let mut route = vec![Step::Walk {
             new_areas: 4,
             explored_areas: 2,
@@ -1157,7 +1284,8 @@ mod tests {
             },
             party_size: 4,
             weeks: 1,
-            boss,
+            boss: false,
+            is_final,
         }
     }
 
@@ -1251,7 +1379,14 @@ mod tests {
         assert_eq!(names.len(), CampaignMechanic::COUNT);
         assert_eq!(
             omitted_mechanics(),
-            ["economy", "hero_growth", "final_fight"]
+            [
+                "economy",
+                "hero_growth",
+                "final_fight",
+                "town_time",
+                "same_week_dispatch",
+                "dungeon_rerun"
+            ]
         );
     }
 
@@ -1275,7 +1410,7 @@ mod tests {
                 assert!(r.week_end >= 1);
                 if r.cleared() {
                     assert_eq!(r.stages_cleared, 3);
-                    assert_eq!(r.bosses_killed, 1);
+                    assert_eq!(r.bosses_killed, 0, "no boss step can be simulated yet");
                     assert!(r.week_slack.is_some());
                 } else {
                     assert!(r.week_slack.is_none());
@@ -1406,7 +1541,20 @@ mod tests {
                 .collect();
             assert!(!clears.is_empty());
             assert!(clears.iter().all(|r| r.week_end == 85));
-            assert!(clears.iter().all(|r| r.week_slack == Some(1)));
+            // Cleared in the last playable week: no week remains.
+            assert!(clears.iter().all(|r| r.week_slack == Some(0)));
+            assert!(clears.iter().all(|r| r.weeks_elapsed == 1));
+            // Exceeding instead of reaching (switch): week 86 is playable.
+            let mut l = limits();
+            l.fail_on_reaching = false;
+            let mut s2 = spec(1, l);
+            s2.clock.week = Some(85);
+            let rs = sim.run_batch(&s2, &p, 0..100, 2);
+            assert!(
+                rs.iter()
+                    .map(|r| r.as_ref().unwrap())
+                    .any(|r| { r.cleared() && r.week_slack == Some(1) })
+            );
         });
     }
 
@@ -1500,14 +1648,20 @@ mod tests {
     fn paired_mean_arithmetic() {
         assert!(paired_mean(&[1.0], &[1.0]).is_none());
         assert!(paired_mean(&[1.0, 2.0], &[1.0]).is_none());
-        assert!(paired_mean(&[1.0, f64::NAN], &[1.0, 2.0]).is_none());
-        let m = paired_mean(&[3.0, 5.0, 4.0, 6.0], &[1.0, 1.0, 1.0, 1.0]).unwrap();
-        assert_eq!(m.n, 4);
+        let rep = |v: &[f64], k: usize| -> Vec<f64> { v.iter().cycle().take(k).copied().collect() };
+        // Below the minimum number of pairs there is no interval.
+        let few = PAIRED_MEAN_MIN_N - 1;
+        assert!(paired_mean(&rep(&[3.0, 5.0], few), &rep(&[1.0], few)).is_none());
+        let mut nan = rep(&[1.0, 2.0], 40);
+        nan[3] = f64::NAN;
+        assert!(paired_mean(&nan, &rep(&[1.0, 2.0], 40)).is_none());
+        let m = paired_mean(&rep(&[3.0, 5.0, 4.0, 6.0], 32), &rep(&[1.0], 32)).unwrap();
+        assert_eq!(m.n, 32);
         assert!((m.delta - 3.5).abs() < 1e-12);
         assert!(m.lo < m.delta && m.delta < m.hi);
         assert!(m.excludes_zero());
         // Identical arms: delta 0, interval collapsed to 0.
-        let z = paired_mean(&[2.0, 3.0, 4.0], &[2.0, 3.0, 4.0]).unwrap();
+        let z = paired_mean(&rep(&[2.0, 3.0, 4.0], 30), &rep(&[2.0, 3.0, 4.0], 30)).unwrap();
         assert_eq!((z.delta, z.lo, z.hi), (0.0, 0.0, 0.0));
         assert!(!z.excludes_zero());
     }
@@ -1564,8 +1718,7 @@ mod tests {
             let c = r.clear.unwrap();
             assert_eq!((c.a_successes, c.b_successes), (300, 0));
             assert!(c.delta > 0.9 && c.excludes_zero(), "{c:?}");
-            let bosses = r.bosses_killed.unwrap();
-            assert!(bosses.delta > 0.9 && bosses.excludes_zero(), "{bosses:?}");
+            assert_eq!(r.bosses_killed.unwrap().delta, 0.0);
             assert!(r.week_slack.is_none(), "slack needs both arms to clear");
             assert_eq!(r.policy_a, "rules-only-town-v0");
         });
@@ -1614,7 +1767,210 @@ mod tests {
             assert!(d.lo <= d.delta && d.delta <= d.hi);
             let (pa, pb) = r.pooled_deaths_per_n_weeks.unwrap();
             assert!(pa > 0.0 && pb > 0.0);
-            assert!(r.bosses_killed.unwrap().delta > 0.0);
+            assert_eq!(r.bosses_killed.unwrap().delta, 0.0);
+        });
+    }
+    /// A policy that is n/a on about half of the seeds (its town dice).
+    struct Flaky;
+
+    impl TownPolicy for Flaky {
+        fn id(&self) -> &str {
+            "flaky"
+        }
+        fn visit(
+            &self,
+            _: &TownCtx<'_>,
+            _: &mut Vec<HeroSlot>,
+            rng: &mut Pcg32,
+        ) -> Result<(), CampaignNa> {
+            if rng.below(2) == 0 {
+                return Err(na(
+                    CampaignMechanic::TownVisit,
+                    CampaignNaWhy::MissingInput("test"),
+                ));
+            }
+            Ok(())
+        }
+        fn choose_party(
+            &self,
+            ctx: &TownCtx<'_>,
+            roster: &[HeroSlot],
+        ) -> Result<Option<Vec<usize>>, CampaignNa> {
+            Ok((roster.len() >= ctx.stage.party_size).then(|| (0..ctx.stage.party_size).collect()))
+        }
+    }
+
+    fn four() -> Vec<HeroSlot> {
+        CLASSES.iter().map(|c| hero(c, 0)).collect()
+    }
+
+    #[test]
+    fn the_dead_hero_is_drawn_uniformly_from_the_party() {
+        // Party = roster indices [3, 1, 0] of a 4-hero roster; hero 2 stays
+        // home. With one death each party member must die about 1/3 of the
+        // time (a "always the first" mutation gives 100 % for one hero).
+        let party = [3usize, 1, 0];
+        let n = 6000u64;
+        let mut died = [0u32; 4];
+        for seed in 0..n {
+            let mut r = four();
+            let mut rng = Pcg32::new(stream(seed, 1, DEATHS), splitmix64(DEATHS));
+            settle(&mut r, &party, 1, 0, &mut rng);
+            assert_eq!(r.len(), 3);
+            let dead = CLASSES
+                .iter()
+                .position(|c| !r.iter().any(|h| h.class == *c))
+                .unwrap();
+            died[dead] += 1;
+        }
+        assert_eq!(died[2], 0, "a hero outside the party never dies");
+        for i in [0usize, 1, 3] {
+            let share = f64::from(died[i]) / n as f64;
+            assert!((share - 1.0 / 3.0).abs() < 0.03, "hero {i}: {share:.3}");
+        }
+        // Two deaths: every pair of the party is possible.
+        let mut pairs = std::collections::BTreeSet::new();
+        for seed in 0..400 {
+            let mut r = four();
+            let mut rng = Pcg32::new(stream(seed, 1, DEATHS), splitmix64(DEATHS));
+            settle(&mut r, &party, 2, 0, &mut rng);
+            let left: Vec<_> = r.iter().map(|h| h.class.clone()).collect();
+            pairs.insert(left);
+        }
+        assert_eq!(pairs.len(), 3);
+    }
+
+    #[test]
+    fn survivors_get_the_stress_sum_over_the_survivor_count() {
+        // One death in a party of 4, stress sum 91 over 3 survivors: 30.33
+        // rounds to 30 (dividing by the party of 4 would give 23).
+        let party = [0usize, 1, 2, 3];
+        let mut r = four();
+        let mut rng = Pcg32::new(stream(7, 1, DEATHS), splitmix64(DEATHS));
+        settle(&mut r, &party, 1, 91, &mut rng);
+        assert_eq!(r.len(), 3);
+        assert!(r.iter().all(|h| h.stress == Some(30)), "{r:?}");
+        // No death: the sum is split over the whole party (and rounds).
+        let mut r = four();
+        settle(&mut r, &party, 0, 62, &mut rng);
+        assert!(r.iter().all(|h| h.stress == Some(16)), "{r:?}");
+        // A hero outside the party keeps its stress; a wipe leaves nobody
+        // to carry stress and does not panic.
+        let mut r = four();
+        r[3].stress = Some(11);
+        settle(&mut r, &[0, 1, 2], 3, 500, &mut rng);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].stress, Some(11));
+    }
+    #[test]
+    fn weeks_elapsed_is_expeditions_times_weeks_plus_idle_weeks() {
+        with_sim(|sim| {
+            let p = town(75, 2);
+            // A 3-stage clear with one-week stages consumes exactly 3 weeks;
+            // a one-stage clear 1.
+            let s = stressy(spec(3, limits()));
+            for r in sim.run_batch(&s, &p, 0..50, 2) {
+                let r = r.unwrap();
+                if r.cleared() {
+                    assert_eq!(r.expeditions, 3);
+                    assert_eq!(r.weeks_elapsed, 3);
+                }
+            }
+            let one = stressy(spec(1, limits()));
+            for r in sim.run_batch(&one, &p, 0..50, 2) {
+                let r = r.unwrap();
+                assert!(r.cleared());
+                assert_eq!(r.weeks_elapsed, 1);
+            }
+            // The identity holds for every end, multi-week stages included.
+            let mut multi = grim(spec(3, limits()));
+            multi.ladder[1].weeks = 2;
+            for sp in [&s, &multi] {
+                for r in sim.run_batch(sp, &p, 0..200, 2) {
+                    let r = r.unwrap();
+                    let weeks: u32 = r.expeditions + r.idle_weeks;
+                    if sp == &s {
+                        assert_eq!(r.weeks_elapsed, weeks, "{r:?}");
+                    } else {
+                        // One stage takes 2 weeks: at most one extra week
+                        // per expedition of that stage.
+                        assert!(
+                            r.weeks_elapsed >= weeks && r.weeks_elapsed <= weeks + r.expeditions
+                        );
+                    }
+                }
+            }
+            // Death rate per N weeks uses these weeks: a cleared 1-stage run
+            // with 0 deaths has rate 0 over 1 week, not an excluded run.
+            let r = compare(sim, &one, &p, &p, 0..60, 1, 10).unwrap();
+            assert_eq!(r.deaths_per_n_weeks.unwrap().n, 60);
+        });
+    }
+
+    #[test]
+    fn a_boss_flag_without_a_boss_step_and_a_missing_final_mark_are_unsupported() {
+        with_sim(|sim| {
+            let p = town(75, 2);
+            let base = spec(2, limits());
+            let mut s = base.clone();
+            s.ladder[1].boss = true;
+            let e = sim.run(&s, &p, 1).unwrap_err();
+            assert_eq!(e.mechanic, CampaignMechanic::Ladder);
+            assert!(matches!(e.why, CampaignNaWhy::Unsupported(_)), "{e}");
+            let mut s = base.clone();
+            s.ladder[1].is_final = false;
+            assert!(matches!(
+                sim.run(&s, &p, 1).unwrap_err().why,
+                CampaignNaWhy::Unsupported(_)
+            ));
+            let mut s = base.clone();
+            s.ladder[0].is_final = true;
+            assert!(matches!(
+                sim.run(&s, &p, 1).unwrap_err().why,
+                CampaignNaWhy::Unsupported(_)
+            ));
+            // A real boss step stays n/a through the expedition simulator.
+            let mut s = base.clone();
+            s.ladder[1].boss = true;
+            s.ladder[1].route.push(Step::Boss);
+            assert!(matches!(
+                sim.run(&s, &p, 1).unwrap_err().why,
+                CampaignNaWhy::Exped(_)
+            ));
+            // An absurd stage length is refused before it can overflow.
+            let mut s = base;
+            s.ladder[0].weeks = u32::MAX;
+            assert!(matches!(
+                sim.run(&s, &p, 1).unwrap_err().why,
+                CampaignNaWhy::Invalid(_)
+            ));
+            let mut s = spec(1, limits());
+            s.clock.week = Some(u32::MAX - 1);
+            s.limits.week_limit = u32::MAX;
+            s.ladder[0].weeks = 5;
+            assert!(sim.run(&s, &p, 1).is_err());
+        });
+    }
+
+    #[test]
+    fn compare_with_n_a_seeds_is_incomplete_and_carries_no_metric() {
+        with_sim(|sim| {
+            let a = town(75, 2);
+            let flaky = Flaky;
+            let s = stressy(spec(2, limits()));
+            let r = compare(sim, &s, &a, &flaky, 0..100, 2, 10).unwrap();
+            assert!(r.dropped_na > 10 && r.dropped_na < 100, "{}", r.dropped_na);
+            assert!(r.incomplete);
+            assert!(r.clear.is_none() && r.deaths_per_n_weeks.is_none());
+            assert!(r.pooled_deaths_per_n_weeks.is_none());
+            assert!(r.bosses_killed.is_none() && r.week_slack.is_none());
+            // The stamps and the omitted list still travel with it.
+            assert_eq!(r.model, MODEL_VERSION);
+            assert!(r.omitted.contains(&"economy"));
+            assert_eq!(r.limit_source, s.limits.source);
+            // A complete report is not flagged.
+            let ok = compare(sim, &s, &a, &a, 0..40, 1, 10).unwrap();
+            assert!(!ok.incomplete && ok.dropped_na == 0);
         });
     }
 }
