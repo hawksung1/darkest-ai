@@ -29,6 +29,7 @@ DD-Advisor: an AI that reads, advises on, and can also play Darkest Dungeon 1 (S
 
 ## Open PRs and CI (2026-12-14)
 - #60 dd-core Screen/ActionKinds/score: security GO-with-fixes; its decision is being renumbered to D-079 (not yet in the log); fixes in progress.
+- dd-core score fixes from the PR #67 review (`feature/core-estimate-fixes`): Wilson bounds contain p exactly; `Unavailable::Unsupported` added, enum `#[non_exhaustive]`; shared code, independent review pending.
 - A flaky-test fix PR for `crates/dd-save/tests/folder_real_fs.rs` (intermittent Windows CI failures on develop run 49125648819 and PR #58 run 49130395425).
 
 ## Live play status (test engineer v19 digest, 2026-12-14 00:39 KST, [reported])
