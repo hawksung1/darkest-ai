@@ -7,8 +7,15 @@
 //! Nothing here sends input. The walk step is **closed end to end**: the
 //! registry says its click targets are `verified: false` and no map-to-screen
 //! transform is calibrated ([`MAP_TRANSFORM_CALIBRATED`]), so
-//! [`walk_step_blockers`] can never come out empty today, and an unverified
-//! anchor is never drawn, so the badge a click would need never appears.
+//! [`walk_step_blockers`] can never come out empty today.
+//!
+//! The ranked-action box is what the player sees before any click: every
+//! candidate with its whole percent (summing to 100), a short reason, or the
+//! named reason when nothing can be ranked. The badge fields of the heartbeat
+//! (`walk_badge_ms`, `walk_badge_pct`) come from what the renderer really
+//! drew ([`WalkState::note_presented`], fed by the frame pipeline), not from
+//! what the model asked for. An unverified map anchor is still never drawn,
+//! but the box is, so the number is on screen and the gate can compare it.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -18,9 +25,10 @@ use dd_save::views::{MapView, RaidView, WalkSnapshot};
 use dd_ui::HudModel;
 use dd_ui::i18n::Message;
 use dd_ui::model::{Highlight, HudAction};
-use dd_ui::{AnchorId, ScoreKind};
+use dd_ui::{AnchorId, Presented, ScoreKind};
 
-use crate::walk_plan::{self, NoWalk, WalkPlan};
+use crate::hudbox::BoxClock;
+use crate::walk_plan::{self, NoWalk, Objective, WalkPlan};
 
 /// Whether the map-to-screen transform (which pixel a map icon is drawn at)
 /// has been measured live. It has not: no code may flip this to `true`
@@ -107,8 +115,8 @@ pub struct WalkState {
     save_mtime_ms: Option<u128>,
     plan: Option<Result<WalkPlan, NoWalk>>,
     read_error: bool,
-    /// Since when the HUD has shown the walk badge of the current plan.
-    badge_since: Option<Instant>,
+    /// How long the walk box's number has been on presented frames.
+    clock: BoxClock,
     /// When `slot_live` (a battle played in the watched slot) last held.
     last_slot_live_ms: Option<u128>,
     /// The overlay currently shows the walk model.
@@ -127,7 +135,7 @@ impl WalkState {
             save_mtime_ms: None,
             plan: None,
             read_error: false,
-            badge_since: None,
+            clock: BoxClock::default(),
             last_slot_live_ms: None,
             view: false,
         }
@@ -171,11 +179,23 @@ impl WalkState {
         changed
     }
 
+    /// Tests only (`test-support`, never in a release build): installs the
+    /// plan a save read would have produced, so a test can drive the real
+    /// frame pipeline without a dungeon save. The read throttle is armed so
+    /// the next dungeon frame does not re-read the disk.
+    #[cfg(feature = "test-support")]
+    pub fn install_plan(&mut self, plan: Result<WalkPlan, NoWalk>, now_ms: u128) {
+        self.plan = Some(plan);
+        self.read_error = false;
+        self.read_at_ms = Some(now_ms);
+        self.last_read = Some(Instant::now());
+    }
+
     /// Forget the plan (the dungeon screen is gone).
     pub fn clear(&mut self) {
         self.plan = None;
         self.view = false;
-        self.badge_since = None;
+        self.clock.on_hidden();
     }
 
     pub fn plan(&self) -> Option<&Result<WalkPlan, NoWalk>> {
@@ -191,30 +211,47 @@ impl WalkState {
         self.save_mtime_ms
     }
 
-    /// How long the badge has been drawn (`None`: not drawn).
+    /// How long the walk box's number has been drawn (`None`: not drawn).
     pub fn badge_ms(&self) -> Option<u128> {
-        self.badge_since.map(|t| t.elapsed().as_millis())
+        self.clock.ms()
+    }
+
+    /// The whole percent the renderer drew on the box's top row.
+    pub fn badge_pct(&self) -> Option<u32> {
+        self.clock.pct()
     }
 
     /// The dungeon screen is showing: refresh the plan. [`WalkFrame::Show`]
     /// carries the HUD model and the log line when the plan changed (or the
-    /// walk view was not showing yet); [`WalkFrame::Hide`] when there is no
-    /// plan (no readable map: never show a stale one).
+    /// walk view was not showing yet). With no plan (no readable map, no
+    /// save folder: never show a stale plan) the model is the named n/a
+    /// reason, not nothing.
     pub fn on_dungeon_frame(&mut self, now_ms: u128) -> WalkFrame {
         let changed = self.refresh(now_ms);
-        let drawn = dd_ui::clickables::walk_targets()
-            .first()
-            .is_some_and(|k| k.verified);
-        self.track_badge(drawn && self.plan.as_ref().is_some_and(Result::is_ok));
-        let Some(plan) = self.plan.as_ref() else {
-            self.view = false;
-            return WalkFrame::Hide;
-        };
         if !changed && self.view {
             return WalkFrame::Unchanged;
         }
         self.view = true;
-        WalkFrame::Show(Box::new((walk_model(plan), walk_log_line(now_ms, plan))))
+        match self.plan.as_ref() {
+            Some(plan) => {
+                WalkFrame::Show(Box::new((walk_model(plan), walk_log_line(now_ms, plan))))
+            }
+            None => WalkFrame::Show(Box::new((
+                walk_unavailable_model(),
+                format!("{{\"kind\":\"walk\",\"unix_ms\":{now_ms},\"none\":\"save_unreadable\"}}"),
+            ))),
+        }
+    }
+
+    /// The frame pipeline reports what it presented: the walk box's rows, or
+    /// `None` when the walk view is not what the frame shows (hidden
+    /// overlay, render failure, another view). Only this feeds the badge
+    /// clock and number.
+    pub fn note_presented(&mut self, p: Option<&Presented>) {
+        match p {
+            Some(p) if self.view => self.clock.on_presented(p),
+            _ => self.clock.on_hidden(),
+        }
     }
 
     /// The heartbeat fields for this moment (see [`heartbeat_fields`]).
@@ -247,30 +284,29 @@ impl WalkState {
             other_slots_quiet: c.other_slots_quiet,
             badge_shown_ms: badge_ms.filter(|_| self.view && c.screen_is_dungeon),
             plan_pct,
-            // The badge drawn is the model's best badge: same number as the
-            // plan, or nothing when it is not drawn.
-            badge_pct: badge_ms.and(plan_pct),
+            // The number the renderer drew on the box's top row (never the
+            // plan's own number copied over): a box that shows another
+            // number than the plan, or none, is a mismatch.
+            badge_pct: self
+                .badge_pct()
+                .filter(|_| self.view && c.screen_is_dungeon),
         });
         heartbeat_fields(
             &blockers,
             self,
             target.map(|k| (k.name, k.cx as i32, k.cy as i32, k.verified)),
-            badge_ms.filter(|_| self.view && c.screen_is_dungeon),
+            if self.view && c.screen_is_dungeon {
+                DrawnBox {
+                    ms: badge_ms,
+                    pct: self.badge_pct(),
+                    sum: self.clock.sum(),
+                }
+            } else {
+                DrawnBox::default()
+            },
             plan_pct,
             best.map(|b| b.name.as_str()),
         )
-    }
-
-    /// Marks the badge as drawn (`drawn`) or not; returns how long it has
-    /// been drawn. The overlay never draws an anchor the registry marks
-    /// unverified, so with today's registry this is always `None`.
-    pub fn track_badge(&mut self, drawn: bool) -> Option<u128> {
-        if drawn {
-            self.badge_since.get_or_insert_with(Instant::now);
-        } else {
-            self.badge_since = None;
-        }
-        self.badge_since.map(|t| t.elapsed().as_millis())
     }
 }
 
@@ -281,8 +317,6 @@ pub enum WalkFrame {
     Unchanged,
     /// Show this model and write this log line.
     Show(Box<(HudModel, String)>),
-    /// No plan: hide the walk view.
-    Hide,
 }
 
 /// What the heartbeat knows besides the walk state.
@@ -364,15 +398,38 @@ pub fn whole_percents(plan: &WalkPlan) -> Vec<u8> {
     out
 }
 
+/// The short reason of a walk candidate (catalog message).
+fn walk_reason(p: &WalkPlan, c: &crate::walk_plan::WalkCandidate) -> Message {
+    let key = match (p.objective, c.prob > 0.0) {
+        (Objective::ReachFinalRoom, true) => "walk-reason-final-room",
+        (Objective::ExploreFrontier, true) => "walk-reason-nearest",
+        (_, false) => "walk-reason-longer",
+    };
+    Message::new(key).arg("cost", c.cost)
+}
+
+/// The catalog key naming why a walk plan does not exist.
+fn no_walk_key(e: NoWalk) -> &'static str {
+    match e {
+        NoWalk::InBattle => "walk-na-in-battle",
+        NoWalk::PositionUnknown => "walk-na-position-unknown",
+        NoWalk::MapUnreadable => "walk-na-map-unreadable",
+        NoWalk::NothingToDo => "walk-na-nothing-to-do",
+        NoWalk::Unreachable => "walk-na-unreachable",
+    }
+}
+
 /// The HUD while the dungeon map is on screen: the ranked walk candidates as
-/// rows, the best (up to) three as badges on the walk-target anchors, and a
-/// note saying the rule is not a simulation. The number means the same as
-/// everywhere (`docs/design/hud-scoring.md` 1): the probability that this is
-/// the click to make now, summing to 100 % over the candidates. With no plan
-/// there are no rows and no badge, only the reason.
+/// rows (target name, whole percent, short reason; walking is reversible, so
+/// no confirm marker), the best (up to) three as badges on the walk-target
+/// anchors, and a note saying the rule is not a simulation. The number means
+/// the same as everywhere (`docs/design/hud-scoring.md` 1): the probability
+/// that this is the click to make now, summing to 100 % over the candidates.
+/// With no plan there are no rows: the box names the reason and shows "n/a".
 pub fn walk_model(plan: &Result<WalkPlan, NoWalk>) -> HudModel {
     let mut m = HudModel::empty();
     m.score_kind = ScoreKind::BestPress;
+    m.row_detail = true;
     match plan {
         Ok(p) => {
             let pcts = whole_percents(p);
@@ -383,9 +440,10 @@ pub fn walk_model(plan: &Result<WalkPlan, NoWalk>) -> HudModel {
                 .map(|(i, c)| HudAction {
                     label: Message::new("walk-to").arg("area", &c.name),
                     prob: Some(c.prob),
-                    reason: None,
+                    reason: Some(walk_reason(p, c)),
                     highlights: Vec::new(),
                     pct: Some(pcts[i]),
+                    confirm: false,
                 })
                 .collect();
             m.badges = Some(
@@ -407,15 +465,22 @@ pub fn walk_model(plan: &Result<WalkPlan, NoWalk>) -> HudModel {
                 m.notes.push("walk-note-unmodeled".into());
             }
         }
-        Err(NoWalk::NothingToDo) => {
+        Err(e) => {
             m.badges = Some(Vec::new());
-            m.notes.push("walk-none-done".into());
-        }
-        Err(_) => {
-            m.badges = Some(Vec::new());
-            m.notes.push("walk-none-other".into());
+            m.na_reason = Some(no_walk_key(*e).into());
         }
     }
+    m
+}
+
+/// The dungeon box when the saves cannot be read (no save folder, or the
+/// files were caught mid-write): never a stale plan, the named reason.
+pub fn walk_unavailable_model() -> HudModel {
+    let mut m = HudModel::empty();
+    m.score_kind = ScoreKind::BestPress;
+    m.row_detail = true;
+    m.badges = Some(Vec::new());
+    m.na_reason = Some("walk-na-no-save".into());
     m
 }
 
@@ -487,6 +552,17 @@ pub fn walk_step_blockers(g: &WalkGate) -> Vec<&'static str> {
     out
 }
 
+/// What the renderer really drew of the walk box (all `None`: nothing).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrawnBox {
+    /// How long the top number has been on presented frames.
+    pub ms: Option<u128>,
+    /// The whole percent drawn on the top row.
+    pub pct: Option<u32>,
+    /// Sum of every percent drawn in the box.
+    pub sum: Option<u32>,
+}
+
 /// The heartbeat fields (appended to the heartbeat line, leading comma).
 /// `target` is the registry entry of the best candidate's walk target:
 /// `(name, centre x, centre y, verified)`. The helper takes no click point
@@ -495,13 +571,18 @@ pub fn heartbeat_fields(
     blockers: &[&str],
     state: &WalkState,
     target: Option<(&str, i32, i32, bool)>,
-    badge_ms: Option<u128>,
+    drawn: DrawnBox,
     plan_pct: Option<u32>,
     best_area: Option<&str>,
 ) -> String {
+    let DrawnBox {
+        ms: badge_ms,
+        pct: badge_pct,
+        sum: box_sum,
+    } = drawn;
     let opt = |v: Option<u128>| v.map_or("null".to_owned(), |v| v.to_string());
     format!(
-        ",\"walk_step_ok\":{},\"walk_blockers\":[{}],\"walk_streak\":{},\"walk_since_ms\":{},\"walk_badge_ms\":{},\"walk_plan_pct\":{},\"walk_best\":{},\"walk_save_mtime_ms\":{},\"walk_target\":{}",
+        ",\"walk_step_ok\":{},\"walk_blockers\":[{}],\"walk_streak\":{},\"walk_since_ms\":{},\"walk_badge_ms\":{},\"walk_plan_pct\":{},\"walk_badge_pct\":{},\"walk_box_sum\":{},\"walk_best\":{},\"walk_save_mtime_ms\":{},\"walk_target\":{}",
         blockers.is_empty(),
         blockers
             .iter()
@@ -512,6 +593,8 @@ pub fn heartbeat_fields(
         opt(state.tracker.since_ms()),
         opt(badge_ms),
         plan_pct.map_or("null".to_owned(), |v| v.to_string()),
+        badge_pct.map_or("null".to_owned(), |v| v.to_string()),
+        box_sum.map_or("null".to_owned(), |v| v.to_string()),
         // Area keys (`rooB`) are game identifiers; quote only plain ones.
         best_area
             .filter(|a| a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
@@ -693,12 +776,41 @@ mod tests {
     }
 
     #[test]
-    fn no_plan_means_no_rows_and_no_badge() {
-        for e in [NoWalk::NothingToDo, NoWalk::InBattle, NoWalk::Unreachable] {
+    fn no_plan_means_no_rows_no_badge_and_a_named_reason() {
+        for e in [
+            NoWalk::NothingToDo,
+            NoWalk::InBattle,
+            NoWalk::Unreachable,
+            NoWalk::PositionUnknown,
+            NoWalk::MapUnreadable,
+        ] {
             let m = walk_model(&Err(e));
             assert!(m.actions.is_empty());
             assert_eq!(m.badges, Some(Vec::new()));
-            assert_eq!(m.notes.len(), 1);
+            let why = m.na_reason.as_ref().expect("a named reason");
+            assert!(why.key.starts_with("walk-na-"), "{why:?}");
+            assert!(m.row_detail);
+        }
+        let m = walk_unavailable_model();
+        assert_eq!(m.na_reason.as_ref().unwrap().key, "walk-na-no-save");
+    }
+
+    #[test]
+    fn every_row_has_a_name_a_percent_a_reason_and_the_percents_sum_to_100() {
+        for n in 2..=4usize {
+            let cands: Vec<(&str, f32)> = ["coA", "coB", "coC", "coD"]
+                .iter()
+                .take(n)
+                .map(|c| (*c, 1.0 / n as f32))
+                .collect();
+            let m = walk_model(&Ok(plan(&cands)));
+            assert_eq!(m.actions.len(), n);
+            let sum: u32 = m.actions.iter().map(|a| u32::from(a.pct.unwrap())).sum();
+            assert_eq!(sum, 100, "{n} candidates");
+            for a in &m.actions {
+                assert!(a.reason.is_some() && !a.confirm);
+                assert_eq!(a.label.key, "walk-to");
+            }
         }
     }
 
@@ -728,7 +840,11 @@ mod tests {
             &blockers,
             &state,
             Some(("walk_target_1", 868, 600, false)),
-            None,
+            DrawnBox {
+                ms: None,
+                pct: Some(100),
+                sum: Some(100),
+            },
             Some(100),
             Some("coBF"),
         );
@@ -738,8 +854,17 @@ mod tests {
         assert_eq!(v["walk_target"]["verified"], false);
         assert_eq!(v["walk_best"], "coBF");
         assert!(v["walk_badge_ms"].is_null());
+        assert_eq!(v["walk_badge_pct"], 100);
+        assert_eq!(v["walk_box_sum"], 100);
         // An area key with quotes or spaces is not copied into the line.
-        let f = heartbeat_fields(&blockers, &state, None, None, None, Some("a\"b"));
+        let f = heartbeat_fields(
+            &blockers,
+            &state,
+            None,
+            DrawnBox::default(),
+            None,
+            Some("a\"b"),
+        );
         let v: serde_json::Value = serde_json::from_str(&format!("{{\"x\":0{f}}}")).unwrap();
         assert!(v["walk_best"].is_null());
         assert!(v["walk_target"].is_null());
@@ -783,10 +908,11 @@ mod tests {
             .iter()
             .map(|x| x.as_str().unwrap())
             .collect();
-        // The badge is not drawn (unverified anchor), so these hold too.
+        // Nothing was presented, so the badge clock is empty too.
         assert!(b.contains(&"target_unverified"), "{b:?}");
         assert!(b.contains(&"map_transform_uncalibrated"), "{b:?}");
         assert!(b.contains(&"badge_not_shown"), "{b:?}");
+        assert!(v["walk_badge_ms"].is_null() && v["walk_badge_pct"].is_null());
         assert_eq!(v["walk_plan_pct"], 100);
         assert_eq!(v["walk_target"]["verified"], false);
     }
@@ -797,7 +923,7 @@ mod tests {
         assert!(!s.refresh(1_000));
         assert!(s.plan().is_none());
         assert_eq!(s.plan_age_ms(2_000), None);
-        assert_eq!(s.track_badge(false), None);
+        assert_eq!(s.badge_ms(), None);
         s.clear();
     }
 

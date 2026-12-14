@@ -65,10 +65,35 @@ pub struct Scene {
     /// Anchors whose badge was drawn in this scene (M3: what a presented
     /// frame actually showed).
     pub badge_anchors: Vec<AnchorId>,
+    /// The ranked rows the panel drew, in order (empty when the panel is
+    /// off). This is what a presented frame really showed: the heartbeat's
+    /// badge number and dwell clock come from it, never from the model.
+    pub rows: Vec<DrawnRow>,
+    /// The "other: x%" line drawn under the rows (0 = none).
+    pub other_drawn: u32,
+    /// The named reason drawn in place of the rows when nothing could be
+    /// ranked (`None` when rows are shown or the panel is off).
+    pub na_drawn: Option<String>,
     /// UI scale used (1.0 = 1080 px tall client).
     pub scale: f32,
     /// Painter's order.
     pub items: Vec<Item>,
+}
+
+/// One ranked row as drawn in the panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DrawnRow {
+    /// 1 = top row.
+    pub rank: u8,
+    /// The translated label that was drawn.
+    pub label: String,
+    /// The whole percent drawn ([`ScoreKind::BestPress`] rows with a
+    /// readable value; `None` = "n/a" or another score kind).
+    pub pct: Option<u8>,
+    /// The confirm marker was drawn on this row.
+    pub confirm: bool,
+    /// The translated short reason that was drawn under the row.
+    pub reason: Option<String>,
 }
 
 impl Scene {
@@ -214,6 +239,8 @@ const HEADER_H: f32 = 20.0;
 const WIN_ROW_H: f32 = 26.0;
 const SOURCE_H: f32 = 14.0;
 const ROW_H: f32 = 26.0;
+/// Extra height of a row's reason line ([`HudModel::row_detail`]).
+const DETAIL_H: f32 = 14.0;
 const GAP: f32 = 10.0;
 const STATUS_H: f32 = 18.0;
 const NOTE_H: f32 = 16.0;
@@ -297,16 +324,23 @@ fn row_value(kind: ScoreKind, a: &crate::model::HudAction, p: f32) -> Message {
     }
 }
 
-fn panel_height(wins: &[&WinEstimate], rows: usize, notes: usize) -> f32 {
+fn panel_height(
+    wins: &[&WinEstimate],
+    rows: usize,
+    other_line: bool,
+    notes: usize,
+    detail: bool,
+) -> f32 {
     let win: f32 = wins
         .iter()
         .map(|w| WIN_ROW_H + if w.source.is_some() { SOURCE_H } else { 0.0 })
         .sum();
+    let row_h = ROW_H + if detail { DETAIL_H } else { 0.0 };
     let rows_h = if rows == 0 {
         ROW_H
     } else {
-        rows as f32 * ROW_H
-    };
+        rows as f32 * row_h
+    } + if other_line { ROW_H } else { 0.0 };
     PAD * 2.0
         + TITLE_H
         + HEADER_H
@@ -467,8 +501,7 @@ pub fn layout(
         dropped + u32::from(model.other_pct.unwrap_or(0))
     };
     let fits = |rows: usize, notes| {
-        let extra = usize::from(other_for(rows) > 0);
-        panel_height(&wins, rows + extra, notes) * s <= hf * 0.94
+        panel_height(&wins, rows, other_for(rows) > 0, notes, model.row_detail) * s <= hf * 0.94
     };
     while rows > 1 && !fits(rows, notes) {
         rows -= 1;
@@ -478,7 +511,7 @@ pub fn layout(
     }
     let pw = (PANEL_W * s).round();
     let other = other_for(rows);
-    let ph = (panel_height(&wins, rows + usize::from(other > 0), notes) * s).round();
+    let ph = (panel_height(&wins, rows, other > 0, notes, model.row_detail) * s).round();
     let m = (opts.margin * hf).round();
     let px = match opts.corner {
         Corner::TopLeft | Corner::BottomLeft => m,
@@ -582,8 +615,24 @@ pub fn layout(
         }
     }
 
+    // No panel (a caller that wants only the badges): stop here. The panel
+    // rect is empty, so nothing below could be laid out in it.
+    if !opts.show_panel {
+        return Scene {
+            width,
+            height,
+            panel,
+            highlights,
+            badge_anchors,
+            rows: Vec::new(),
+            other_drawn: 0,
+            na_drawn: None,
+            scale: s,
+            items: b.items,
+        };
+    }
+
     // Panel.
-    let panel_start = b.items.len();
     b.rect(
         panel,
         8.0 * s,
@@ -743,21 +792,51 @@ pub fn layout(
         inner - hint - 8.0 * s,
     );
     y += HEADER_H * s;
+    let mut drawn_rows: Vec<DrawnRow> = Vec::new();
+    let mut na_drawn: Option<String> = None;
     if rows == 0 {
+        // A box with nothing ranked names why (missing input, screen not
+        // recognised) and shows "n/a" as the number; the generic line
+        // stays for models that give no reason.
+        let na_w = 48.0 * s;
+        let (text, shown_na) = match &model.na_reason {
+            Some(m) => (cat.tr(m), true),
+            None => (cat.tr(&"hud-actions-empty".into()), false),
+        };
+        if shown_na {
+            b.text_right(
+                &cat.tr(&"win-na".into()),
+                right,
+                y,
+                ROW_H * s,
+                BODY_PX,
+                Weight::SemiBold,
+                palette::TEXT,
+                na_w,
+            );
+        }
         b.text(
-            &cat.tr(&"hud-actions-empty".into()),
+            &text,
             left,
             y,
             ROW_H * s,
             BODY_PX,
             Weight::Regular,
             palette::DIM,
-            inner,
+            if shown_na {
+                inner - na_w - 6.0 * s
+            } else {
+                inner
+            },
         );
+        if shown_na {
+            na_drawn = Some(text);
+        }
         y += ROW_H * s;
     }
     let num_w = 22.0 * s;
     let pct_w = 48.0 * s;
+    let detail_h = if model.row_detail { DETAIL_H * s } else { 0.0 };
     for (i, a) in model.actions.iter().take(rows).enumerate() {
         let prob = match model.score_kind {
             ScoreKind::RankOnly => None,
@@ -767,7 +846,7 @@ pub fn layout(
             left - 6.0 * s,
             y.round(),
             inner + 12.0 * s,
-            (ROW_H * s).round() - s.max(1.0).round(),
+            ((ROW_H * s) + detail_h).round() - s.max(1.0).round(),
         );
         if i == 0 {
             b.rect(row, 4.0 * s, Some(palette::TOP_ROW), None);
@@ -807,17 +886,58 @@ pub fn layout(
             None => cat.tr(&"win-na".into()),
         };
         b.text_right(&pct, right, y, band, BODY_PX, weight, color, pct_w);
+        let label = cat.tr(&a.label);
+        // The confirm marker sits left of the number, on the label line.
+        let confirm_w = if model.row_detail && a.confirm {
+            b.pill_right(
+                &cat.tr(&"row-confirm".into()),
+                right - pct_w - 4.0 * s,
+                y + 2.0 * s,
+                band - 4.0 * s,
+                palette::BADGE_BG,
+                palette::BADGE_TEXT,
+            ) + 6.0 * s
+        } else {
+            0.0
+        };
         b.text(
-            &cat.tr(&a.label),
+            &label,
             left + num_w,
             y,
             band,
             BODY_PX,
             weight,
             color,
-            inner - num_w - pct_w - 6.0 * s,
+            inner - num_w - pct_w - 6.0 * s - confirm_w,
         );
-        y += ROW_H * s;
+        let mut reason_text = None;
+        if model.row_detail
+            && let Some(r) = &a.reason
+        {
+            let t = cat.tr(r);
+            b.text(
+                &t,
+                left + num_w,
+                y + band - 4.0 * s,
+                DETAIL_H * s,
+                SMALL_PX - 1.0,
+                Weight::Regular,
+                palette::DIM,
+                inner - num_w - pct_w - 6.0 * s,
+            );
+            reason_text = Some(t);
+        }
+        drawn_rows.push(DrawnRow {
+            rank: u8::try_from(i + 1).unwrap_or(u8::MAX),
+            label,
+            pct: match (model.score_kind, prob) {
+                (ScoreKind::BestPress, Some(_)) => a.pct.map(|v| v.min(100)),
+                _ => None,
+            },
+            confirm: model.row_detail && a.confirm,
+            reason: reason_text,
+        });
+        y += ROW_H * s + detail_h;
     }
     if other > 0 {
         let band = (ROW_H - 4.0) * s;
@@ -888,15 +1008,15 @@ pub fn layout(
         y += NOTE_H * s;
     }
 
-    if !opts.show_panel {
-        b.items.truncate(panel_start);
-    }
     Scene {
         width,
         height,
         panel,
         highlights,
         badge_anchors,
+        rows: drawn_rows,
+        other_drawn: other,
+        na_drawn,
         scale: s,
         items: b.items,
     }

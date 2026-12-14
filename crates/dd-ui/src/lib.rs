@@ -51,6 +51,63 @@ pub fn render_hud(
     renderer.render(&scene)
 }
 
+/// What one rendered frame really shows, read from the laid-out scene (the
+/// same scene the bitmap was drawn from): the badges, the ranked rows with
+/// their whole percents, and the named n/a reason when nothing is ranked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Presented {
+    /// Anchors whose badge is drawn in the bitmap.
+    pub badge_anchors: Vec<AnchorId>,
+    /// The ranked rows the panel drew (empty when the panel is off).
+    pub rows: Vec<layout::DrawnRow>,
+    /// The "other: x%" mass drawn under the rows.
+    pub other_pct: u32,
+    /// The named reason drawn instead of rows.
+    pub na_reason: Option<String>,
+}
+
+impl Presented {
+    /// The whole percent drawn on the top row (`None`: no row or "n/a").
+    pub fn top_pct(&self) -> Option<u8> {
+        self.rows.first().and_then(|r| r.pct)
+    }
+
+    /// Sum of every whole percent drawn (rows plus the "other" line). A
+    /// ranked box over the whole decision shows 100.
+    pub fn pct_sum(&self) -> u32 {
+        self.rows
+            .iter()
+            .filter_map(|r| r.pct)
+            .map(u32::from)
+            .sum::<u32>()
+            + self.other_pct
+    }
+}
+
+/// Like [`render_hud`], and also what the returned bitmap shows
+/// ([`Presented`]): the frame that will be handed to the overlay.
+pub fn render_hud_frame(
+    renderer: &mut Renderer,
+    model: &HudModel,
+    cat: &Catalog,
+    anchors: &AnchorSet,
+    width: u32,
+    height: u32,
+    opts: &LayoutOptions,
+) -> Option<(tiny_skia::Pixmap, Presented)> {
+    let scene = layout(model, cat, renderer.fonts(), anchors, width, height, opts);
+    let pm = renderer.render(&scene)?;
+    Some((
+        pm,
+        Presented {
+            badge_anchors: scene.badge_anchors,
+            rows: scene.rows,
+            other_pct: scene.other_drawn,
+            na_reason: scene.na_drawn,
+        },
+    ))
+}
+
 /// Like [`render_hud`], and also the anchors whose badge is drawn in the
 /// returned bitmap (the frame that will be presented).
 pub fn render_hud_scene(
@@ -62,9 +119,8 @@ pub fn render_hud_scene(
     height: u32,
     opts: &LayoutOptions,
 ) -> Option<(tiny_skia::Pixmap, Vec<AnchorId>)> {
-    let scene = layout(model, cat, renderer.fonts(), anchors, width, height, opts);
-    let pm = renderer.render(&scene)?;
-    Some((pm, scene.badge_anchors))
+    render_hud_frame(renderer, model, cat, anchors, width, height, opts)
+        .map(|(pm, p)| (pm, p.badge_anchors))
 }
 
 pub use tiny_skia::Pixmap;

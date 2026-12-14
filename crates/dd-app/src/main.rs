@@ -489,6 +489,16 @@ fn first_party_matches(
 const PENDING_MAX: Duration = Duration::from_millis(500);
 
 /// One `heartbeat` line (see `Session::heartbeat`).
+/// Appends `,"key":value` pairs to a one-line JSON object. Exactly one
+/// closing brace is removed: a field that ends in a nested object (the walk
+/// target) keeps its own brace. (`trim_end_matches('}')` removed both and
+/// made every heartbeat with a walk target invalid JSON, so the PC helpers
+/// could not parse it.)
+fn append_json_fields(line: &str, fields: &str) -> String {
+    let body = line.strip_suffix('}').unwrap_or(line);
+    format!("{body}{fields}}}")
+}
+
 fn heartbeat_line(
     unix_ms: u128,
     profile: Option<u8>,
@@ -530,6 +540,10 @@ fn next_state_sig(prev: Option<(u64, u128)>, sig: u64, now: u128) -> (u64, u128)
 /// Slack for the raid write that starts a battle versus the moment the
 /// screen first showed that battle (the write can land a little earlier).
 const BATTLE_START_SLACK_MS: u128 = 2000;
+
+/// How long the reading must stay "unknown" before the overlay shows the
+/// n/a box (transitions and animations flicker through it).
+const UNKNOWN_BOX_AFTER: Duration = Duration::from_secs(2);
 
 /// Whether the battle on screen is being played in the watched slot
 /// (review P15-B3, combat-scoped, fail closed): the screen shows a battle,
@@ -748,6 +762,16 @@ struct Session {
     popup_display: dd_app::popup::PopupDisplay,
     presented_badges: Vec<dd_ui::AnchorId>,
     popup_view: bool,
+    /// A screen the reader does not recognise has been steady long enough
+    /// that the overlay shows the n/a box (`hudbox::not_recognised_model`).
+    na_view: bool,
+    /// Since when the reading has been "unknown" without a break.
+    unknown_since: Option<Instant>,
+    /// What the last presented frame showed (any view): the box clock and
+    /// the rows really drawn. Heartbeat `box_*` fields come from here.
+    box_view: Option<dd_app::hudbox::View>,
+    box_clock: dd_app::hudbox::BoxClock,
+    box_drawn: Option<dd_ui::Presented>,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -879,6 +903,11 @@ impl Session {
             popup_display: dd_app::popup::PopupDisplay::default(),
             presented_badges: Vec::new(),
             popup_view: false,
+            na_view: false,
+            unknown_since: None,
+            box_view: None,
+            box_clock: dd_app::hudbox::BoxClock::default(),
+            box_drawn: None,
         })
     }
 
@@ -1289,10 +1318,12 @@ impl Session {
                 .as_deref()
                 .is_some_and(|root| other_slots_quiet_before_expiry(root, self.started_ms, now)),
         });
-        let line = format!("{}{walk_fields}}}", line.trim_end_matches('}'));
-        let line = format!("{}{popup_fields}}}", line.trim_end_matches('}'));
+        let line = append_json_fields(&line, &walk_fields);
+        let line = append_json_fields(&line, &popup_fields);
         let f10_fields = self.f10_fields();
-        let line = format!("{}{f10_fields}}}", line.trim_end_matches('}'));
+        let line = append_json_fields(&line, &f10_fields);
+        let box_fields = self.box_fields();
+        let line = append_json_fields(&line, &box_fields);
         if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
         }
@@ -1527,19 +1558,32 @@ impl Session {
         self.actor_source = source;
         let key = r.key();
         self.track_state_sig(&key, unix_ms());
+        // A screen the reader does not recognise (town, prep, camp, menus,
+        // loading): the overlay is hidden at first (animations flicker
+        // through "unknown"), and once the reading has been steady for
+        // `UNKNOWN_BOX_AFTER` it shows the n/a box that says no click is
+        // ranked here. Leaving "unknown" drops that box.
+        let unknown = r.context == screen::Context::Unknown;
+        if !unknown {
+            self.unknown_since = None;
+            if std::mem::take(&mut self.na_view) {
+                self.visible = false;
+            }
+        }
         // Dungeon walking: the map is on screen, no battle. The plan comes
-        // from the map and raid saves; the badge is drawn only for verified
-        // anchors (none today), so this shows rows and notes only.
+        // from the map and raid saves; the box shows every candidate with
+        // its percent, or the named reason when there is no plan.
         if r.context == screen::Context::DungeonExplore {
             self.popup_view = false;
             self.popup_display.clear();
             self.screen_key = Some(key);
             self.screen = Some((r, started));
             match self.walk.on_dungeon_frame(unix_ms()) {
-                dd_app::walk::WalkFrame::Unchanged => return false,
-                dd_app::walk::WalkFrame::Hide => {
-                    // No readable map: nothing to show over the dungeon.
-                    return std::mem::replace(&mut self.visible, false);
+                dd_app::walk::WalkFrame::Unchanged => {
+                    // Nothing new to compute, but the overlay must really
+                    // be showing the walk box (a save arriving meanwhile
+                    // must not have replaced it).
+                    return !std::mem::replace(&mut self.visible, true);
                 }
                 dd_app::walk::WalkFrame::Show(b) => {
                     let (model, line) = *b;
@@ -1551,6 +1595,29 @@ impl Session {
             return true;
         }
         self.walk.clear();
+        if unknown {
+            let since = *self.unknown_since.get_or_insert_with(Instant::now);
+            if !self.na_view && since.elapsed() >= UNKNOWN_BOX_AFTER {
+                self.popup_view = false;
+                self.popup_display.clear();
+                self.screen_key = Some(key);
+                self.screen = Some((r, started));
+                self.model = dd_app::hudbox::not_recognised_model();
+                self.na_view = true;
+                self.visible = true;
+                let _ = writeln!(
+                    self.log,
+                    "{{\"kind\":\"screen_na\",\"unix_ms\":{},\"none\":\"screen_not_recognised\"}}",
+                    unix_ms()
+                );
+                return true;
+            }
+            if self.na_view {
+                // Still unrecognised and already showing the box.
+                self.screen = Some((r, started));
+                return false;
+            }
+        }
         if self.screen_key == Some(key) {
             if let Some(s) = &mut self.screen {
                 s.1 = started;
@@ -1678,10 +1745,20 @@ impl Session {
         // unchanged popup reading never re-asserts them (live run
         // 2026-12-13: badge never presented with the advisor started under
         // a popup).
-        let popup_on_screen = screen.is_some_and(|r| r.context == screen::Context::Popup);
-        if !popup_on_screen {
+        // The dungeon map (walk box) and the unrecognised-screen box own the
+        // overlay the same way (live run 2026-12-15: every save written
+        // while walking replaced the walk box with a hidden combat model, so
+        // no box or badge was ever on screen on `dungeon_explore`).
+        let screen_owns_overlay = screen.is_some_and(|r| {
+            matches!(
+                r.context,
+                screen::Context::Popup | screen::Context::DungeonExplore
+            ) || (r.context == screen::Context::Unknown && self.na_view)
+        });
+        if !screen_owns_overlay {
             self.visible = rec.status.shows_panel() && screen_says_combat;
             self.model = model;
+            self.walk.view = false;
         }
         if self.defer_log {
             // A record that never got a frame is written, not replaced.
@@ -1780,19 +1857,33 @@ impl Session {
         out
     }
 
+    /// Which model the overlay shows now (one per recognised screen).
+    fn current_view(&self) -> dd_app::hudbox::View {
+        use dd_app::hudbox::View;
+        if self.popup_view {
+            View::Popup
+        } else if self.na_view {
+            View::NotRecognised
+        } else if self.walk.view {
+            View::Walk
+        } else {
+            View::Combat
+        }
+    }
+
     fn frame_inner(&mut self, w: u32, h: u32, dpi: u32) -> Vec<u8> {
         if !self.visible {
             // An empty frame hides the overlay (run_until).
             self.note_overlay_hidden();
             return Vec::new();
         }
-        let mut layout = self.layout.clone();
-        layout.show_panel = !self.popup_view;
-        layout.min_scale = dd_ui::display::min_scale_for_dpi(dpi);
+        let view = self.current_view();
+        let layout = dd_app::hudbox::layout_for(view, &self.layout, dpi);
         let anchors = AnchorSet::dd1_for_client(w, h);
         // M3: what the frame handed to the overlay really shows decides the
-        // popup badge clock, not what the model asked for.
-        match dd_ui::render_hud_scene(
+        // badge clocks and the heartbeat's badge numbers, not what the
+        // model asked for.
+        match dd_ui::render_hud_frame(
             &mut self.renderer,
             &self.model,
             &self.cat,
@@ -1801,18 +1892,23 @@ impl Session {
             h,
             &layout,
         ) {
-            Some((pm, badges)) => {
-                self.presented_badges = badges;
-                if !self.popup_view && !self.presented_badges.is_empty() {
+            Some((pm, presented)) => {
+                self.presented_badges = presented.badge_anchors.clone();
+                if view == dd_app::hudbox::View::Combat && !self.presented_badges.is_empty() {
                     self.combat_badge_since.get_or_insert_with(Instant::now);
                 } else {
                     self.combat_badge_since = None;
                 }
-                if self.popup_view {
+                if view == dd_app::hudbox::View::Popup {
                     self.popup_display.on_presented(&self.presented_badges);
                 } else {
                     self.popup_display.on_hidden();
                 }
+                self.walk
+                    .note_presented((view == dd_app::hudbox::View::Walk).then_some(&presented));
+                self.box_view = Some(view);
+                self.box_clock.on_presented(&presented);
+                self.box_drawn = Some(presented);
                 dd_ui::to_bgra_premultiplied(&pm)
             }
             None => {
@@ -1830,6 +1926,10 @@ impl Session {
         self.presented_badges.clear();
         self.combat_badge_since = None;
         self.popup_display.on_hidden();
+        self.walk.note_presented(None);
+        self.box_view = None;
+        self.box_clock.on_hidden();
+        self.box_drawn = None;
     }
 
     /// D-081: a hardware F10 press (OS event time `at`) reached the overlay
@@ -1924,6 +2024,46 @@ impl Session {
             popup_latch_open: self.f10_popup_latch,
         };
         self.start.update(&input);
+    }
+
+    /// The `box_*` heartbeat fields: what the last presented frame really
+    /// showed of the ranked-action box (the view, how long its top number has
+    /// been up, that number, the sum of every number drawn, the row count,
+    /// and the named n/a reason when nothing is ranked). All null while no
+    /// frame is presented.
+    fn box_fields(&self) -> String {
+        let shown = self.visible && self.box_drawn.is_some();
+        let view = self
+            .box_view
+            .filter(|_| shown)
+            .map_or("null".to_string(), |v| format!("\"{}\"", v.name()));
+        let num = |v: Option<u128>| v.map_or("null".to_string(), |v| v.to_string());
+        let (ms, pct, sum) = if shown {
+            (
+                self.box_clock.ms(),
+                self.box_clock.pct().map(u128::from),
+                self.box_clock.sum().map(u128::from),
+            )
+        } else {
+            (None, None, None)
+        };
+        let rows = self
+            .box_drawn
+            .as_ref()
+            .filter(|_| shown)
+            .map_or("null".to_string(), |p| p.rows.len().to_string());
+        let na = self
+            .box_drawn
+            .as_ref()
+            .filter(|_| shown)
+            .and_then(|p| p.na_reason.as_ref())
+            .map_or("null".to_string(), |t| dd_app::hudbox::json_string(t));
+        format!(
+            ",\"box_view\":{view},\"box_ms\":{},\"box_pct\":{},\"box_sum\":{},\"box_rows\":{rows},\"box_na\":{na}",
+            num(ms),
+            num(pct),
+            num(sum)
+        )
     }
 
     /// The `f10_*` heartbeat fields (D-081), as `,"key":value` pairs.
@@ -2610,6 +2750,16 @@ mod tests {
     }
 
     #[test]
+    fn appended_fields_keep_a_nested_object_closed() {
+        let l = append_json_fields("{\"a\":1}", ",\"t\":{\"x\":2}");
+        let l = append_json_fields(&l, ",\"b\":3");
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["a"], 1);
+        assert_eq!(v["t"]["x"], 2);
+        assert_eq!(v["b"], 3);
+    }
+
+    #[test]
     fn heartbeat_line_is_json_with_slot_and_screen() {
         let l = heartbeat_line(
             1_797_000_000_000,
@@ -2846,6 +2996,177 @@ mod tests {
         r.popup_button = None;
         s.on_screen(r, Instant::now(), Vec::new());
         assert!(!s.visible && !s.popup_view);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- the ranked-action box on every recognised screen -------------------
+
+    fn dungeon_read() -> ScreenRead {
+        ScreenRead {
+            context: screen::Context::DungeonExplore,
+            popup_button: None,
+            ..popup_read()
+        }
+    }
+
+    fn unknown_read() -> ScreenRead {
+        ScreenRead {
+            context: screen::Context::Unknown,
+            popup_button: None,
+            ..popup_read()
+        }
+    }
+
+    fn walk_plan_3() -> dd_app::walk_plan::WalkPlan {
+        use dd_app::walk_plan::{Objective, WalkCandidate, WalkPlan};
+        WalkPlan {
+            objective: Objective::ExploreFrontier,
+            target: 9,
+            target_name: "rooT".into(),
+            candidates: [("corE", 0.5f32), ("rooB", 0.3), ("coBF", 0.2)]
+                .iter()
+                .enumerate()
+                .map(|(i, (n, p))| WalkCandidate {
+                    area: i as i32,
+                    name: (*n).into(),
+                    cost: 4,
+                    prob: *p,
+                })
+                .collect(),
+            objective_unmodeled: false,
+        }
+    }
+
+    /// Live run 2026-12-15 (`screen=dungeon_explore`, `walk_best=corE`,
+    /// `walk_plan_pct=100`, `walk_badge_ms=null`, no box on screen): the walk
+    /// box was set when the dungeon was read, then the next save arriving
+    /// (the raid file is written while walking) replaced the model with a
+    /// hidden combat model, and the unchanged dungeon reading never put the
+    /// box back. A save in any order must leave the box on screen, and the
+    /// frame that is drawn must feed the heartbeat.
+    #[test]
+    fn a_save_arriving_on_the_dungeon_screen_keeps_the_walk_box_on_screen() {
+        for order in [
+            vec!["screen", "save", "screen", "frame"],
+            vec!["save", "screen", "frame", "save", "screen", "frame"],
+            vec!["screen", "frame", "save", "frame", "screen", "frame"],
+        ] {
+            let (mut s, dir) = scratch_session("wb");
+            s.walk
+                .install_plan(Ok(walk_plan_3()), unix_ms().saturating_sub(500));
+            let mut hash = 0u64;
+            for what in &order {
+                match *what {
+                    "screen" => {
+                        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+                    }
+                    "save" => {
+                        // A different save each time, as the game writes them.
+                        let mut w = idle_save();
+                        hash += 1;
+                        w.snapshot.round = Some(hash as i32);
+                        s.on_snapshot(w);
+                    }
+                    _ => {
+                        let f = s.frame(1280, 720, 96);
+                        assert!(!f.is_empty(), "overlay frame, order {order:?}");
+                    }
+                }
+            }
+            assert!(s.visible && s.walk.view, "order {order:?}");
+            assert_eq!(s.current_view(), dd_app::hudbox::View::Walk);
+            assert_eq!(s.model.actions.len(), 3, "the walk rows, order {order:?}");
+            // The drawn frame feeds the clocks; the heartbeat reports the
+            // number that was drawn next to the plan's number.
+            let presented = s.box_drawn.clone().expect("a presented frame");
+            assert_eq!(presented.rows.len(), 3);
+            assert_eq!(presented.pct_sum(), 100);
+            s.heartbeat();
+            let hb = last_heartbeat(&dir);
+            assert_eq!(hb["screen"], "dungeon_explore");
+            assert_eq!(hb["box_view"], "walk");
+            assert_eq!(hb["box_pct"], 50);
+            assert_eq!(hb["box_sum"], 100);
+            assert_eq!(hb["box_rows"], 3);
+            assert!(hb["box_ms"].is_u64(), "{hb}");
+            assert!(hb["walk_badge_ms"].is_u64(), "{hb}");
+            assert_eq!(hb["walk_badge_pct"], hb["walk_plan_pct"]);
+            assert_eq!(hb["walk_badge_pct"], 50);
+            let blockers = hb["walk_blockers"].to_string();
+            assert!(!blockers.contains("badge_number_mismatch"), "{blockers}");
+            // The step itself stays closed (the click target is unmeasured).
+            assert_eq!(hb["walk_step_ok"], false);
+            assert!(blockers.contains("target_unverified"), "{blockers}");
+            drop(s);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// No plan on the dungeon screen (unreadable saves): a box with the
+    /// named reason and "n/a", not nothing, and no badge number.
+    #[test]
+    fn the_dungeon_screen_without_a_plan_shows_the_named_reason() {
+        let (mut s, dir) = scratch_session("wn");
+        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+        assert!(s.visible && s.walk.view);
+        let f = s.frame(1280, 720, 96);
+        assert!(!f.is_empty());
+        let p = s.box_drawn.clone().unwrap();
+        assert!(p.rows.is_empty());
+        assert!(p.na_reason.as_deref().unwrap().contains("not readable"));
+        s.heartbeat();
+        let hb = last_heartbeat(&dir);
+        assert_eq!(hb["box_view"], "walk");
+        assert!(hb["box_na"].as_str().unwrap().contains("not readable"));
+        assert!(hb["box_pct"].is_null() && hb["box_ms"].is_null());
+        assert!(hb["walk_badge_ms"].is_null() && hb["walk_badge_pct"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A popup shows its box with the one row at 100 %, top-left (off the
+    /// close button), alongside the badge on the verified close X.
+    #[test]
+    fn the_popup_shows_a_box_with_its_one_row() {
+        let (mut s, dir) = scratch_session("wp");
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        s.on_snapshot(idle_save());
+        let f = s.frame(1280, 720, 96);
+        assert!(!f.is_empty());
+        let p = s.box_drawn.clone().unwrap();
+        assert_eq!(p.top_pct(), Some(100));
+        assert_eq!(p.badge_anchors, vec![dd_ui::AnchorId::PopupDismissClose]);
+        s.heartbeat();
+        let hb = last_heartbeat(&dir);
+        assert_eq!(hb["box_view"], "popup");
+        assert_eq!(hb["box_pct"], 100);
+        assert!(hb["popup_badge_ms"].is_u64());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reading nothing recognises (town, prep, camp, menus): hidden while
+    /// it flickers, then the n/a box that says no click is ranked; a save
+    /// arriving does not hide it, and a recognised screen replaces it.
+    #[test]
+    fn an_unrecognised_screen_gets_the_na_box_after_it_is_steady() {
+        let (mut s, dir) = scratch_session("wu");
+        s.on_screen(unknown_read(), Instant::now(), Vec::new());
+        assert!(!s.visible && !s.na_view, "a flicker shows nothing");
+        s.unknown_since = Instant::now().checked_sub(Duration::from_secs(3));
+        assert!(s.on_screen(unknown_read(), Instant::now(), Vec::new()));
+        assert!(s.visible && s.na_view);
+        s.on_snapshot(idle_save());
+        assert!(s.visible && s.na_view, "a save must not hide the n/a box");
+        let f = s.frame(1280, 720, 96);
+        assert!(!f.is_empty());
+        let p = s.box_drawn.clone().unwrap();
+        assert!(p.na_reason.as_deref().unwrap().contains("not recognised"));
+        s.heartbeat();
+        let hb = last_heartbeat(&dir);
+        assert_eq!(hb["box_view"], "not_recognised");
+        assert!(hb["box_pct"].is_null());
+        // A recognised screen takes over.
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        assert!(!s.na_view && s.popup_view);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3148,6 +3469,7 @@ mod tests {
             reason: None,
             highlights: Vec::new(),
             pct: Some(100),
+            confirm: false,
         }];
         s.combat_badge_since = Instant::now().checked_sub(Duration::from_secs(2));
         pause();
