@@ -27,6 +27,7 @@ pub mod provision;
 pub mod quirks;
 pub mod router;
 pub mod town;
+pub mod town_loop;
 pub mod world;
 
 pub use decision::{ClickPlan, ClickStep, PlanDecision, PlanEntry, Task, legalize};
