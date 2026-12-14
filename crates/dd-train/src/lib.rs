@@ -7,6 +7,7 @@ pub mod bc;
 pub mod checkpoint;
 pub mod env;
 pub mod eval;
+pub mod kernel_gen;
 pub mod policy;
 pub mod ppo;
 pub mod system;

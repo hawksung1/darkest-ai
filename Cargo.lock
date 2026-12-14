@@ -2286,6 +2286,7 @@ dependencies = [
  "burn",
  "dd-brain",
  "dd-core",
+ "dd-plan",
  "dd-sim",
  "libc",
  "rayon",
