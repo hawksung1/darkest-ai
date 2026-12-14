@@ -1284,6 +1284,19 @@ pub fn plan(
     })
 }
 
+/// Every action the town screens would offer for `input` now: each task
+/// [`plan`] can generate (a treatment per idle hero, activity and free slot, a
+/// buyable upgrade, a recruit, a dismissal when the roster is full) plus
+/// [`done_action`]. This is the legal list of a caller that has no live
+/// screen to read it from (the campaign A/B, tests); live, the legal list
+/// comes from the reader. Errors as [`plan`]'s input checks (an unread table).
+pub fn legal_actions(input: &TownInput, config: &TownConfig) -> Resolved<Vec<Action>> {
+    let g = generate(input, config)?;
+    let mut v: Vec<Action> = g.cands.iter().map(|c| c.action.clone()).collect();
+    v.push(done_action());
+    Ok(v)
+}
+
 /// The "done in town, go to embark" entry. Reversible: it only changes the
 /// screen, so it needs no confirm.
 pub fn done_action() -> Action {
@@ -1554,6 +1567,23 @@ mod tests {
             .unwrap_or_default();
         v.push(done_action());
         v
+    }
+
+    #[test]
+    fn legal_actions_are_the_generated_tasks_plus_done() {
+        let heroes = vec![hero("a", 60, 1.0, &[]), hero("b", 0, 1.0, &[])];
+        let i = input(heroes, vec![up("u1", 3000, 1.0, &[])]);
+        let l = legal_actions(&i, &TownConfig::default()).unwrap();
+        assert_eq!(l, all_actions(&i));
+        assert_eq!(l.last(), Some(&done_action()));
+        assert!(l.contains(&upgrade_action("abbey", "u1")));
+        // An unread table is the same "no answer" as for plan().
+        let mut bad = i.clone();
+        bad.buildings = None;
+        assert_eq!(
+            legal_actions(&bad, &TownConfig::default()),
+            Err(Unresolved::MissingInput("buildings"))
+        );
     }
 
     fn run(w: &WorldView, i: &TownInput) -> Resolved<TownOutput> {

@@ -26,11 +26,13 @@
 //! **[unverified]** a guess that is a named switch. Nothing here was measured
 //! in the game and every kernel used in tests is invented.
 //!
-//! The planner's own town (A4) does not exist yet (`town.rs` is a stub that
-//! answers `NotImplemented`), so the A/B of "rules-only town vs planner town"
-//! runs the machinery ([`compare`]) on two [`TownPolicy`] values; the planner
-//! arm is pending A4 (`docs/design/calibration.md`, section 6).
+//! The planner's own town (A4) is a [`TownPolicy`] in [`crate::town_ab`], which
+//! also holds the wallet-paying rules-only baseline it is compared with and
+//! the synthetic economy both pay from; the A/B of "rules-only town vs
+//! planner town" is [`compare`] over those two policies
+//! (`docs/research/planner-ab-001.md`).
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -249,8 +251,10 @@ pub const LEDGER: [CampaignLedgerEntry; CampaignMechanic::COUNT] = [
         mechanic: CampaignMechanic::Economy,
         fidelity: CampFidelity::Omitted,
         tag: "[design]",
-        note: "no gold, heirlooms, prices or building upgrades: supplies and recruits are \
-               free (bias: optimistic); the planner town (A4) needs this",
+        note: "no gold, heirlooms, prices or building upgrades in the simulator: supplies and \
+               recruits are free (bias: optimistic). The town A/B policies (`town_ab`) keep a \
+               synthetic wallet in their own per-run `TownState` that the simulator never \
+               reads, so the row stays Omitted",
     },
     CampaignLedgerEntry {
         mechanic: CampaignMechanic::HeroGrowth,
@@ -434,20 +438,38 @@ pub struct TownCtx<'a> {
     pub stage_index: usize,
 }
 
-/// What the campaign does in town and when choosing a party. The planner's
-/// town (A4) will implement this; today only the rules-only baseline
-/// ([`RulesOnlyTown`]) exists.
+/// Per-run state a [`TownPolicy`] may keep between its visits (the synthetic
+/// wallet of the town A/B, [`crate::town_ab`]). The simulator creates a
+/// default one per run, hands it to every visit and never reads it: the
+/// economy stays an `Omitted` row of the campaign ledger, and a policy that
+/// uses this state says so in its own report (planner-ab-001 section 2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TownState {
+    /// Gold in the wallet (a policy-side number, never read from a save).
+    pub gold: u64,
+    /// Week of the previous visit (`None` before the first one).
+    pub last_visit_week: Option<u32>,
+    /// Ids of the building upgrades bought in this run.
+    pub purchased: BTreeSet<String>,
+}
+
+/// What the campaign does in town and when choosing a party. Two kinds
+/// exist: the rules-only baselines ([`RulesOnlyTown`], and the wallet-paying
+/// baseline in [`crate::town_ab`]) and the planner's town (A4, also in
+/// [`crate::town_ab`]).
 pub trait TownPolicy: Sync {
     /// Stable id of the policy (written into reports).
     fn id(&self) -> &str;
 
     /// One town visit before an expedition: treat heroes, recruit. Draws
-    /// only from `rng` so that the run stays deterministic. n/a when a hero
-    /// value it needs is `None`.
+    /// only from `rng` so that the run stays deterministic. `state` is this
+    /// run's private town state (fresh per run). n/a when a hero value it
+    /// needs is `None`.
     fn visit(
         &self,
         ctx: &TownCtx<'_>,
         roster: &mut Vec<HeroSlot>,
+        state: &mut TownState,
         rng: &mut Pcg32,
     ) -> Result<(), CampaignNa>;
 
@@ -522,6 +544,30 @@ impl RulesOnlyTown {
     }
 }
 
+/// The baseline's recruiting: up to `recruits_per_visit` heroes, each of the
+/// first class in the class order the roster lacks, while the roster is
+/// smaller than the class order. Returns how many were added.
+pub(crate) fn recruit_missing(r: &TownRules, roster: &mut Vec<HeroSlot>) -> usize {
+    let mut added = 0;
+    for _ in 0..r.recruits_per_visit {
+        if roster.len() >= r.class_order.len() {
+            break;
+        }
+        let missing = r
+            .class_order
+            .iter()
+            .find(|c| !roster.iter().any(|h| &h.class == *c));
+        let Some(class) = missing else { break };
+        roster.push(HeroSlot {
+            class: class.clone(),
+            max_hp: Some(r.recruit_max_hp),
+            stress: Some(r.recruit_stress),
+        });
+        added += 1;
+    }
+    added
+}
+
 impl TownPolicy for RulesOnlyTown {
     fn id(&self) -> &str {
         "rules-only-town-v0"
@@ -531,6 +577,7 @@ impl TownPolicy for RulesOnlyTown {
         &self,
         _ctx: &TownCtx<'_>,
         roster: &mut Vec<HeroSlot>,
+        _state: &mut TownState,
         _rng: &mut Pcg32,
     ) -> Result<(), CampaignNa> {
         let r = &self.rules;
@@ -553,21 +600,7 @@ impl TownPolicy for RulesOnlyTown {
                 }
             }
         }
-        for _ in 0..r.recruits_per_visit {
-            if roster.len() >= r.class_order.len() {
-                break;
-            }
-            let missing = r
-                .class_order
-                .iter()
-                .find(|c| !roster.iter().any(|h| &h.class == *c));
-            let Some(class) = missing else { break };
-            roster.push(HeroSlot {
-                class: class.clone(),
-                max_hp: Some(r.recruit_max_hp),
-                stress: Some(r.recruit_stress),
-            });
-        }
+        recruit_missing(r, roster);
         Ok(())
     }
 
@@ -773,6 +806,7 @@ impl<'a, 'k> CampaignSim<'a, 'k> {
         let mut week = week0;
         let mut deaths = deaths0;
         let mut progress = done;
+        let mut town_state = TownState::default();
         let mut run = GameRun {
             end: GameEnd::Failed(FailReason::WeekLimit),
             week_end: week0,
@@ -822,7 +856,7 @@ impl<'a, 'k> CampaignSim<'a, 'k> {
                 stage_index: progress,
             };
             let mut town_rng = Pcg32::new(stream(seed, week, TOWN), splitmix64(TOWN));
-            policy.visit(&ctx, &mut roster, &mut town_rng)?;
+            policy.visit(&ctx, &mut roster, &mut town_state, &mut town_rng)?;
             let Some(party_idx) = policy.choose_party(&ctx, &roster)? else {
                 run.idle_weeks += 1;
                 week += 1;
@@ -1602,6 +1636,7 @@ mod tests {
                 &self,
                 _: &TownCtx<'_>,
                 _: &mut Vec<HeroSlot>,
+                _: &mut TownState,
                 _: &mut Pcg32,
             ) -> Result<(), CampaignNa> {
                 Ok(())
@@ -1781,6 +1816,7 @@ mod tests {
             &self,
             _: &TownCtx<'_>,
             _: &mut Vec<HeroSlot>,
+            _: &mut TownState,
             rng: &mut Pcg32,
         ) -> Result<(), CampaignNa> {
             if rng.below(2) == 0 {
