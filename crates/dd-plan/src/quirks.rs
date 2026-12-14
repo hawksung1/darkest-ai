@@ -46,19 +46,22 @@ pub struct HeroQuirk {
 }
 
 /// Quirk numbers. Every field is a rule that the caller states; the wiki
-/// constructor is the second-hand default set, tagged [wiki].
+/// constructor is the second-hand default set, tagged [wiki]. Every number
+/// here is [unverified] against the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuirkRules {
     /// Most positive quirks a hero can hold (5 [wiki: rules-coverage
-    /// W-Quirks]; "an 11th replaces a random one" is not modelled).
+    /// W-Quirks] [unverified]; "an 11th replaces a random one" is not
+    /// modelled). Not used yet: no rule reads it.
     pub max_positive: u8,
-    /// Most negative quirks a hero can hold (5 [wiki]).
+    /// Most negative quirks a hero can hold (5 [wiki] [unverified]). Not
+    /// used yet: no rule reads it.
     pub max_negative: u8,
-    /// Most locked positive quirks per hero (3 [wiki: Sanitarium]).
+    /// Most locked positive quirks per hero (3 [wiki: Sanitarium] [unverified]).
     pub max_locked_positive: u8,
-    /// Negative quirks one treatment session can remove (1 [wiki]).
+    /// Negative quirks one treatment session can remove (1 [wiki] [unverified]).
     pub negative_per_session: u8,
-    /// Positive quirks one treatment session can lock (1 [wiki]).
+    /// Positive quirks one treatment session can lock (1 [wiki] [unverified]).
     pub positive_per_session: u8,
 }
 

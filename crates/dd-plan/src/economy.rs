@@ -425,11 +425,12 @@ pub struct UpgradeOrder {
 pub fn order_upgrades(tree: &UpgradeTree, gold_per_heirloom: f64) -> UpgradeOrder {
     let mut tree = tree.clone();
     let mut skipped: Vec<(String, Unresolved)> = Vec::new();
-    for o in &tree.offers {
+    for (pos, o) in tree.offers.iter().enumerate() {
         if tree.purchased.contains(&o.id) {
             continue;
         }
-        if let Err(e) = tree.chain(tree.index(&o.id).unwrap_or(0)) {
+        // By position: an id lookup would hit the first of two equal ids.
+        if let Err(e) = tree.chain(pos) {
             skipped.push((o.id.clone(), e));
         }
     }

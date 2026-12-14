@@ -33,17 +33,23 @@
 //!    with utility 0.
 //! 4. The probability that a plan is best comes from the bootstrap. A plan
 //!    becomes its **first task**; plans that share a first task add their
-//!    probabilities (planner.md 3.2), and the shown whole percents are the
-//!    shares **among the acting steps**. [`TownOutput::hold_p`] is the
-//!    probability that doing nothing is best; when it is at least the best
-//!    step's probability the answer is [`Unresolved::Pending`] and nothing is
-//!    proposed. The result passes through [`legalize`] (rule 2).
+//!    probabilities (planner.md 3.2). Plans with any task outside `legal` are
+//!    dropped **before** ranking, so every percent is the probability that
+//!    its button is the one to press now (D-068) and the entries sum to 100.
+//!    "Done in town, go to embark" is an explicit reversible entry
+//!    ([`done_action`], a `navigate` to the embark screen, no confirm)
+//!    carrying [`TownOutput::hold_p`]; when doing nothing is best it is the
+//!    top entry (there is no `Pending` for it). Entries at 0% of an
+//!    irreversible kind are dropped. The result passes through [`legalize`]
+//!    (rule 2). When the done entry is not legal it is not a button: it does
+//!    not compete and `hold_p` is 0.
 //!
 //! Irreversible steps (every kind this module emits is irreversible per
 //! [`dd_core::ActionKind::is_irreversible`]; an unknown kind counts as
 //! irreversible) carry [`TownEntry::needs_confirm`] for the ConfirmGate.
 //!
 //! # Action parameters (the schema a legal-action list must match)
+//! - `navigate`: `screen` = `prep` ([`done_action`]).
 //! - `treat`: `building`, `activity`, `hero`, `slot` (1-based next free
 //!   slot), plus `disease` or `quirk` for those services.
 //! - `upgrade`: `building`, `node`.
@@ -61,7 +67,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dd_core::score::{DEFAULT_RESAMPLES, rank_by_paired_utilities};
-use dd_core::{Action, ActionKind, ParamValue, Screen};
+use dd_core::{Action, ActionKind, ParamValue, RankedAction, Screen, enforce_legal};
 use dd_data::outofcombat::OocDomain;
 use dd_sim::rng::Pcg32;
 
@@ -383,7 +389,9 @@ pub struct Skipped {
 /// One ranked plan (for the log and the tests).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlanSummary {
-    /// The tasks in order; the first is the step the plan becomes.
+    /// The tasks in order; the first is the step the plan becomes. A later
+    /// `treat` in a pool already used by an earlier task of the plan carries
+    /// the following slot [unverified].
     pub tasks: Vec<Action>,
     /// Everything the plan spends.
     pub spent: Cost,
@@ -399,13 +407,15 @@ pub struct PlanSummary {
 pub struct TownEntry {
     /// The task (action and click plan).
     pub task: Task,
-    /// Whole percent among the acting steps.
+    /// Whole percent: the probability that this is the button to press now
+    /// (uncalibrated rule weights); the entries sum to 100.
     pub percent: u32,
     /// Always [`SOURCE_LABEL`] in the rule phase.
     pub source: &'static str,
     /// Always `true` until calibrated ([`UNCALIBRATED_LABEL`]).
     pub uncalibrated: bool,
-    /// The step is irreversible: the ConfirmGate must ask.
+    /// The step is irreversible: the ConfirmGate must ask (false for the
+    /// reversible done entry).
     pub needs_confirm: bool,
 }
 
@@ -418,8 +428,8 @@ pub struct TownOutput {
     pub entries: Vec<TownEntry>,
     /// Candidate plans, best first.
     pub plans: Vec<PlanSummary>,
-    /// Probability that doing nothing is the best option; the entry percents
-    /// are shares among acting steps only.
+    /// Probability that doing nothing is the best option, the share of the
+    /// [`done_action`] entry (0 when that action is not legal).
     pub hold_p: f64,
     /// The order to buy upgrades in (prerequisites first), over the whole
     /// tree, whether or not affordable now.
@@ -434,7 +444,9 @@ pub fn needs_confirm(action: &Action) -> bool {
     action.typed_kind().is_none_or(ActionKind::is_irreversible)
 }
 
-/// The `treat` action. `extra` is `("disease", id)` or `("quirk", id)`.
+/// The `treat` action. `slot` is the next free slot, `used + 1` [unverified];
+/// a later task of a plan in the same pool is shown with the slot after the
+/// earlier ones (see [`PlanSummary::tasks`]). `extra` is `("disease", id)` or `("quirk", id)`.
 pub fn treat_action(
     building: &str,
     activity: &str,
@@ -1056,6 +1068,7 @@ fn click_plan(action: &Action) -> ClickPlan {
             step("town.hero.dismiss".to_string()),
             step("town.dismiss.confirm".to_string()),
         ],
+        Some(ActionKind::Navigate) => vec![step("town.embark".to_string())],
         _ => Vec::new(),
     };
     ClickPlan { steps }
@@ -1065,10 +1078,11 @@ fn click_plan(action: &Action) -> ClickPlan {
 ///
 /// Errors (all "n/a", no click): a missing world field or data table, an
 /// unread top-level table of the input, disagreeing roster counts
-/// ([`Unresolved::Pending`]), and [`Unresolved::Pending`] when doing nothing
-/// is at least as likely to be best as any step (also when no task is
-/// available at all). [`Unresolved::NoLegalAction`] when `legal` holds none
-/// of the planned steps. A task whose own data are unread is skipped and
+/// ([`Unresolved::Pending`]). Doing nothing is not an error: it is the
+/// [`done_action`] entry (also when no task is available at all, unless that
+/// action is not legal, then [`Unresolved::Pending`]).
+/// [`Unresolved::NoLegalAction`] when `legal` holds no live plan and not the
+/// done action. A task whose own data are unread is skipped and
 /// listed in [`TownOutput::skipped`].
 pub fn plan(
     world: &WorldView,
@@ -1166,22 +1180,41 @@ pub fn plan(
             }
         }
     }
+    let hold = done_action();
+    let hold_legal = is_legal(&hold, legal);
     if plans.is_empty() {
         // Nothing worth doing. Name an unread table when that is the cause.
         let unread = g.skipped.iter().find_map(|s| match s.reason {
             Unresolved::MissingInput(n) => Some(n),
             _ => None,
         });
-        return Err(match unread {
-            Some(n) if g.cands.is_empty() => Unresolved::MissingInput(n),
-            _ => Unresolved::Pending("no town task beats doing nothing"),
-        });
+        if let (Some(n), true) = (unread, g.cands.is_empty()) {
+            return Err(Unresolved::MissingInput(n));
+        }
+        if !hold_legal {
+            return Err(Unresolved::Pending("no town task beats doing nothing"));
+        }
+        // Doing nothing is the button to press: the explicit entry.
+        return hold_only(&hold, g.skipped, upgrade_order);
     }
     // Stable sort: equal means keep generation order.
     plans.sort_by(|a, b| dot(&mid, &b.2).total_cmp(&dot(&mid, &a.2)));
+    // Legal first (rule 2): a plan is live only when every one of its tasks
+    // is legal, so a dismiss-then-recruit pair never starts with a dismissal
+    // whose recruit cannot follow. Then rank what is left against doing
+    // nothing, so the percents describe what can actually be pressed.
+    plans.retain(|(picked, _, _)| picked.iter().all(|&i| is_legal(&g.cands[i].action, legal)));
     plans.truncate(config.max_candidates);
+    if plans.is_empty() {
+        if !hold_legal {
+            return Err(Unresolved::NoLegalAction);
+        }
+        return hold_only(&hold, g.skipped, upgrade_order);
+    }
 
-    // Paired draws; the last row is "do nothing" (utility 0 in every draw).
+    // Paired draws; the last row is "do nothing" (utility 0 in every draw),
+    // present only when the done entry is legal (otherwise it is not a
+    // button, and `hold_p` is 0).
     let draws: Vec<[f64; TERMS]> = (0..config.samples)
         .map(|k| {
             config
@@ -1193,10 +1226,16 @@ pub fn plan(
         .iter()
         .map(|(_, _, t)| draws.iter().map(|w| dot(w, t)).collect())
         .collect();
-    utils.push(vec![0.0; draws.len()]);
+    if hold_legal {
+        utils.push(vec![0.0; draws.len()]);
+    }
     let ranking = rank_by_paired_utilities(&utils, config.eps, config.resamples, config.seed)
         .ok_or(Unresolved::BadWeights)?;
-    let hold_p = ranking.p[plans.len()];
+    let hold_p = if hold_legal {
+        ranking.p[plans.len()]
+    } else {
+        0.0
+    };
 
     // Plans that share a first task add their probabilities (planner.md 3.2).
     let steps = aggregate_steps(
@@ -1205,13 +1244,7 @@ pub fn plan(
             .zip(&ranking.p)
             .map(|((picked, _, _), p)| (picked.first().map(|&i| g.cands[i].action.clone()), *p)),
     );
-    let best_step = steps.iter().map(|(_, w)| *w).fold(0.0_f64, f64::max);
-    if hold_p >= best_step {
-        return Err(Unresolved::Pending(
-            "doing nothing is at least as likely to be best as any step",
-        ));
-    }
-    let tasks: Vec<(Task, f64)> = steps
+    let mut tasks: Vec<(Task, f64)> = steps
         .into_iter()
         .map(|(action, w)| {
             let plan = click_plan(&action);
@@ -1225,24 +1258,16 @@ pub fn plan(
             )
         })
         .collect();
-    let decision = legalize(PlanDecision::from_weights(tasks)?, legal)?;
-    let entries = decision
-        .entries()
-        .iter()
-        .map(|e| TownEntry {
-            task: e.task.clone(),
-            percent: e.percent,
-            source: SOURCE_LABEL,
-            uncalibrated: true,
-            needs_confirm: needs_confirm(&e.task.action),
-        })
-        .collect();
+    if hold_legal {
+        tasks.push((done_task(&hold), hold_p));
+    }
+    let (decision, entries) = finish(PlanDecision::from_weights(tasks)?, legal)?;
     let mut summaries: Vec<PlanSummary> = plans
         .iter()
         .zip(&ranking.p)
         .zip(&ranking.mean)
         .map(|(((picked, spent, _), p), mean)| PlanSummary {
-            tasks: picked.iter().map(|&i| g.cands[i].action.clone()).collect(),
+            tasks: plan_actions(&g, picked),
             spent: spent.clone(),
             p: *p,
             mean_utility: *mean,
@@ -1257,6 +1282,101 @@ pub fn plan(
         upgrade_order,
         skipped: g.skipped,
     })
+}
+
+/// The "done in town, go to embark" entry. Reversible: it only changes the
+/// screen, so it needs no confirm.
+pub fn done_action() -> Action {
+    Action::new(ActionKind::Navigate.name()).with("screen", Screen::Prep.name())
+}
+
+fn done_task(action: &Action) -> Task {
+    Task {
+        module: ModuleId::Town,
+        action: action.clone(),
+        plan: click_plan(action),
+    }
+}
+
+/// Whether `legal` holds `action`, decided by `enforce_legal` (the single
+/// identity rule).
+fn is_legal(action: &Action, legal: &[Action]) -> bool {
+    !enforce_legal(vec![RankedAction::new(action.clone(), 1.0)], legal).is_empty()
+}
+
+/// The output when doing nothing is the only live option: the done entry
+/// alone at 100.
+fn hold_only(
+    hold: &Action,
+    skipped: Vec<Skipped>,
+    upgrade_order: UpgradeOrder,
+) -> Resolved<TownOutput> {
+    let (decision, entries) = finish(
+        PlanDecision::from_weights(vec![(done_task(hold), 1.0)])?,
+        std::slice::from_ref(hold),
+    )?;
+    Ok(TownOutput {
+        decision,
+        entries,
+        plans: Vec::new(),
+        hold_p: 1.0,
+        upgrade_order,
+        skipped,
+    })
+}
+
+/// Legalizes the decision (rule 2), drops 0% entries of irreversible kinds
+/// (nobody should be invited to press them) and labels the rest.
+fn finish(decision: PlanDecision, legal: &[Action]) -> Resolved<(PlanDecision, Vec<TownEntry>)> {
+    let decision = legalize(decision, legal)?;
+    let kept: Vec<(Task, f64)> = decision
+        .entries()
+        .iter()
+        .filter(|e| e.percent > 0 || !needs_confirm(&e.task.action))
+        .map(|e| (e.task.clone(), f64::from(e.percent)))
+        .collect();
+    let decision = if kept.len() == decision.entries().len() {
+        decision
+    } else {
+        // The kept percents already sum to 100: the split is unchanged.
+        PlanDecision::from_weights(kept)?
+    };
+    let entries = decision
+        .entries()
+        .iter()
+        .map(|e| TownEntry {
+            task: e.task.clone(),
+            percent: e.percent,
+            source: SOURCE_LABEL,
+            uncalibrated: true,
+            needs_confirm: needs_confirm(&e.task.action),
+        })
+        .collect();
+    Ok((decision, entries))
+}
+
+/// The actions of a plan in order. A `treat` after another task of the same
+/// slot pool takes the next slot (`used + 1 + earlier uses`) [unverified:
+/// that the game fills slots in this order]; the legal list and the first
+/// task keep the base slot.
+fn plan_actions(g: &Generated, picked: &[usize]) -> Vec<Action> {
+    let mut taken: BTreeMap<usize, i64> = BTreeMap::new();
+    picked
+        .iter()
+        .map(|&i| {
+            let c = &g.cands[i];
+            let mut a = c.action.clone();
+            if let (CandKind::Treat, Some(pi)) = (c.kind, c.pool) {
+                let before = taken.entry(pi).or_insert(0);
+                if let Some(ParamValue::Int(base)) = a.params.get("slot").cloned() {
+                    a.params
+                        .insert("slot".to_string(), ParamValue::Int(base + *before));
+                }
+                *before += 1;
+            }
+            a
+        })
+        .collect()
 }
 
 /// The `town` module. Holds its input snapshot; `None` = nothing read yet.
@@ -1429,9 +1549,11 @@ mod tests {
     }
 
     fn all_actions(i: &TownInput) -> Vec<Action> {
-        generate(i, &TownConfig::default())
+        let mut v: Vec<Action> = generate(i, &TownConfig::default())
             .map(|g| g.cands.iter().map(|c| c.action.clone()).collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        v.push(done_action());
+        v
     }
 
     fn run(w: &WorldView, i: &TownInput) -> Resolved<TownOutput> {
@@ -1485,9 +1607,9 @@ mod tests {
         let heroes = vec![hero("a", 0, 1.0, &[("meh", false)])];
         let i = input(heroes, vec![up("u1", 3000, 3.0, &[])]);
         let o = run(&world(3000, 1), &i).unwrap();
-        assert_eq!(o.entries.len(), 1, "{:?}", kinds(&o));
+        assert_eq!(kinds(&o), vec!["upgrade", "navigate"]);
         assert_eq!(o.entries[0].task.action, upgrade_action("abbey", "u1"));
-        assert_eq!(o.entries[0].percent, 100);
+        assert_eq!(o.entries.iter().map(|e| e.percent).sum::<u32>(), 100);
         // The mild quirk never became a task.
         assert!(o.plans.iter().all(|p| p.tasks.len() == 1));
     }
@@ -1550,17 +1672,19 @@ mod tests {
         let mut i = input(heroes, vec![]);
         i.roster_cap = Some(2);
         i.offers = Some(vec![offer("r1", 0.5)]);
-        assert!(matches!(run(&world(0, 2), &i), Err(Unresolved::Pending(_))));
+        let o = run(&world(0, 2), &i).unwrap();
+        assert_eq!(kinds(&o), vec!["navigate"]);
+        assert_eq!(o.entries[0].percent, 100);
         // With gold to spare nothing changes about the dismissal: only
         // treatments may appear.
-        if let Ok(o) = run(&world(5000, 2), &i) {
-            assert!(!kinds(&o).contains(&"dismiss_hero"), "{:?}", kinds(&o));
-            assert!(
-                o.plans
-                    .iter()
-                    .all(|p| p.tasks.iter().all(|t| t.kind != "dismiss_hero"))
-            );
-        }
+        let o = run(&world(5000, 2), &i).unwrap();
+        assert!(!kinds(&o).contains(&"dismiss_hero"), "{:?}", kinds(&o));
+        assert!(
+            o.plans
+                .iter()
+                .all(|p| p.tasks.iter().all(|t| t.kind != "dismiss_hero"))
+        );
+        assert_eq!(o.decision.total_percent(), 100);
     }
 
     #[test]
@@ -1586,7 +1710,8 @@ mod tests {
         let mut i = input(vec![], vec![o1]);
         i.heirlooms = Some([("bust".to_string(), 2u64)].into());
         // 2 of 3 heirlooms: not offered at all.
-        assert!(run(&world(5000, 0), &i).is_err());
+        let r = run(&world(5000, 0), &i).unwrap();
+        assert_eq!(kinds(&r), vec!["navigate"]);
         i.heirlooms = Some([("bust".to_string(), 3u64)].into());
         let o = run(&world(5000, 0), &i).unwrap();
         assert_eq!(o.entries[0].task.action, upgrade_action("abbey", "u1"));
@@ -1617,7 +1742,10 @@ mod tests {
         };
         // 1400 needed, 2000 held, 1000 reserved: only 1000 spendable.
         let r = plan(&world(2000, 1), &i, &cfg, &all_actions(&i));
-        assert!(matches!(r, Err(Unresolved::Pending(_))), "{r:?}");
+        let r = r.unwrap();
+        assert_eq!(kinds(&r), vec!["navigate"]);
+        assert_eq!((r.entries[0].percent, r.hold_p), (100, 1.0));
+        assert!(r.plans.is_empty());
         let o = plan(&world(2400, 1), &i, &cfg, &all_actions(&i)).unwrap();
         assert!(o.plans.iter().all(|p| p.spent.gold <= 1400));
     }
@@ -1630,7 +1758,7 @@ mod tests {
         // visit fits.
         i.buildings.as_mut().unwrap()[0].pools[0] = pool("cloister", 2, 1);
         let o = run(&world(10_000, 2), &i).unwrap();
-        for e in &o.entries {
+        for e in o.entries.iter().filter(|e| e.task.action.kind == "treat") {
             assert_eq!(
                 e.task.action.params.get("slot"),
                 Some(&ParamValue::Int(2)),
@@ -1641,7 +1769,31 @@ mod tests {
         assert!(o.plans.iter().all(|p| p.tasks.len() == 1));
         // Full pool: no treatment at all.
         i.buildings.as_mut().unwrap()[0].pools[0] = pool("cloister", 2, 2);
-        assert!(run(&world(10_000, 2), &i).is_err());
+        assert_eq!(
+            kinds(&run(&world(10_000, 2), &i).unwrap()),
+            vec!["navigate"]
+        );
+        // Two free slots (next free is 2): the second task of a plan shows
+        // slot 3, the first (the step itself) slot 2.
+        i.buildings.as_mut().unwrap()[0].pools[0] = pool("cloister", 3, 1);
+        let o = run(&world(10_000, 2), &i).unwrap();
+        let two = o
+            .plans
+            .iter()
+            .find(|p| p.tasks.len() == 2)
+            .expect("a two-visit plan");
+        let slots: Vec<_> = two
+            .tasks
+            .iter()
+            .map(|t| t.params.get("slot").cloned())
+            .collect();
+        assert_eq!(
+            slots,
+            vec![Some(ParamValue::Int(2)), Some(ParamValue::Int(3))]
+        );
+        for e in o.entries.iter().filter(|e| e.task.action.kind == "treat") {
+            assert_eq!(e.task.action.params.get("slot"), Some(&ParamValue::Int(2)));
+        }
     }
 
     #[test]
@@ -1703,9 +1855,9 @@ mod tests {
             ("great", false),
         ];
         let i = input(vec![hero("a", 0, 30.0, &q)], vec![]);
-        let r = run(&world(50_000, 1), &i);
+        let r = run(&world(50_000, 1), &i).unwrap();
         // Nothing else to do, and the only candidate would be the 4th lock.
-        assert!(r.is_err(), "{:?}", r.map(|o| kinds(&o).len()));
+        assert_eq!(kinds(&r), vec!["navigate"]);
         // With two locked, a lock is offered.
         let q = [("good", true), ("good", true), ("great", false)];
         let i = input(vec![hero("a", 0, 30.0, &q)], vec![]);
@@ -1726,8 +1878,13 @@ mod tests {
         );
         let o = run(&world(1000, 0), &i).unwrap();
         // Only the gate is buyable now.
-        assert_eq!(o.entries.len(), 1);
-        assert_eq!(o.entries[0].task.action, upgrade_action("abbey", "gate"));
+        let ups: Vec<&TownEntry> = o
+            .entries
+            .iter()
+            .filter(|e| e.task.action.kind == "upgrade")
+            .collect();
+        assert_eq!(ups.len(), 1);
+        assert_eq!(ups[0].task.action, upgrade_action("abbey", "gate"));
         assert_eq!(o.upgrade_order.order, vec!["gate", "prize"]);
     }
 
@@ -1878,6 +2035,13 @@ mod tests {
         let o = run(&w, &i).unwrap();
         for e in &o.entries {
             let kind = e.task.action.typed_kind().expect("known kind");
+            if kind == ActionKind::Navigate {
+                // The done entry only changes the screen: reversible.
+                assert_eq!(e.task.action, done_action());
+                assert!(!kind.is_irreversible());
+                assert!(!e.needs_confirm);
+                continue;
+            }
             assert!(
                 [
                     ActionKind::Treat,
@@ -1915,18 +2079,23 @@ mod tests {
     fn entry_percent_is_the_share_of_the_plans_that_start_with_it() {
         let (w, i) = rich();
         let o = run(&w, &i).unwrap();
-        let acting: f64 = o.plans.iter().map(|p| p.p).sum();
+        // Plans and doing nothing share the probability mass.
+        let acting: f64 = o.plans.iter().map(|p| p.p).sum::<f64>() + o.hold_p;
+        assert!((acting - 1.0).abs() < 1e-9, "{acting}");
         // Plans sharing a first step exist (fill orders), so this pins that
         // their probabilities are added, not split or dropped.
         let mut shared = false;
         for e in &o.entries {
-            let firsts: Vec<f64> = o
+            let mut firsts: Vec<f64> = o
                 .plans
                 .iter()
                 .filter(|p| p.tasks[0] == e.task.action)
                 .map(|p| p.p)
                 .collect();
             shared |= firsts.len() > 1;
+            if e.task.action == done_action() {
+                firsts.push(o.hold_p);
+            }
             let expect = 100.0 * firsts.iter().sum::<f64>() / acting;
             assert!(
                 (f64::from(e.percent) - expect).abs() <= 1.0,
@@ -2183,7 +2352,40 @@ mod tests {
                 let mut pool_use: BTreeMap<(String, String), u32> = BTreeMap::new();
                 let mut roster = i.heroes.len() as u32;
                 for t in &p.tasks {
-                    assert!(legal.contains(t), "case {case}: {t:?} not legal");
+                    // Every task is legal; a later `treat` of a pool already
+                    // used by the plan carries the following slot.
+                    let mut base = t.clone();
+                    base.params.remove("slot");
+                    let found = legal.iter().find(|l| {
+                        let mut x = (*l).clone();
+                        x.params.remove("slot");
+                        x == base
+                    });
+                    let Some(found) = found else {
+                        panic!("case {case}: {t:?} not legal");
+                    };
+                    if t.typed_kind() == Some(ActionKind::Treat) {
+                        let (b, a) = (str_param(t, "building"), str_param(t, "activity"));
+                        let pool = i
+                            .buildings
+                            .as_ref()
+                            .unwrap()
+                            .iter()
+                            .find(|x| x.id == b)
+                            .and_then(|x| x.activities.iter().find(|y| y.id == a))
+                            .map(|y| y.pool.clone())
+                            .unwrap();
+                        let before =
+                            i64::from(pool_use.get(&(b.to_string(), pool)).copied().unwrap_or(0));
+                        let Some(ParamValue::Int(base_slot)) = found.params.get("slot") else {
+                            panic!("treat without slot");
+                        };
+                        assert_eq!(
+                            t.params.get("slot"),
+                            Some(&ParamValue::Int(base_slot + before)),
+                            "case {case}"
+                        );
+                    }
                     let c = price_of(&i, t);
                     g += u128::from(c.gold);
                     for (k, n) in &c.heirlooms {
@@ -2246,11 +2448,165 @@ mod tests {
                 }
             }
             for e in &o.entries {
-                assert!(e.needs_confirm);
+                assert_eq!(e.needs_confirm, e.task.action != done_action());
             }
         }
         // The generator must actually exercise the planner.
         assert!(decided >= 60, "only {decided} of 400 cases decided");
         assert!(multi >= 20, "only {multi} multi-task plans");
+    }
+
+    /// 3000 gold; u1 is the best buy and shares its first step between a
+    /// plan with u2 (best-value fill) and one with the cheaper u3
+    /// (cheapest-first fill). Placeholder numbers, tuned so both are large.
+    fn shared_first_step_fixture() -> (WorldView, TownInput) {
+        let i = input(
+            vec![],
+            vec![
+                up("u1", 1500, 3.0, &[]),
+                up("u2", 1500, 1.1, &[]),
+                up("u3", 1000, 1.01, &[]),
+            ],
+        );
+        (world(3000, 0), i)
+    }
+
+    #[test]
+    fn two_plans_with_a_shared_first_step_add_their_large_shares() {
+        let (w, i) = shared_first_step_fixture();
+        let o = run(&w, &i).unwrap();
+        let u1 = upgrade_action("abbey", "u1");
+        let sharing: Vec<f64> = o
+            .plans
+            .iter()
+            .filter(|p| p.tasks[0] == u1)
+            .map(|p| p.p)
+            .collect();
+        assert!(sharing.len() >= 2, "{sharing:?}");
+        assert!(sharing.iter().all(|p| *p >= 0.08), "{sharing:?}");
+        let total: f64 = sharing.iter().sum();
+        let e = o.entries.iter().find(|e| e.task.action == u1).unwrap();
+        // The sum, not the first plan alone (which would read ~44%).
+        let single = sharing.iter().copied().fold(0.0, f64::max);
+        assert!(total - single >= 0.08, "{total} {single}");
+        assert!(
+            (f64::from(e.percent) - 100.0 * total).abs() <= 1.0,
+            "{} vs {}",
+            e.percent,
+            100.0 * total
+        );
+        assert_eq!(o.entries.iter().map(|e| e.percent).sum::<u32>(), 100);
+    }
+
+    #[test]
+    fn done_entry_is_reversible_and_carries_hold_p_so_percents_sum_to_100() {
+        let (w, i) = rich();
+        let o = run(&w, &i).unwrap();
+        assert_eq!(o.decision.total_percent(), 100);
+        let on_plans: f64 = o.plans.iter().map(|p| p.p).sum();
+        assert!((on_plans + o.hold_p - 1.0).abs() < 1e-9);
+        // Doing nothing best: no Pending, the done entry is on top.
+        let i2 = input(vec![hero("a", 0, 1.0, &[])], vec![]);
+        let o2 = run(&world(0, 1), &i2).unwrap();
+        let top = &o2.entries[0];
+        assert_eq!(top.task.action, done_action());
+        assert_eq!(top.task.action.params.get("screen"), Some(&"prep".into()));
+        assert!(!top.needs_confirm);
+        assert!(top.uncalibrated);
+        assert_eq!(top.source, SOURCE_LABEL);
+        assert_eq!(top.percent, 100);
+        assert_eq!(o2.hold_p, 1.0);
+        assert_eq!(top.task.plan.steps.len(), 1);
+    }
+
+    #[test]
+    fn a_dismissal_whose_recruit_is_not_legal_is_never_proposed() {
+        let heroes = vec![
+            hero("a", 0, 1.0, &[("awful", false)]),
+            hero("b", 0, 1.0, &[]),
+        ];
+        let mut i = input(heroes, vec![]);
+        i.roster_cap = Some(2);
+        i.offers = Some(vec![offer("r1", 2.0)]);
+        let w = world(0, 2);
+        let full = run(&w, &i).unwrap();
+        assert_eq!(full.entries[0].task.action, dismiss_action("a"));
+        let without: Vec<Action> = all_actions(&i)
+            .into_iter()
+            .filter(|a| *a != recruit_action("r1"))
+            .collect();
+        let o = plan(&w, &i, &TownConfig::default(), &without).unwrap();
+        assert!(
+            o.entries
+                .iter()
+                .all(|e| e.task.action.kind != "dismiss_hero"),
+            "{:?}",
+            kinds(&o)
+        );
+        assert!(
+            o.plans
+                .iter()
+                .all(|p| p.tasks.iter().all(|t| t.kind != "dismiss_hero"))
+        );
+        assert_eq!(kinds(&o), vec!["navigate"]);
+        // Without the done action either, nothing is left to press.
+        let neither: Vec<Action> = without
+            .into_iter()
+            .filter(|a| *a != done_action())
+            .collect();
+        assert_eq!(
+            plan(&w, &i, &TownConfig::default(), &neither),
+            Err(Unresolved::NoLegalAction)
+        );
+    }
+
+    #[test]
+    fn an_illegal_best_step_does_not_inflate_the_next_step_against_doing_nothing() {
+        let i = input(
+            vec![],
+            vec![up("u1", 4000, 0.74, &[]), up("u2", 4000, 0.76, &[])],
+        );
+        let w = world(4000, 0);
+        let top = run(&w, &i).unwrap().entries[0].task.action.clone();
+        let without: Vec<Action> = all_actions(&i).into_iter().filter(|a| *a != top).collect();
+        let o = plan(&w, &i, &TownConfig::default(), &without).unwrap();
+        assert!(o.entries.iter().all(|e| e.task.action != top));
+        assert_eq!(o.decision.total_percent(), 100);
+        // The remaining step is ranked against doing nothing: its percent is
+        // its own probability, not 100 by default.
+        let rest = o
+            .entries
+            .iter()
+            .find(|e| e.task.action.kind == "upgrade")
+            .unwrap();
+        assert!(
+            (f64::from(rest.percent) - 100.0 * o.plans[0].p).abs() <= 1.0,
+            "{} vs {}",
+            rest.percent,
+            o.plans[0].p
+        );
+        assert!(o.plans.iter().all(|p| p.tasks[0] != top));
+        let done = o.entries.iter().find(|e| e.task.action == done_action());
+        let done_pct = done.map_or(0, |e| e.percent);
+        assert!((f64::from(done_pct) - 100.0 * o.hold_p).abs() <= 1.0);
+        assert_eq!(rest.percent + done_pct, 100);
+    }
+
+    #[test]
+    fn zero_percent_irreversible_entries_are_dropped() {
+        let (w, i) = rich();
+        let o = run(&w, &i).unwrap();
+        assert!(o.entries.iter().all(|e| e.percent > 0 || !e.needs_confirm));
+        let mut big = i.clone();
+        // Many upgrades with one far better: the weak ones sit at 0%.
+        let t = big.tree.as_mut().unwrap();
+        for n in 0..6 {
+            t.offers
+                .push(up(&format!("w{n}"), 1500, 0.01 + f64::from(n) * 0.001, &[]));
+        }
+        let o = run(&world(20_000, 2), &big).unwrap();
+        assert!(o.entries.iter().all(|e| e.percent > 0 || !e.needs_confirm));
+        assert_eq!(o.decision.total_percent(), 100);
+        assert_eq!(o.entries.len(), o.decision.entries().len());
     }
 }
