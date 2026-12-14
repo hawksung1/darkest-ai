@@ -1450,6 +1450,7 @@ mod tests {
         };
         let mut built = 0usize;
         let mut tier2_targets: Vec<TargetId> = Vec::new();
+        let mut tier1_targets: Vec<TargetId> = Vec::new();
         for _ in 0..120_000 {
             let kind = ActionKind::ALL[next(ActionKind::ALL.len())];
             let mut a = Action::new(kind.name());
@@ -1479,6 +1480,9 @@ mod tests {
                     .any(|s| s.target.effect() == Effect::Commit);
                 if p.reversible_auto() {
                     tier2_targets.extend(p.steps().iter().map(|s| s.target));
+                }
+                if kind.auto_eligible(Phase::Combat) && l.phase() == Phase::Combat {
+                    tier1_targets.extend(p.steps().iter().map(|s| s.target));
                 }
                 for ph in [Phase::Town, Phase::Dungeon, Phase::Combat] {
                     let class = dd_ui::control::KindPolicy::default().classify(l.action(), ph);
@@ -1563,8 +1567,31 @@ mod tests {
             &tier2_targets,
             &reach,
             &crate::target::placement_any,
+            false,
         );
         assert!(hits.is_empty(), "tier-2 target on a commit pixel: {hits:?}");
+        // Across screens too, for every target an auto kind can click (tier 1
+        // combat clicks and tier 2): none may sit on a COMMIT button of ANY
+        // screen, so a misread screen cannot turn an auto click into a
+        // commit.
+        let mut auto_targets = tier2_targets.clone();
+        auto_targets.extend(tier1_targets);
+        auto_targets.sort_by_key(|t| t.badge_key());
+        auto_targets.dedup();
+        assert!(
+            auto_targets.len() > tier2_targets.len(),
+            "tier 1 clicks were collected"
+        );
+        let hits = crate::target::tier2_commit_overlaps(
+            &auto_targets,
+            &reach,
+            &crate::target::placement_any,
+            true,
+        );
+        assert!(
+            hits.is_empty(),
+            "auto target on a commit pixel of any screen: {hits:?}"
+        );
     }
 
     fn raw(kind: ActionKind, steps: &[TargetId]) -> ClickPlan {

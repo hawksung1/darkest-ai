@@ -44,6 +44,54 @@ pub trait Host: Send + Sync {
     fn cursor_pos(&self) -> Option<(i32, i32)>;
 }
 
+/// The user's mouse as a listen-only low-level hook sees it (P-5): how long
+/// ago the user last moved or clicked the mouse. Input injected by any
+/// program, ours included, never counts (the hook ignores injected events),
+/// so our own clicks do not look like a hand on the mouse. `None` = the hook
+/// is not running or its answer is not trustworthy: the Actuator refuses.
+pub trait UserMouse: Send + Sync {
+    fn idle(&self) -> Option<Duration>;
+}
+
+impl UserMouse for dd_ui::control::UserMouseWatch {
+    fn idle(&self) -> Option<Duration> {
+        dd_ui::control::UserMouseWatch::idle(self)
+    }
+}
+
+/// No mouse hook: never answers (the Actuator then never clicks).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoMouseHook;
+
+impl UserMouse for NoMouseHook {
+    fn idle(&self) -> Option<Duration> {
+        None
+    }
+}
+
+/// The user's hardware presses of the consent keys (the confirm key of the
+/// gate and the F10 start key): when the latest one happened, as the OS saw
+/// it. A consent key press is the user's own input; the idle rule would
+/// otherwise read it as "the user is at the PC" and refuse the very click it
+/// consents to (review A3 of `docs/reviews/2026-12-14-dd-act-security.md`).
+/// The Actuator lets ONE press cover ONE click, only while the press is the
+/// last input on the PC; the implementor feeds only presses that came out
+/// of the hardware-only filters of `dd_ui::control` (injected keys never
+/// produce one).
+pub trait HardPress: Send + Sync {
+    fn latest(&self) -> Option<Instant>;
+}
+
+/// No press is ever reported: the idle rule stays as strict as before.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoPress;
+
+impl HardPress for NoPress {
+    fn latest(&self) -> Option<Instant> {
+        None
+    }
+}
+
 /// What the screen reader recognized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScreenRead {

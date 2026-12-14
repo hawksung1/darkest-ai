@@ -1009,16 +1009,23 @@ pub(crate) fn rects_overlap(a: Placement, b: Placement) -> bool {
     (a.cx - b.cx).abs() < (a.w + b.w) / 2.0 && (a.cy - b.cy).abs() < (a.h + b.h) / 2.0
 }
 
-/// Pairs `(tier-2 target, COMMIT target)` on the same coarse screen whose
-/// recorded rectangles overlap: a click meant for the first could land on
-/// the second if the sub-screen read were wrong (round-2 review N1).
-/// `tier2` are the targets the opt-in auto tier can click; the ones that
-/// `reach` cannot place are not reachable (refused) and are skipped.
+/// Pairs `(auto target, COMMIT target)` whose recorded rectangles overlap:
+/// a click meant for the first could land on the second if the sub-screen
+/// read were wrong (round-2 review N1). With `any_screen` the second may be
+/// on any coarse screen, not only the first's: a click that is right for
+/// the screen the reader says could, on a wrong screen read, land on a
+/// COMMIT button of the screen that is really in front (the wiring's
+/// advisory about cross-screen overlap; the frames of two screens never
+/// coexist, so only a misread makes this reachable, and a misread is what
+/// the anomaly counter and the live screen check guard against).
+/// `tier2` are the targets an auto kind can click; the ones that `reach`
+/// cannot place are not reachable (refused) and are skipped.
 #[cfg(test)]
 pub(crate) fn tier2_commit_overlaps(
     tier2: &[TargetId],
     reach: &dyn Fn(TargetId) -> Option<Placement>,
     place_any: &dyn Fn(TargetId) -> Option<Placement>,
+    any_screen: bool,
 ) -> Vec<(TargetId, TargetId)> {
     let commits = all_commit_targets();
     let mut out = Vec::new();
@@ -1027,7 +1034,7 @@ pub(crate) fn tier2_commit_overlaps(
             continue;
         };
         for &c in &commits {
-            if c == t || c.screen() != Some(st) {
+            if c == t || (!any_screen && c.screen() != Some(st)) {
                 continue;
             }
             if place_any(c).is_some_and(|pc| rects_overlap(pt, pc)) {
@@ -1344,7 +1351,7 @@ mod tests {
         let embark = TargetId::own(Own::PrepEmbark);
         let same = |id: TargetId| (id == proceed || id == embark).then(|| rect(640.0, 672.0));
         assert_eq!(
-            tier2_commit_overlaps(&[proceed], &same, &same),
+            tier2_commit_overlaps(&[proceed], &same, &same, false),
             vec![(proceed, embark)]
         );
         // a different screen or a clear gap is not an overlap
@@ -1357,12 +1364,18 @@ mod tests {
                 None
             }
         };
-        assert!(tier2_commit_overlaps(&[proceed], &apart, &apart).is_empty());
+        assert!(tier2_commit_overlaps(&[proceed], &apart, &apart, false).is_empty());
         let other_screen = TargetId::own(Own::TownAbbey);
         let at = |_| Some(rect(640.0, 672.0));
-        assert!(tier2_commit_overlaps(&[other_screen], &at, &same).is_empty());
+        assert!(tier2_commit_overlaps(&[other_screen], &at, &same, false).is_empty());
+        // ... unless the check runs across screens: a click for the hamlet
+        // that sits on the preparation screen's embark pixel is found
+        assert_eq!(
+            tier2_commit_overlaps(&[other_screen], &at, &same, true),
+            vec![(other_screen, embark)]
+        );
         // unreachable (refused) targets are skipped
-        assert!(tier2_commit_overlaps(&[proceed], &|_| None, &same).is_empty());
+        assert!(tier2_commit_overlaps(&[proceed], &|_| None, &same, false).is_empty());
         // touching edges do not overlap
         let a = rect(0.0, 0.0);
         let b = rect(100.0, 0.0);

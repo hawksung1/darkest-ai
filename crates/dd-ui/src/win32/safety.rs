@@ -35,6 +35,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT,
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
@@ -45,16 +46,20 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     UnregisterHotKey,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetWindowThreadProcessId, HC_ACTION,
-    HHOOK, IsIconic, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, MSG,
-    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    GetForegroundWindow, GetWindowThreadProcessId, HC_ACTION, HHOOK, HWND_MESSAGE, IsIconic,
+    KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LLMHF_INJECTED,
+    LLMHF_LOWER_IL_INJECTED, MSG, MSLLHOOKSTRUCT, MsgWaitForMultipleObjects, PM_REMOVE,
+    PeekMessageW, QS_ALLINPUT, RegisterClassExW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    WNDCLASSEXW,
 };
 
 use crate::control::{
     EmergencyStop, Env, GAME_PROCESS_NAMES, GestureFilter, HotkeyService, RawKeyEvent,
-    StartKeyEvent, StartKeyFilter, UserGesture, is_relevant_vk,
+    RawMouseEvent, StartKeyEvent, StartKeyFilter, UserGesture, UserMouseWatch, is_relevant_vk,
 };
 use crate::hotkeys::{DEFAULT_HOTKEYS, HotkeyAction};
 
@@ -481,6 +486,364 @@ impl StartKeyHook {
 }
 
 impl Drop for StartKeyHook {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+thread_local! {
+    /// Set on the safety thread: where the mouse hook procedure records the
+    /// user's mouse events (timestamps only).
+    static MOUSE: RefCell<Option<UserMouseWatch>> = const { RefCell::new(None) };
+}
+
+unsafe extern "system" fn ll_mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && lparam != 0 {
+        let msg = wparam as u32;
+        let relevant = matches!(
+            msg,
+            WM_MOUSEMOVE
+                | WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_RBUTTONDOWN
+                | WM_RBUTTONUP
+                | WM_MBUTTONDOWN
+                | WM_MBUTTONUP
+                | WM_XBUTTONDOWN
+                | WM_XBUTTONUP
+                | WM_MOUSEWHEEL
+        );
+        if relevant {
+            // SAFETY: for WH_MOUSE_LL with HC_ACTION, lparam points to an
+            // MSLLHOOKSTRUCT valid for this call.
+            let m = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+            // SAFETY: no arguments.
+            let age = unsafe { GetTickCount() }.wrapping_sub(m.time);
+            let now = Instant::now();
+            let at = now
+                .checked_sub(Duration::from_millis(u64::from(age)))
+                .unwrap_or(now);
+            // Only the time and the injected flags are kept: no position, no
+            // button, nothing the user typed.
+            let ev = RawMouseEvent {
+                injected: m.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0,
+                extra_info: m.dwExtraInfo,
+                at,
+            };
+            MOUSE.with(|w| {
+                if let Ok(w) = w.try_borrow()
+                    && let Some(w) = w.as_ref()
+                {
+                    w.feed(ev);
+                }
+            });
+        }
+    }
+    // SAFETY: pass the event on unchanged; we never swallow mouse events.
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+unsafe extern "system" fn safety_wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: forwarding the unchanged arguments of this window procedure.
+    unsafe { DefWindowProcW(h, msg, w, l) }
+}
+
+/// Window class of the message-only window that owns the stop hotkeys.
+const SAFETY_CLASS: &str = "DdAdvisorSafety";
+
+/// Creates the hidden message-only window on the calling thread.
+fn create_message_window() -> Result<HWND, std::io::Error> {
+    let class: Vec<u16> = SAFETY_CLASS
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: the class struct and strings outlive the calls; the window
+    // procedure has the required signature. Registering twice fails with
+    // ERROR_CLASS_ALREADY_EXISTS, which CreateWindowExW then tolerates.
+    unsafe {
+        let inst = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: 0,
+            lpfnWndProc: Some(safety_wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: inst,
+            hIcon: std::ptr::null_mut(),
+            hCursor: std::ptr::null_mut(),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        RegisterClassExW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            class.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            std::ptr::null_mut(),
+            inst,
+            std::ptr::null(),
+        );
+        if hwnd.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(hwnd)
+    }
+}
+
+/// Everything the safety thread owns, torn down by `Drop` on every exit path
+/// (including a panic): the heartbeat is cleared first, so the gate's
+/// preconditions fail at once.
+struct SafetyThreadState {
+    hwnd: HWND,
+    hotkeys: Option<StopHotkeys>,
+    keyboard: Option<KeyboardHook>,
+    mouse_hook: HHOOK,
+    service: HotkeyService,
+    mouse: UserMouseWatch,
+}
+
+impl Drop for SafetyThreadState {
+    fn drop(&mut self) {
+        self.service.stopped();
+        self.mouse.set_installed(false);
+        if !self.mouse_hook.is_null() {
+            // SAFETY: the hook we installed on this thread.
+            unsafe { UnhookWindowsHookEx(self.mouse_hook) };
+        }
+        drop(self.keyboard.take());
+        drop(self.hotkeys.take());
+        MOUSE.with(|w| *w.borrow_mut() = None);
+        if !self.hwnd.is_null() {
+            // SAFETY: the window this thread created.
+            unsafe { DestroyWindow(self.hwnd) };
+        }
+    }
+}
+
+/// Loop interval of the safety thread. The heartbeat the gate wants is at
+/// most [`crate::control::HEARTBEAT_MAX_AGE`] old, so the loop wakes every
+/// 50 ms.
+const SAFETY_WAIT_MS: u32 = 50;
+
+/// What the safety thread is handed when it starts.
+struct SafetyParts {
+    stop: EmergencyStop,
+    hotkeys: HotkeyService,
+    gestures: GestureFilter,
+    mouse: UserMouseWatch,
+    tx: SyncSender<UserGesture>,
+    ready: std::sync::mpsc::Sender<std::io::Result<()>>,
+    shared: Arc<HookShared>,
+    since: Instant,
+}
+
+fn safety_thread(p: SafetyParts) {
+    let SafetyParts {
+        stop,
+        hotkeys,
+        mut gestures,
+        mouse,
+        tx,
+        ready,
+        shared,
+        since,
+    } = p;
+    let hwnd = match create_message_window() {
+        Ok(h) => h,
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    let mut st = SafetyThreadState {
+        hwnd,
+        hotkeys: None,
+        keyboard: None,
+        mouse_hook: std::ptr::null_mut(),
+        service: hotkeys,
+        mouse: mouse.clone(),
+    };
+    // 1. every emergency-stop chord; any failure means no automation at all.
+    // SAFETY: `hwnd` is a live window owned by this thread, whose message
+    // loop below forwards `WM_HOTKEY` to `on_hotkey`.
+    match unsafe { StopHotkeys::register(hwnd, &stop, &st.service) } {
+        Ok(h) => st.hotkeys = Some(h),
+        Err(vk) => {
+            let _ = ready.send(Err(std::io::Error::other(format!(
+                "stop key with virtual-key code {vk:#x} could not be registered (another program owns it)"
+            ))));
+            return;
+        }
+    }
+    // 2. the hardware-only confirm gesture hook.
+    match KeyboardHook::install(&st.service) {
+        Ok(k) => st.keyboard = Some(k),
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    }
+    // 3. the listen-only mouse hook (P-5).
+    MOUSE.with(|w| *w.borrow_mut() = Some(mouse.clone()));
+    // SAFETY: a valid procedure; LL hooks need no module handle when the
+    // procedure is in this process.
+    st.mouse_hook =
+        unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse), std::ptr::null_mut(), 0) };
+    if st.mouse_hook.is_null() {
+        let _ = ready.send(Err(std::io::Error::last_os_error()));
+        return;
+    }
+    mouse.set_installed(true);
+    shared.alive.store(true, Ordering::SeqCst);
+    let _alive = AliveGuard(Arc::clone(&shared));
+    let _ = ready.send(Ok(()));
+    while !shared.stop.load(Ordering::SeqCst) {
+        shared
+            .beat_ms
+            .store(since.elapsed().as_millis() as u64, Ordering::SeqCst);
+        st.service.heartbeat();
+        mouse.beat();
+        // SAFETY: waiting for messages (this also services the low-level
+        // hook callbacks, which Windows delivers to this thread) and a
+        // standard message pump with a valid MSG out-parameter.
+        unsafe {
+            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, SAFETY_WAIT_MS, QS_ALLINPUT);
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                if msg.message == WM_HOTKEY {
+                    if let Some(h) = st.hotkeys.as_ref() {
+                        h.on_hotkey(msg.wParam as i32);
+                    }
+                    continue;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+        // Gestures the keyboard hook queued, through the filter (which also
+        // latches the stop for any stop chord).
+        for g in drain_gestures(&mut gestures) {
+            // Full channel: the gesture is dropped (fail closed).
+            let _ = tx.try_send(g);
+        }
+    }
+}
+
+/// The safety thread (P-5 and the wiring of the gate's preconditions): one
+/// dedicated thread that owns a hidden message-only window and, on it,
+///
+/// * the emergency-stop hotkeys (`RegisterHotKey`, every chord; if any is
+///   taken the service does not start and the gate never opens),
+/// * the hardware-only `WH_KEYBOARD_LL` gesture hook (turns a hardware F9
+///   into a [`UserGesture`]; injected keys never do),
+/// * the listen-only `WH_MOUSE_LL` hook that timestamps the USER's mouse
+///   events ([`UserMouseWatch`]; injected events and our own tag ignored),
+/// * the gate's heartbeat every 50 ms.
+///
+/// It sends no input and swallows no event. Dropping the service stops the
+/// thread, which clears the heartbeat (the gate's preconditions then fail
+/// at once), unregisters the hotkeys and unhooks both hooks. Windows can
+/// remove a low-level hook silently after a callback timeout; that is not
+/// detectable from here: no gesture then arrives, so nothing needing a
+/// confirm can run (fail closed); the mouse watch would simply stop seeing
+/// the user, which the beat cannot tell. That residual risk of the mouse
+/// hook alone is covered by the user-activity rule (`GetLastInputInfo`) the
+/// Actuator still applies.
+#[derive(Debug)]
+pub struct SafetyService {
+    rx: Receiver<UserGesture>,
+    mouse: UserMouseWatch,
+    shared: Arc<HookShared>,
+    since: Instant,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SafetyService {
+    /// Starts the thread and waits until every hook is installed. The
+    /// emergency stop, heartbeat and gesture filter come out of the
+    /// [`SafetyRoot`](crate::control::SafetyRoot) (their only owner).
+    pub fn start(
+        stop: EmergencyStop,
+        hotkeys: HotkeyService,
+        gestures: GestureFilter,
+    ) -> std::io::Result<SafetyService> {
+        let (tx, rx) = sync_channel(16);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let shared = Arc::new(HookShared {
+            stop: AtomicBool::new(false),
+            alive: AtomicBool::new(false),
+            beat_ms: AtomicU64::new(0),
+        });
+        let since = Instant::now();
+        let mouse = UserMouseWatch::new();
+        let thread = {
+            let parts = SafetyParts {
+                stop,
+                hotkeys,
+                gestures,
+                mouse: mouse.clone(),
+                tx,
+                ready: ready_tx,
+                shared: Arc::clone(&shared),
+                since,
+            };
+            std::thread::Builder::new()
+                .name("dd-safety".into())
+                .spawn(move || safety_thread(parts))?
+        };
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(())) => Ok(SafetyService {
+                rx,
+                mouse,
+                shared,
+                since,
+                thread: Some(thread),
+            }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(e)
+            }
+            Err(_) => {
+                shared.stop.store(true, Ordering::SeqCst);
+                Err(std::io::Error::other("the safety thread did not start"))
+            }
+        }
+    }
+
+    /// The user's mouse activity (clone it to the Actuator).
+    pub fn mouse(&self) -> UserMouseWatch {
+        self.mouse.clone()
+    }
+
+    /// The thread runs and woke up recently.
+    pub fn is_alive(&self) -> bool {
+        let now = self.since.elapsed().as_millis() as u64;
+        self.shared.alive.load(Ordering::SeqCst)
+            && now.saturating_sub(self.shared.beat_ms.load(Ordering::SeqCst)) <= HOOK_BEAT_MAX_MS
+    }
+
+    /// The hardware confirm gestures since the last call, oldest first.
+    pub fn poll(&self) -> Vec<UserGesture> {
+        let mut out = Vec::new();
+        while let Ok(g) = self.rx.try_recv() {
+            out.push(g);
+        }
+        out
+    }
+}
+
+impl Drop for SafetyService {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         if let Some(t) = self.thread.take() {
