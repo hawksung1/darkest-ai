@@ -251,11 +251,11 @@ Not testable on Linux and **unverified until the first run on the PC** (`M-ACT-0
 
 See `docs/phase0-recon.md`, "User PC experiments for dd-act": `M-ACT-0` (window, DPI, `SendInput`, desktop mapping, process image), `M-ACT-1` (combat leftovers: enemy ranks 3-4, retreat, combat inventory), `M-ACT-2` popups, `M-ACT-3` dungeon movement, doors and the map transform, `M-ACT-4` curios, traps, obstacles, loot, `M-ACT-5` dungeon panels, hero portraits, inventory 5-16, `M-ACT-6` retreat, `M-ACT-7` camp, `M-ACT-8` hamlet and stage coach, `M-ACT-9` treatment buildings, `M-ACT-10` blacksmith, guild, nomad wagon, upgrades, `M-ACT-11` roster and dismissal, `M-ACT-12` prep: quest, party, trinkets, provisions, embark.
 
-## 11. Wiring preconditions (open items of the security review, none solved in this crate)
+## 11. Wiring preconditions (open items of the security review; status after `feature/act-wiring` in section 12)
 
 These must hold before `dd-app` wires the Actuator; each is a review item, recorded here so it cannot be forgotten.
 
-- **A3, single step cannot work with the interim idle rule.** The user-presence rule (idle >= 60 s, floor 30 s, or our input is the last input) conflicts with single-step mode: the user's hardware F9 (and the confirm key) is itself input, and the gate's permit lives about 10 s, so a confirmed click after an F9 press would be refused as "user active". Resolution needed before wiring: the real design.md 7 mechanism (P-5, low-level mouse and keyboard hooks that ignore injected input and treat the confirm gesture as the user's consent, not as intervention), or an explicit rule that the confirm gesture resets the idle clock for exactly one click. Until then single step needs the idle time to have elapsed.
+- **A3 (resolved narrowly in section 12.5), single step cannot work with the interim idle rule.** The user-presence rule (idle >= 60 s, floor 30 s, or our input is the last input) conflicts with single-step mode: the user's hardware F9 (and the confirm key) is itself input, and the gate's permit lives about 10 s, so a confirmed click after an F9 press would be refused as "user active". Resolution needed before wiring: the real design.md 7 mechanism (P-5, low-level mouse and keyboard hooks that ignore injected input and treat the confirm gesture as the user's consent, not as intervention), or an explicit rule that the confirm gesture resets the idle clock for exactly one click. Until then single step needs the idle time to have elapsed.
 - **A8, design.md 7 devices still missing.** (a) Result check against the expected next screen after each click; today only the anomaly counter and the next observation's screen test exist. (b) Spending caps (gold, supplies per session). (c) Backup of the spare slot's save at auto-play start. (d) Input log (every event with the badge key, the advice number and the observation version), stored locally under `logs/`. None of them exists in `dd-app`; auto-play of a Commit kind must not be wired before (a) and (b) exist.
 - **A9, code ownership.** `crates/dd-act/src/win/input.rs` and `crates/dd-ui/src/control/exec.rs` are the two files where input leaves the process or its gate is defined; they should have a CODEOWNERS entry requiring the independent security reviewer. Not added here: a CODEOWNERS file interacts with repository settings, so the head decides.
 - **Consent (A4).** `StartConsent::consume` is single use. `feature/f10-start` (PR #75) grants one first-contact click per F10 press (TTL 120 s, popup and combat kinds); its adapter must implement `consume` and return true at most once per grant.
@@ -265,3 +265,57 @@ These must hold before `dd-app` wires the Actuator; each is a review item, recor
 - **A-7, consent adapter contract (F10 / session consent).** `StartConsent::consume` must return `true` at most once per grant; the kind must match the screen (Combat for `skill`/`move`/`pass`, Popup for `dialog_choice`); the grant's reading/identity must match the observation version and the badge target; and it must not be expired. **Tier-2 actions can never get an F10 grant** (an F10 grant covers one first-contact combat or popup click), so tier-2 auto-play needs its own, separately reviewed session-consent design before it can be wired.
 - **A-8, the setting.** The "auto-run reversible actions" setting (`KindPolicy::with_reversible_auto`) is set only from a user action in the settings window; never from the heartbeat, IPC, or any config file an agent can write; it is **off at every start** (not persisted as on); and the HUD must show that tier 2 is on while it is.
 - **Reader facts for tier 2.** `Lookups::final_room_near`, `Lookups::hazard_in_path` and `PlanContext::version` must be filled by the screen/save reader from the same observation as the action; unread = `None` = no auto walk.
+
+## 12. Wiring in `dd-app` (`feature/act-wiring`)
+
+Status: implemented, tested against a recording backend only; **nothing has run on the PC** (procedures in `docs/phase0-recon.md`, "User PC experiments for act wiring"). Off by default.
+
+### 12.1 What was added
+
+- `crates/dd-app/src/actwire.rs` (the controller; with `main.rs` the only place that names `dd_act`, CI-guarded) and `actwire/testing.rs` (fake world for tests, `test-support` only).
+- `crates/dd-act`: `Actuator::preview` (dry run: every check that needs no click, no gate, no consent spend, no rate record); `UserMouse` and `HardPress` host traits; `pending_step` returns `None` unless the request's context was built from the action's own observation and that observation is the current one; the cross-screen overlap check (`tier2_commit_overlaps(.., any_screen)`).
+- `crates/dd-ui`: `UserMouseWatch` and the `WH_MOUSE_LL` hook (listen-only, injected and own-tagged events ignored, timestamps only), `win32::safety::SafetyService` (stop hotkeys, hardware confirm hook, mouse hook, heartbeat on one thread), test harness `Detached`/`Remote`/`RecordingBackend`.
+
+### 12.2 Flags (all off by default)
+
+`--act-dry-run` (HUD shows what would be clicked, no input backend is installed: the advisor then runs on the root whose backend refuses every event), `--act` (live), `--act-auto` (with `--act`). All need `--overlay` and `--save-dir` of a spare slot; `--act` with `--act-dry-run` is an error, `--act-auto` alone is an error, `--once` is an error. Windows only. Any setup failure (hooks, slot, STOP file location, second install) is fatal: the advisor never continues silently without the gates. `profile_0` is refused at three layers (flag parse, `arm_spare_slot`, the gate's slot guard).
+
+### 12.3 Flow of one live click
+
+```
+advice (rec.ranked, rec.legal, rec.observation) / popup button / planner screen
+  -> ActInput -> StateClock::observe -> enforce_legal_at -> Offer
+  -> every ~100 ms: ActController::tick
+       stop / hook thread alive? -> gate mode (single step once; never re-entered after a stop)
+       -> Actuator::pending_step (None unless the context is this observation's)
+       -> selection guard (a skill already selected on screen is not clicked again)
+       -> advice number present? -> run gate -> Actuator::preview (hard refusals are reasons)
+       -> badge presented (the HUD frame really handed to the overlay) for its dwell
+       -> Gate::propose -> NeedsConfirm -> HUD text "press F9" -> Gate::mark_shown (frame presented)
+  -> hardware F9 (SafetyService, injected keys never produce a gesture)
+       -> Gate::confirm_action -> Permit -> run gate again -> RunConsent::authorize -> Actuator::perform -> revoke
+```
+
+Single step is the live mode: every click, including combat skill/move/pass, waits for its own F9. `--act-auto` asks the gate to enter auto-play (which needs one more F9, `Gate::confirm_auto`); in auto the gate still confirms everything that is not tier-1 combat skill/move/pass, and irreversible kinds always. **The reversible tier (D-083) is not wired**: `actwire::gate_config` is the only place a `GateConfig` is made and it never turns the tier on; no flag, file, heartbeat or IPC can (CI guard on `with_reversible_auto`; test that a regular walk classifies as always-confirm). Turning it on needs the user's settings window, which does not exist.
+
+### 12.4 Run gate (what lets the first click and later clicks through)
+
+- First click of a run: combat needs the heartbeat's `first_click_ok` (the D-064/D-065 gates **plus the F10 grant** unless `--auto-first-click`), popup needs the heartbeat's popup-dismiss anchor (D-073 gates; one popup click per anchor, remembered). So the first combat click needs F10 and then F9.
+- Every click: the overlay's followed game process must be the foreground window's process; after the first combat click the same process (pid and creation time) is enough, **but in combat every click also needs the strict screen-vs-save party check to have passed in the last 10 s** (the battle on screen is the watched slot's own). A different process is a first click again.
+- **Single clicker.** While `--act` is live the heartbeat publishes `first_click_ok:false` and `popup_dismiss_ok:false` with the blocker `act_live`, so the PC helpers can never also click; the controller keeps the real verdict. Dry-run leaves the heartbeat as it was.
+
+### 12.5 Consent, badge and presence
+
+- `RunConsent` (the Actuator's `StartConsent`): authorized by the controller for exactly one click (kind, badge key, observation) after the gate's permit exists and the run gate holds; spent by the Actuator right before its first event; revoked when the call returns; 5 s TTL. Never agent-writable: nothing outside the process can set it.
+- `PresentedBadges` is fed only by `frame_inner` after a frame was rendered, with the anchors the renderer says it drew; the overlay hiding clears it. The Actuator requires the number drawn to equal the advice number, the dwell (>= the gate's confirm dwell) and a fresh frame (D-068/D-070). A badge number is never taken from the planner (`pcts` empty), so a planner click has no number and is refused (`no-advice-number`) until the planner supplies per-click numbers.
+- **A3 resolved narrowly.** One hardware confirm-key press (F9, or the F10 start press) may exempt exactly one click from the 60 s idle rule, only while that press is the last input on the PC and at most 10 s old; any other input after it voids it; the press is spent before the first event. It never overrides the new mouse rule.
+- **P-5 (mouse part).** The listen-only mouse hook records only timestamps of non-injected, non-own events; the Actuator refuses unless the mouse was still for 3 s (floor 1 s), and re-checks after the cursor move and before the button goes down. Heartbeat of the hook older than 2 s = unknown = refuse. The keyboard hook of the gate stays as it was; keyboard-idle is still `GetLastInputInfo`.
+- **A8(d) input log.** `act-input.jsonl` next to `advice.jsonl` (local, gitignored `logs/` by default): time, event (`preview`, `click`, `refused`, `confirm_asked`, `confirm_refused`, `mode`, `stopped`, `no_plan`), observation number, action text, badge key, advice percent, plan step, screen pixel, refusal name. No title, path or key.
+
+### 12.6 What stays refused, and what the HUD says
+
+Every target without a measured coordinate stays refused with `act-refused-target-unverified` (the HUD names the target). In particular (see section 6): every `Own` target (dungeon doors, camp, hamlet, prep, loot items, popup ok/confirm/choice), registry entries with `verified:false` (enemy 3-4, retreat, combat inventory, inventory 5-16, walk targets, popup continue/next), and the shared bottom-centre pixel. Reader gaps: no reader exists for the hamlet, preparation or camp, and the planner's world input (`LiveRead`) is empty, so planner screens only show `act-refused-planner-unread` with the reason; move's second click (the rank) is not badged by the click flow yet. Residual risks: after the first combat click, popup and dungeon clicks of the same process are limited only by the gate's slot guard, STOP and the stop key (a popup of another profile in the same game process cannot be told apart yet); A8(a)(b)(c) (result check, spending caps, save backup) are still missing, so **no Commit kind may be auto-played**: they are confirm-only by policy and the spending targets are unmeasured anyway.
+
+### 12.7 Dry run
+
+Same controller, same offers and the same `Actuator::preview`; it never builds a gate request, never asks `propose`, never authorizes consent, and no `Actuator::perform` call exists on its path (a test pins "no input event, gate stays in advice mode, no request"). The HUD shows `act-would-click` (target, screen pixel, percent, plan step) and the first gate that would still refuse.

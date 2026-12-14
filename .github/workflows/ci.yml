@@ -67,7 +67,7 @@ jobs:
           if git grep -nE "\bInputBackend[[:space:]]+as\b" -- crates; then
             echo "::error::InputBackend aliased with use ... as"; bad=1
           fi
-          if git grep -nE "impl([[:space:]]*<[^{]*>)?[[:space:]]+([A-Za-z_]+[[:space:]]*::[[:space:]]*)*InputBackend[[:space:]]+for" -- crates ':!crates/dd-ui/src/control/tests.rs' ':!crates/dd-act/src/win/input.rs' ':!crates/dd-act/src/actuator/tests.rs'; then
+          if git grep -nE "impl([[:space:]]*<[^{]*>)?[[:space:]]+([A-Za-z_]+[[:space:]]*::[[:space:]]*)*InputBackend[[:space:]]+for" -- crates ':!crates/dd-ui/src/control/tests.rs' ':!crates/dd-ui/src/control/testing.rs' ':!crates/dd-act/src/win/input.rs' ':!crates/dd-act/src/actuator/tests.rs'; then
             echo "::error::InputBackend implemented outside dd-act/src/win/input.rs (and test code)"; bad=1
           fi
           if git grep -nE "install_with_backend" -- crates ':!crates/dd-ui/' ':!crates/dd-act/' ':!crates/dd-app/src/main.rs'; then
@@ -124,6 +124,28 @@ jobs:
           fi
           if git grep -nE "\bSetWindowsHookEx[AW]?\b" "${ex[@]}" ':!crates/dd-ui/src/win32/safety.rs'; then
             echo "::error::SetWindowsHookEx outside crates/dd-ui/src/win32/safety.rs"; bad=1
+          fi
+          # Act wiring (docs/design/dd-act.md section 12): the Actuator is
+          # reachable from the advisor's entry point and its wiring module
+          # only. dd-act is a dependency of dd-app alone (and not a workspace
+          # dependency that another crate could inherit); the identifier
+          # dd_act appears nowhere else outside dd-act itself; the opt-in
+          # reversible auto tier (D-083) is never turned on outside tests
+          # and the policy's own definition. The wiring module's tests may
+          # use the recording backend of dd-ui's test harness, which is why
+          # that file is the one InputBackend implementation exempted above.
+          deps=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; m=json.load(sys.stdin); print(" ".join(sorted(p["name"] for p in m["packages"] if any(d["name"]=="dd-act" for d in p["dependencies"]))))')
+          if [ "$deps" != "dd-app" ]; then
+            echo "::error::dd-act must be a dependency of dd-app only (found: $deps)"; bad=1
+          fi
+          if git grep -nE "^dd-act[[:space:]]*=" -- Cargo.toml; then
+            echo "::error::dd-act listed in [workspace.dependencies]"; bad=1
+          fi
+          if git grep -nE "\bdd_act\b" "${ex[@]}" ':!crates/dd-act/' ':!crates/dd-app/src/main.rs' ':!crates/dd-app/src/actwire.rs' ':!crates/dd-app/src/actwire/'; then
+            echo "::error::dd_act named outside dd-act, the dd-app entry point and crates/dd-app/src/actwire*"; bad=1
+          fi
+          if git grep -nE "with_reversible_auto" -- crates ':!crates/dd-ui/src/control/policy.rs' ':!crates/dd-ui/src/control/tests.rs' ':!crates/dd-act/src/plan.rs' ':!crates/dd-core/src/action.rs'; then
+            echo "::error::with_reversible_auto outside the policy definition and tests"; bad=1
           fi
           # D-062: bringing a window to the front only in the focus helper.
           if git grep -nE "\b(SetForegroundWindow)\b" "${ex[@]}" ':!tools/pc-helpers/focus.ps1'; then

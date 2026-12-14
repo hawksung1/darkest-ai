@@ -4,90 +4,23 @@
 //! operating system is `dd_ui::control::testing`; the Actuator under test is
 //! the production one with its production layout and timing.
 
-use std::sync::atomic::{AtomicU32, Ordering};
-
-use dd_act::geometry::{ClientGeometry, ScreenRect};
-use dd_act::host::WindowFacts;
 use dd_core::{Action, Observation, Phase};
 use dd_ui::Catalog;
-use dd_ui::control::testing::{Harness, RecordingBackend, Remote};
+use dd_ui::control::testing::Harness;
 use dd_ui::control::{InputEvent, KindClass};
 use dd_ui::model::Highlight;
 
+use super::testing::{self, FakeHost, PID, START_KEY, window};
 use super::*;
 
-const PID: u32 = 777;
-const START_KEY: u64 = 9;
-
-struct FakeHost {
-    backend: Arc<RecordingBackend>,
-    window: Mutex<Result<WindowFacts, String>>,
-}
-
-impl Host for FakeHost {
-    fn window(&self) -> Result<WindowFacts, String> {
-        self.window.lock().unwrap().clone()
-    }
-    fn user_idle(&self) -> Option<Duration> {
-        Some(Duration::from_secs(300))
-    }
-    fn pid_at(&self, _x: i32, _y: i32) -> Option<u32> {
-        Some(PID)
-    }
-    fn cursor_pos(&self) -> Option<(i32, i32)> {
-        // the fake cursor is where our last MoveTo put it
-        self.backend.events().iter().rev().find_map(|e| match e {
-            InputEvent::MoveTo { x, y } => Some((*x, *y)),
-            _ => None,
-        })
-    }
-}
-
-fn window() -> WindowFacts {
-    WindowFacts {
-        pid: PID,
-        start_key: START_KEY,
-        image_ok: true,
-        foreground: true,
-        minimized: false,
-        per_monitor_aware: true,
-        geometry: ClientGeometry {
-            origin: (100, 50),
-            width: 1280,
-            height: 720,
-        },
-        virtual_screen: ScreenRect {
-            left: 0,
-            top: 0,
-            width: 1920,
-            height: 1080,
-        },
-    }
-}
-
-static NEXT: AtomicU32 = AtomicU32::new(0);
-
 struct Rig {
-    ctl: ActController,
-    remote: Remote,
-    backend: Arc<RecordingBackend>,
-    stop: EmergencyStop,
-    mouse: UserMouseWatch,
-    gate: Arc<Gate>,
-    dir: PathBuf,
-    stop_file: PathBuf,
+    t: testing::TestRig,
     model: HudModel,
     run: RunGate,
     screen_ctx: Context,
     button: Option<PopupButton>,
     drawn: AnchorId,
     show_confirm: bool,
-}
-
-impl Drop for Rig {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
 }
 
 fn model_with(anchor: AnchorId, pct: u8) -> HudModel {
@@ -103,48 +36,9 @@ fn model_with(anchor: AnchorId, pct: u8) -> HudModel {
 }
 
 fn rig(mode: ActMode, auto: bool) -> Rig {
-    let (h, backend) = Harness::recording();
-    let det = h.detach();
-    det.remote.ready();
-    let n = NEXT.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("dd-actwire-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let stop_file = dir.join("STOP");
-    let mouse = UserMouseWatch::for_test(Duration::from_secs(300));
-    let host = Arc::new(FakeHost {
-        backend: backend.clone(),
-        window: Mutex::new(Ok(window())),
-    });
-    let gate = det.gate.clone();
-    let stop = det.stop.clone();
-    let ctl = ActController::new(
-        ActFlags { mode, auto },
-        ActEnv {
-            host,
-            mouse: mouse.clone(),
-            stop_file: StopFile::new(stop_file.clone()),
-            log_dir: dir.join("logs"),
-            profile: 1,
-        },
-        LiveParts {
-            stop: det.stop,
-            gate: det.gate,
-            clock: det.clock,
-            screen: det.screen,
-            slot: det.slot,
-            reset: det.reset,
-        },
-    )
-    .unwrap();
+    let t = testing::build(mode, auto);
     Rig {
-        ctl,
-        remote: det.remote,
-        backend,
-        stop,
-        mouse,
-        gate,
-        dir,
-        stop_file,
+        t,
         model: model_with(AnchorId::SkillSlot(1), 55),
         run: RunGate {
             first_click_ok: true,
@@ -152,6 +46,7 @@ fn rig(mode: ActMode, auto: bool) -> Rig {
             identity: Some((PID, START_KEY)),
             party_ok: true,
             hud_visible: true,
+            service_alive: true,
         },
         screen_ctx: Context::Combat,
         button: None,
@@ -205,12 +100,13 @@ impl Rig {
     fn pump(&mut self, ms: u64) {
         let end = Instant::now() + Duration::from_millis(ms);
         loop {
-            self.remote.beat();
-            self.ctl
+            self.t.remote.beat();
+            self.t
+                .ctl
                 .note_screen(Some((self.screen_ctx, self.button, Instant::now())));
-            self.ctl.tick(&self.run);
-            let confirm = self.show_confirm && self.ctl.confirm_pending();
-            self.ctl.on_frame(&self.model, &[self.drawn], confirm);
+            self.t.ctl.tick(&self.run);
+            let confirm = self.show_confirm && self.t.ctl.confirm_pending();
+            self.t.ctl.on_frame(&self.model, &[self.drawn], confirm);
             if Instant::now() >= end {
                 break;
             }
@@ -221,7 +117,7 @@ impl Rig {
     /// Offers the skill and runs until the confirmation text has been on
     /// screen for longer than the confirm dwell.
     fn reach_confirm(&mut self) {
-        self.ctl.offer(skill_input(55));
+        self.t.ctl.offer(skill_input(55));
         self.pump(900);
         assert!(
             self.notes().contains(&"act-confirm".to_string()),
@@ -231,7 +127,8 @@ impl Rig {
     }
 
     fn notes(&self) -> Vec<String> {
-        self.ctl
+        self.t
+            .ctl
             .notes()
             .into_iter()
             .map(|m| m.key.to_string())
@@ -239,16 +136,16 @@ impl Rig {
     }
 
     fn events(&self) -> Vec<InputEvent> {
-        self.backend.events()
+        self.t.backend.events()
     }
 
     fn log(&self) -> String {
-        std::fs::read_to_string(self.ctl.log_path().unwrap()).unwrap_or_default()
+        std::fs::read_to_string(self.t.ctl.log_path().unwrap()).unwrap_or_default()
     }
 
     fn live_gesture_pump(&mut self) {
-        let g = self.remote.press();
-        self.ctl.on_gesture(g);
+        let g = self.t.remote.press();
+        self.t.ctl.on_gesture(g);
     }
 }
 
@@ -350,26 +247,26 @@ fn arming_profile_zero_is_refused() {
 #[test]
 fn dry_run_shows_the_target_and_sends_nothing() {
     let mut r = rig(ActMode::DryRun, false);
-    r.ctl.offer(skill_input(55));
+    r.t.ctl.offer(skill_input(55));
     r.pump(500);
     let notes = r.notes();
     assert!(notes.contains(&"act-mode-dry-run".to_string()), "{notes:?}");
     assert!(notes.contains(&"act-would-click".to_string()), "{notes:?}");
-    let would = r
-        .ctl
-        .notes()
-        .into_iter()
-        .find(|m| m.key == "act-would-click")
-        .unwrap();
+    let would =
+        r.t.ctl
+            .notes()
+            .into_iter()
+            .find(|m| m.key == "act-would-click")
+            .unwrap();
     let text = Catalog::english().tr(&would);
     assert!(text.contains("ui.skill_1"), "{text}");
     assert!(text.contains("55"), "{text}");
     no_input(&r);
     // dry-run never moved the gate out of advice mode, never asked it for a
     // request and never consumed a state version for a click
-    assert_eq!(r.gate.mode(), AssistMode::Advice);
-    assert!(!r.ctl.confirm_pending());
-    assert_eq!(r.ctl.clicks(), 0);
+    assert_eq!(r.t.gate.mode(), AssistMode::Advice);
+    assert!(!r.t.ctl.confirm_pending());
+    assert_eq!(r.t.ctl.clicks(), 0);
     assert!(r.log().contains("\"event\":\"preview\""), "{}", r.log());
     // a hardware key does nothing in dry-run
     r.live_gesture_pump();
@@ -379,11 +276,11 @@ fn dry_run_shows_the_target_and_sends_nothing() {
 #[test]
 fn dry_run_names_the_gates_that_would_still_refuse() {
     let mut r = rig(ActMode::DryRun, false);
-    r.ctl.offer(skill_input(55));
+    r.t.ctl.offer(skill_input(55));
     // no badge has been presented yet
-    r.ctl
+    r.t.ctl
         .note_screen(Some((Context::Combat, None, Instant::now())));
-    r.ctl.tick(&r.run);
+    r.t.ctl.tick(&r.run);
     let notes = r.notes();
     assert!(notes.contains(&"act-would-click".to_string()), "{notes:?}");
     assert!(
@@ -398,7 +295,7 @@ fn unmeasured_targets_stay_refused_with_a_reason() {
     let mut r = rig(ActMode::DryRun, false);
     // the popup's bottom-centre continue button has no measured pixel
     let input = popup_input(Some(PopupButton::BottomCentre)).unwrap();
-    r.ctl.offer(input);
+    r.t.ctl.offer(input);
     r.screen_ctx = Context::Popup;
     r.pump(200);
     let notes = r.notes();
@@ -418,7 +315,7 @@ fn a_retreat_click_is_refused_as_unverified() {
     input.legal = vec![a.clone()];
     input.ranked = vec![RankedAction::new(a, 1.0)];
     input.pcts = vec![("ui.retreat".into(), 10)];
-    r.ctl.offer(input);
+    r.t.ctl.offer(input);
     r.pump(200);
     let notes = r.notes();
     assert!(
@@ -435,7 +332,7 @@ fn a_live_click_needs_the_hardware_confirm_key() {
     let mut r = rig(ActMode::Live, false);
     r.reach_confirm();
     // the gate was moved to single step, nothing was sent yet
-    assert_eq!(r.gate.mode(), AssistMode::SingleStep);
+    assert_eq!(r.t.gate.mode(), AssistMode::SingleStep);
     no_input(&r);
     r.live_gesture_pump();
     let ev = r.events();
@@ -445,7 +342,7 @@ fn a_live_click_needs_the_hardware_confirm_key() {
     );
     assert!(ev.contains(&InputEvent::ButtonDown(dd_ui::control::MouseButton::Left)));
     assert!(ev.contains(&InputEvent::ButtonUp(dd_ui::control::MouseButton::Left)));
-    assert_eq!(r.ctl.clicks(), 1);
+    assert_eq!(r.t.ctl.clicks(), 1);
     assert!(
         r.notes().contains(&"act-clicked".to_string()),
         "{:?}",
@@ -456,8 +353,8 @@ fn a_live_click_needs_the_hardware_confirm_key() {
     let before = r.events().len();
     r.pump(800);
     assert_eq!(r.events().len(), before);
-    let g = r.remote.press();
-    r.ctl.on_gesture(g);
+    let g = r.t.remote.press();
+    r.t.ctl.on_gesture(g);
     assert_eq!(r.events().len(), before);
 }
 
@@ -465,7 +362,7 @@ fn a_live_click_needs_the_hardware_confirm_key() {
 fn injected_confirm_keys_make_no_gesture() {
     let mut r = rig(ActMode::Live, false);
     r.reach_confirm();
-    assert_eq!(r.remote.press_injected(), 0);
+    assert_eq!(r.t.remote.press_injected(), 0);
     no_input(&r);
 }
 
@@ -473,12 +370,12 @@ fn injected_confirm_keys_make_no_gesture() {
 fn a_press_before_the_request_text_was_shown_confirms_nothing() {
     let mut r = rig(ActMode::Live, false);
     r.show_confirm = false;
-    r.ctl.offer(skill_input(55));
+    r.t.ctl.offer(skill_input(55));
     r.pump(900);
-    assert!(r.ctl.confirm_pending());
+    assert!(r.t.ctl.confirm_pending());
     r.live_gesture_pump();
     no_input(&r);
-    assert_eq!(r.ctl.clicks(), 0);
+    assert_eq!(r.t.ctl.clicks(), 0);
 }
 
 #[test]
@@ -486,9 +383,9 @@ fn a_new_observation_voids_the_pending_confirmation() {
     let mut r = rig(ActMode::Live, false);
     r.reach_confirm();
     // the advice moves on: a new decision replaces the old one
-    r.ctl.offer(skill_input(55));
-    let g = r.remote.press();
-    r.ctl.on_gesture(g);
+    r.t.ctl.offer(skill_input(55));
+    let g = r.t.remote.press();
+    r.t.ctl.on_gesture(g);
     no_input(&r);
     assert!(!r.notes().contains(&"act-clicked".to_string()));
 }
@@ -497,9 +394,9 @@ fn a_new_observation_voids_the_pending_confirmation() {
 fn without_a_badge_no_request_and_no_click() {
     let mut r = rig(ActMode::Live, false);
     r.model = HudModel::empty();
-    r.ctl.offer(skill_input(55));
+    r.t.ctl.offer(skill_input(55));
     r.pump(900);
-    assert!(!r.ctl.confirm_pending());
+    assert!(!r.t.ctl.confirm_pending());
     assert!(
         r.notes().contains(&"act-refused-no-badge".to_string()),
         "{:?}",
@@ -513,9 +410,9 @@ fn without_a_badge_no_request_and_no_click() {
 fn a_badge_with_another_number_blocks_the_click() {
     let mut r = rig(ActMode::Live, false);
     r.model = model_with(AnchorId::SkillSlot(1), 40);
-    r.ctl.offer(skill_input(55));
+    r.t.ctl.offer(skill_input(55));
     r.pump(900);
-    assert!(!r.ctl.confirm_pending());
+    assert!(!r.t.ctl.confirm_pending());
     r.live_gesture_pump();
     no_input(&r);
 }
@@ -526,10 +423,10 @@ fn a_hidden_overlay_withdraws_the_badge() {
     r.reach_confirm();
     // the overlay goes away after the request was shown: a press that
     // follows finds no badge on screen and nothing is sent
-    r.ctl.on_hidden();
+    r.t.ctl.on_hidden();
     r.live_gesture_pump();
     no_input(&r);
-    assert_eq!(r.ctl.clicks(), 0);
+    assert_eq!(r.t.ctl.clicks(), 0);
     assert!(
         r.notes().contains(&"act-refused-no-badge".to_string()),
         "{:?}",
@@ -541,9 +438,9 @@ fn a_hidden_overlay_withdraws_the_badge() {
 fn the_run_gate_blocks_the_first_click_without_the_start_verdict() {
     let mut r = rig(ActMode::Live, false);
     r.run.first_click_ok = false;
-    r.ctl.offer(skill_input(55));
+    r.t.ctl.offer(skill_input(55));
     r.pump(900);
-    assert!(!r.ctl.confirm_pending());
+    assert!(!r.t.ctl.confirm_pending());
     assert!(
         r.notes().contains(&"act-refused-run-gate".to_string()),
         "{:?}",
@@ -557,9 +454,9 @@ fn the_run_gate_blocks_the_first_click_without_the_start_verdict() {
 fn an_unknown_game_process_blocks_every_click() {
     let mut r = rig(ActMode::Live, false);
     r.run.identity = None;
-    r.ctl.offer(skill_input(55));
+    r.t.ctl.offer(skill_input(55));
     r.pump(900);
-    assert!(!r.ctl.confirm_pending());
+    assert!(!r.t.ctl.confirm_pending());
     no_input(&r);
 }
 
@@ -569,17 +466,17 @@ fn an_unknown_game_process_blocks_every_click() {
 fn the_emergency_stop_latches_and_a_late_confirm_sends_nothing() {
     let mut r = rig(ActMode::Live, false);
     r.reach_confirm();
-    r.stop.trigger();
+    r.t.stop.trigger();
     r.live_gesture_pump();
     no_input(&r);
-    r.ctl.tick(&r.run);
+    r.t.ctl.tick(&r.run);
     assert!(
         r.notes().contains(&"act-refused-stopped".to_string()),
         "{:?}",
         r.notes()
     );
     // it stays latched: new offers and keys do nothing
-    r.ctl.offer(skill_input(55));
+    r.t.ctl.offer(skill_input(55));
     r.pump(900);
     r.live_gesture_pump();
     no_input(&r);
@@ -589,10 +486,10 @@ fn the_emergency_stop_latches_and_a_late_confirm_sends_nothing() {
 fn the_stop_file_blocks_the_click_after_the_confirm() {
     let mut r = rig(ActMode::Live, false);
     r.reach_confirm();
-    std::fs::write(&r.stop_file, b"").unwrap();
+    std::fs::write(&r.t.stop_file, b"").unwrap();
     r.live_gesture_pump();
     no_input(&r);
-    assert_eq!(r.ctl.clicks(), 0);
+    assert_eq!(r.t.ctl.clicks(), 0);
     assert!(
         r.notes().contains(&"act-refused-stop-file".to_string()),
         "{:?}",
@@ -603,33 +500,33 @@ fn the_stop_file_blocks_the_click_after_the_confirm() {
 #[test]
 fn profile_zero_as_the_designated_slot_blocks_everything() {
     let mut r = rig(ActMode::Live, false);
-    r.remote.set_slot_number(0);
-    r.ctl.offer(skill_input(55));
+    r.t.remote.set_slot_number(0);
+    r.t.ctl.offer(skill_input(55));
     r.pump(900);
     r.live_gesture_pump();
     no_input(&r);
-    assert!(!r.ctl.confirm_pending());
+    assert!(!r.t.ctl.confirm_pending());
 }
 
 #[test]
 fn the_game_leaving_the_foreground_blocks_the_click() {
     let mut r = rig(ActMode::Live, false);
     r.reach_confirm();
-    r.remote.set_game_in_front(false);
+    r.t.remote.set_game_in_front(false);
     // the hardware filter itself refuses a press while the game is behind
-    match r.remote.try_press() {
+    match r.t.remote.try_press() {
         None => {}
-        Some(g) => r.ctl.on_gesture(g),
+        Some(g) => r.t.ctl.on_gesture(g),
     }
     no_input(&r);
-    assert_eq!(r.ctl.clicks(), 0);
+    assert_eq!(r.t.ctl.clicks(), 0);
 }
 
 #[test]
 fn the_users_mouse_pauses_the_click_even_after_the_confirm() {
     let mut r = rig(ActMode::Live, false);
     r.reach_confirm();
-    r.mouse.user_moved_for_test();
+    r.t.mouse.user_moved_for_test();
     r.live_gesture_pump();
     no_input(&r);
     assert!(
@@ -696,10 +593,10 @@ fn an_expired_consent_is_not_granted() {
 #[test]
 fn auto_play_needs_its_own_hardware_confirm() {
     let mut r = rig(ActMode::Live, true);
-    r.ctl.offer(skill_input(55));
+    r.t.ctl.offer(skill_input(55));
     r.pump(900);
     // asked, not entered
-    assert_ne!(r.gate.mode(), AssistMode::Auto);
+    assert_ne!(r.t.gate.mode(), AssistMode::Auto);
     assert!(
         r.notes().contains(&"act-confirm-auto".to_string()),
         "{:?}",
@@ -707,7 +604,7 @@ fn auto_play_needs_its_own_hardware_confirm() {
     );
     no_input(&r);
     r.live_gesture_pump();
-    assert_eq!(r.gate.mode(), AssistMode::Auto);
+    assert_eq!(r.t.gate.mode(), AssistMode::Auto);
     no_input(&r);
 }
 
@@ -755,7 +652,7 @@ fn a_skill_already_selected_on_screen_is_not_clicked_again() {
     let mut r = rig(ActMode::DryRun, false);
     let mut input = skill_input(55);
     input.selected_slot = Some(1);
-    r.ctl.offer(input);
+    r.t.ctl.offer(input);
     r.pump(300);
     assert!(
         r.notes()
@@ -769,7 +666,7 @@ fn a_skill_already_selected_on_screen_is_not_clicked_again() {
 #[test]
 fn the_input_log_is_json_lines_with_no_paths() {
     let mut r = rig(ActMode::DryRun, false);
-    r.ctl.offer(skill_input(55));
+    r.t.ctl.offer(skill_input(55));
     r.pump(300);
     let log = r.log();
     assert!(!log.is_empty());
@@ -778,7 +675,7 @@ fn the_input_log_is_json_lines_with_no_paths() {
         assert_eq!(v["kind"], "act");
         assert!(!line.contains(":\\\\") && !line.contains("/home"), "{line}");
     }
-    assert!(r.ctl.log_path().unwrap().ends_with("act-input.jsonl"));
+    assert!(r.t.ctl.log_path().unwrap().ends_with("act-input.jsonl"));
 }
 
 #[test]
@@ -848,7 +745,7 @@ fn later_combat_clicks_still_need_the_party_check() {
     let mut r = rig(ActMode::Live, false);
     r.reach_confirm();
     r.live_gesture_pump();
-    assert_eq!(r.ctl.clicks(), 1);
+    assert_eq!(r.t.ctl.clicks(), 1);
     let sent = r.events().len();
     // the first-click verdict is gone (F10 grant used up) but the same
     // game process continues: allowed while the battle is the slot's own
@@ -856,7 +753,7 @@ fn later_combat_clicks_still_need_the_party_check() {
     std::thread::sleep(Duration::from_millis(700));
     r.model = model_with(AnchorId::PassButton, 30);
     r.drawn = AnchorId::PassButton;
-    r.ctl.offer(pass_input(30));
+    r.t.ctl.offer(pass_input(30));
     r.pump(900);
     assert!(
         r.notes().contains(&"act-confirm".to_string()),
@@ -865,9 +762,9 @@ fn later_combat_clicks_still_need_the_party_check() {
     );
     // ... and refused as soon as the screen-vs-save check fails
     r.run.party_ok = false;
-    r.ctl.offer(pass_input(30));
+    r.t.ctl.offer(pass_input(30));
     r.pump(900);
-    assert!(!r.ctl.confirm_pending());
+    assert!(!r.t.ctl.confirm_pending());
     assert!(
         r.notes().contains(&"act-refused-run-gate".to_string()),
         "{:?}",
@@ -882,16 +779,16 @@ fn another_game_process_is_the_first_click_again() {
     let mut r = rig(ActMode::Live, false);
     r.reach_confirm();
     r.live_gesture_pump();
-    assert_eq!(r.ctl.clicks(), 1);
+    assert_eq!(r.t.ctl.clicks(), 1);
     let sent = r.events().len();
     r.run.first_click_ok = false;
     r.run.identity = Some((PID, START_KEY + 1));
     std::thread::sleep(Duration::from_millis(700));
     r.model = model_with(AnchorId::PassButton, 30);
     r.drawn = AnchorId::PassButton;
-    r.ctl.offer(pass_input(30));
+    r.t.ctl.offer(pass_input(30));
     r.pump(900);
-    assert!(!r.ctl.confirm_pending());
+    assert!(!r.t.ctl.confirm_pending());
     assert_eq!(r.events().len(), sent);
 }
 
@@ -899,9 +796,9 @@ fn another_game_process_is_the_first_click_again() {
 fn a_foreground_process_that_is_not_the_followed_game_blocks() {
     let mut r = rig(ActMode::Live, false);
     r.run.identity = Some((PID + 1, START_KEY));
-    r.ctl.offer(skill_input(55));
+    r.t.ctl.offer(skill_input(55));
     r.pump(900);
-    assert!(!r.ctl.confirm_pending());
+    assert!(!r.t.ctl.confirm_pending());
     no_input(&r);
 }
 
@@ -914,7 +811,8 @@ fn a_popup_anchor_covers_one_popup_click() {
     r.drawn = AnchorId::PopupDismissClose;
     r.run.first_click_ok = false;
     r.run.popup_anchor = Some(5);
-    r.ctl.offer(popup_input(Some(PopupButton::Close)).unwrap());
+    r.t.ctl
+        .offer(popup_input(Some(PopupButton::Close)).unwrap());
     r.pump(900);
     assert!(
         r.notes().contains(&"act-confirm".to_string()),
@@ -922,13 +820,14 @@ fn a_popup_anchor_covers_one_popup_click() {
         r.notes()
     );
     r.live_gesture_pump();
-    assert_eq!(r.ctl.clicks(), 1, "{:?}", r.notes());
+    assert_eq!(r.t.ctl.clicks(), 1, "{:?}", r.notes());
     let sent = r.events().len();
     // the same anchor does not cover a second popup click
     std::thread::sleep(Duration::from_millis(700));
-    r.ctl.offer(popup_input(Some(PopupButton::Close)).unwrap());
+    r.t.ctl
+        .offer(popup_input(Some(PopupButton::Close)).unwrap());
     r.pump(900);
-    assert!(!r.ctl.confirm_pending());
+    assert!(!r.t.ctl.confirm_pending());
     assert!(
         r.notes().contains(&"act-refused-run-gate".to_string()),
         "{:?}",
@@ -943,7 +842,7 @@ fn a_two_step_skill_continues_with_the_target_badge_and_its_own_confirm() {
     let mut r = rig(ActMode::Live, false);
     r.reach_confirm();
     r.live_gesture_pump();
-    assert_eq!(r.ctl.clicks(), 1);
+    assert_eq!(r.t.ctl.clicks(), 1);
     let first = r.events().len();
     // the next decision of the advice path (the skill is now selected):
     // the target badge, a new observation, a new confirm
@@ -953,7 +852,7 @@ fn a_two_step_skill_continues_with_the_target_badge_and_its_own_confirm() {
     input.pcts = vec![("ui.enemy_1".into(), 70)];
     r.model = model_with(AnchorId::EnemyRank(1), 70);
     r.drawn = AnchorId::EnemyRank(1);
-    r.ctl.offer(input);
+    r.t.ctl.offer(input);
     r.pump(900);
     assert!(
         r.notes().contains(&"act-confirm".to_string()),
@@ -966,6 +865,23 @@ fn a_two_step_skill_continues_with_the_target_badge_and_its_own_confirm() {
         "no second click without a second confirm"
     );
     r.live_gesture_pump();
-    assert_eq!(r.ctl.clicks(), 2, "{:?}", r.notes());
+    assert_eq!(r.t.ctl.clicks(), 2, "{:?}", r.notes());
     assert!(r.log().contains("ui.enemy_1"));
+}
+
+#[test]
+fn a_dead_hook_thread_blocks_every_click() {
+    let mut r = rig(ActMode::Live, false);
+    r.reach_confirm();
+    r.run.service_alive = false;
+    r.t.ctl.tick(&r.run);
+    assert!(
+        r.notes()
+            .contains(&"act-refused-safety-service".to_string()),
+        "{:?}",
+        r.notes()
+    );
+    assert!(!r.t.ctl.confirm_pending());
+    r.live_gesture_pump();
+    no_input(&r);
 }

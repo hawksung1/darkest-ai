@@ -27,6 +27,9 @@ Useful options (full table: `README.md`, "Command line"):
 | `--seconds N` | Run length; default 900 (15 min). 5400 is 90 min. |
 | `--hide-in-background` | Hide the panel while another window is in front of the game. |
 | `--no-screen` | Advise from the save only (slower, "saves only" note). |
+| `--act-dry-run` | **Experimental, no input.** With `--overlay`: the panel also says what the Actuator WOULD click (target, pixel, percent). Installs no input backend. Procedure: `docs/phase0-recon.md` W1-W2. |
+| `--act` | **Experimental, OFF by default, not run on the PC yet.** With `--overlay`: carries out the advised action with the mouse, one click at a time, each after its badge and your F9 press; stop key and the STOP file stop it. Spare slot only. Read `docs/design/dd-act.md` section 12 and run the W-procedures first. |
+| `--act-auto` | With `--act`: ask to turn on auto-play (one more F9). |
 | `--out-dir DIR` | Where `advice.jsonl` and `frames\` go (default `logs\advice` next to the exe). |
 | `--game-dir DIR` | Only if Steam detection fails. |
 | `--no-png`, `--rollouts N`, `--locale en` | Fewer files, simulator playouts per action (default 200), panel language. |

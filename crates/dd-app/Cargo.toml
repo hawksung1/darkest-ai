@@ -37,8 +37,8 @@ dd-brain.workspace = true
 dd-ui.workspace = true
 dd-plan.workspace = true
 # The Actuator (docs/design/dd-act.md). Reachable ONLY from this crate (CI
-# guard: no other Cargo.toml names it, and `dd_act` appears only in dd-act and
-# in this crate's `main.rs` and `actwire.rs`). A path dependency, not a
+# guard: no other crate depends on it, and its Rust identifier appears only in
+# dd-act and in this crate's `main.rs` and `actwire*`). A path dependency, not a
 # workspace dependency, so no other crate can say `dd-act.workspace = true`.
 dd-act = { path = "../dd-act" }
 

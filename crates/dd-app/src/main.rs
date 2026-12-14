@@ -16,6 +16,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use dd_app::actwire::{self, ActController, ActFlags, ActMode};
 use dd_app::advice::AdviceOptions;
 use dd_app::live::{self, AdviceRecord, SaveWatch};
 use dd_app::screen::{self, ScreenRead};
@@ -64,7 +65,19 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
                      D-081 (default OFF): restore the D-064 automatic first
                      combat click that needs no F10. Without this flag the
                      first combat click of a run needs the user's F10 press
-                     (docs/design/f10-start.md)";
+                     (docs/design/f10-start.md)
+  --act-dry-run      Windows, with --overlay: show on the HUD what the Actuator
+                     WOULD click (target, pixel, percent, the gates that would
+                     still refuse). Sends no input and installs no input backend
+  --act              Windows, with --overlay (default OFF): carry out the chosen
+                     action with the mouse, one click at a time, in single-step
+                     mode, only in a spare slot. Every click needs the HUD badge
+                     first and your hardware F9 press; the emergency stop key,
+                     the STOP file and moving the mouse stop it (docs/design/
+                     dd-act.md section 12). Targets that were not measured stay
+                     refused with a reason on the HUD
+  --act-auto         with --act: ask to turn on auto-play (needs one more F9;
+                     irreversible actions still need F9 each time)";
 
 #[derive(Debug)]
 struct Args {
@@ -98,6 +111,9 @@ struct Args {
     /// `--auto-first-click` (D-081, default off): the D-064 first click
     /// needs no F10 (the behaviour before D-081).
     auto_first_click: bool,
+    /// `--act` / `--act-dry-run` / `--act-auto`: the Actuator wiring (off by
+    /// default; `dd_app::actwire`).
+    act: ActFlags,
 }
 
 /// The game install from `$DD_GAME_DIR`, else Steam detection (registry +
@@ -203,7 +219,9 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         popup_first_start: false,
         no_f10: false,
         auto_first_click: false,
+        act: ActFlags::default(),
     };
+    let (mut act_live, mut act_dry, mut act_auto) = (false, false, false);
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -249,6 +267,9 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--popup-first-start" => a.popup_first_start = true,
             "--no-f10" => a.no_f10 = true,
             "--auto-first-click" => a.auto_first_click = true,
+            "--act" => act_live = true,
+            "--act-dry-run" => act_dry = true,
+            "--act-auto" => act_auto = true,
             "--dump-frames" => {
                 a.dump_frames = val("--dump-frames")?
                     .parse()
@@ -266,6 +287,13 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if a.save_dir.is_some() == a.once.is_some() {
         return Err("give exactly one of --save-dir and --once".into());
+    }
+    a.act = ActFlags::from_switches(act_live, act_dry, act_auto)?;
+    if a.act.mode != ActMode::Off && (!a.overlay || a.save_dir.is_none() || !a.screen) {
+        return Err(
+            "--act and --act-dry-run need --overlay with --save-dir (and a screen reader: no --no-screen)"
+                .into(),
+        );
     }
     Ok(a)
 }
@@ -748,6 +776,13 @@ struct Session {
     popup_display: dd_app::popup::PopupDisplay,
     presented_badges: Vec<dd_ui::AnchorId>,
     popup_view: bool,
+    /// The Actuator wiring (`--act`, `--act-dry-run`); None = off. Plus the
+    /// latest D-064 first-click verdict and D-073 popup anchor of the
+    /// heartbeat that it needs (it replaces the helpers as the one clicker
+    /// when live, see `heartbeat`).
+    act: Option<ActController>,
+    first_click_verdict: Option<(bool, Instant)>,
+    popup_verdict: Option<(u128, Instant)>,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -879,6 +914,9 @@ impl Session {
             popup_display: dd_app::popup::PopupDisplay::default(),
             presented_badges: Vec::new(),
             popup_view: false,
+            act: None,
+            first_click_verdict: None,
+            popup_verdict: None,
         })
     }
 
@@ -1168,6 +1206,18 @@ impl Session {
                 .is_some(),
         );
         let first_click_ok = blockers.is_empty();
+        // The Actuator wiring (when live) is the one clicker: it keeps the
+        // real verdict for its own run gate and tells the PC helpers that
+        // they must not click (`act_live`), so two clickers never act.
+        self.first_click_verdict = Some((first_click_ok, Instant::now()));
+        let act_live = self.act_live();
+        let (first_click_ok, blockers) = if act_live {
+            let mut b = blockers;
+            b.push("act_live");
+            (false, b)
+        } else {
+            (first_click_ok, blockers)
+        };
         // The battle anchor wins; an F10 grant (D-081) is next; the
         // process_save anchor (D-076) exists only without either (the
         // first-start tracker is blind to them).
@@ -1220,6 +1270,18 @@ impl Session {
                 .filter(|_| self.visible && self.popup_view && screen == "popup")
                 .map(|t| t.elapsed().as_millis()),
         });
+        self.popup_verdict = pblock
+            .is_empty()
+            .then_some(anchor_ms)
+            .flatten()
+            .map(|a| (a, Instant::now()));
+        let pblock = if act_live {
+            let mut b = pblock;
+            b.push("act_live");
+            b
+        } else {
+            pblock
+        };
         let fs_quiet_since = identity.filter(|_| fs_quiet).map(|(_, c)| c);
         let popup_fields = format!(
             ",\"popup_dismiss_ok\":{},\"popup_anchor_ms\":{},\"popup_anchor_kind\":{},\"popup_episode_ok\":{},\"popup_game_pid\":{},\"popup_game_start_ms\":{},\"popup_blockers\":[{}],\"popup_badge_ms\":{},\"popup_streak\":{},\"popup_since_ms\":{},\"popup_button\":{},\"popup_first_start_enabled\":{},\"popup_first_start_stable\":{},\"popup_first_start_quiet_since_ms\":{},\"popup_first_start_blockers\":[{}]",
@@ -1297,6 +1359,123 @@ impl Session {
             eprintln!("warning: advice log: {e}");
         }
         self.apply_f10_note(now, screen)
+    }
+
+    /// The Actuator wiring is installed and live (not dry-run).
+    fn act_live(&self) -> bool {
+        self.act.as_ref().is_some_and(|a| a.mode() == ActMode::Live)
+    }
+
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn set_act(&mut self, act: ActController) {
+        self.act = Some(act);
+    }
+
+    fn has_act_note(&self) -> bool {
+        self.model.notes.iter().any(|m| m.key.starts_with("act-"))
+    }
+
+    fn act_note_screen(&mut self, r: &ScreenRead, at: Instant) {
+        if let Some(act) = self.act.as_mut() {
+            act.note_screen(Some((r.context, r.popup_button, at)));
+        }
+    }
+
+    /// The decision the combat HUD shows becomes the Actuator's offer.
+    fn act_offer_combat(&mut self, rec: &AdviceRecord, read: Option<&ScreenRead>) {
+        if let Some(act) = self.act.as_mut() {
+            match actwire::combat_input(rec, read) {
+                Some(input) => act.offer(input),
+                None => act.offer_none(None),
+            }
+        }
+    }
+
+    fn act_offer_popup(&mut self, button: Option<screen::PopupButton>) {
+        if let Some(act) = self.act.as_mut() {
+            match actwire::popup_input(button) {
+                Some(input) => act.offer(input),
+                None => act.offer_none(None),
+            }
+        }
+    }
+
+    /// A planner screen: the router has nothing to read from (the reader
+    /// fills none of the planner's fields today), so the HUD says why.
+    fn act_offer_planner(&mut self, screen: dd_core::Screen) {
+        if let Some(act) = self.act.as_mut() {
+            match actwire::planner_input(screen, None, None, &[], &[]) {
+                Ok(input) => act.offer(input),
+                Err(wait) => act.offer_none(Some(
+                    dd_ui::Message::new("act-refused-planner-unread").arg("why", wait.0),
+                )),
+            }
+        }
+    }
+
+    fn act_offer_none(&mut self, status: Option<dd_ui::Message>) {
+        if let Some(act) = self.act.as_mut() {
+            act.offer_none(status);
+        }
+    }
+
+    /// A hardware confirm gesture from the safety service.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn act_gesture(&mut self, g: dd_ui::control::UserGesture) {
+        if let Some(act) = self.act.as_mut() {
+            act.on_gesture(g);
+        }
+    }
+
+    /// One poll of the Actuator wiring: the run gate's facts, then the
+    /// controller's tick, then the HUD lines. Returns true when the HUD
+    /// lines changed.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn act_tick(&mut self, service_alive: bool) -> bool {
+        if self.act.is_none() {
+            return false;
+        }
+        let fresh = |at: Instant, secs: u64| at.elapsed() < Duration::from_secs(secs);
+        let run = actwire::RunGate {
+            first_click_ok: self
+                .first_click_verdict
+                .is_some_and(|(ok, at)| ok && fresh(at, 5)),
+            popup_anchor: self
+                .popup_verdict
+                .filter(|(_, at)| fresh(*at, 5))
+                .map(|(a, _)| a),
+            identity: self
+                .game_identity
+                .filter(|(_, at)| fresh(*at, 3))
+                .map(|(id, _)| id),
+            party_ok: self.first_party.is_some_and(|(ok, at)| ok && fresh(at, 10)),
+            hud_visible: self.visible,
+            service_alive,
+        };
+        if let Some(act) = self.act.as_mut() {
+            act.tick(&run);
+        }
+        self.apply_act_note()
+    }
+
+    /// Puts the Actuator wiring's lines at the top of the panel's notes
+    /// (like the F10 line). Returns true when they changed.
+    fn apply_act_note(&mut self) -> bool {
+        let want: Vec<dd_ui::Message> = self.act.as_ref().map(|a| a.notes()).unwrap_or_default();
+        let is_act = |m: &dd_ui::Message| m.key.starts_with("act-");
+        let same = {
+            let have: Vec<&dd_ui::Message> =
+                self.model.notes.iter().filter(|m| is_act(m)).collect();
+            have.len() == want.len() && have.iter().zip(&want).all(|(a, b)| *a == b)
+        };
+        if same {
+            return false;
+        }
+        self.model.notes.retain(|m| !is_act(m));
+        for (i, m) in want.into_iter().enumerate() {
+            self.model.notes.insert(i, m);
+        }
+        true
     }
 
     /// D-081 review A1: the F10 status line of the combat panel (popups draw
@@ -1486,6 +1665,7 @@ impl Session {
         // for 40 s while a third hero was acting). Only an actor seen in
         // 3 consecutive reads is used; until then the screen gives no
         // actor and the save decides.
+        self.act_note_screen(&r, started);
         self.track_battle(&r);
         self.check_party(&r);
         let mut r = r;
@@ -1535,6 +1715,7 @@ impl Session {
             self.popup_display.clear();
             self.screen_key = Some(key);
             self.screen = Some((r, started));
+            self.act_offer_planner(dd_core::Screen::DungeonExplore);
             match self.walk.on_dungeon_frame(unix_ms()) {
                 dd_app::walk::WalkFrame::Unchanged => return false,
                 dd_app::walk::WalkFrame::Hide => {
@@ -1566,6 +1747,7 @@ impl Session {
             self.model = dd_app::advice::popup_model(r.popup_button);
             self.popup_view = true;
             self.visible = true;
+            self.act_offer_popup(r.popup_button);
             // One log line per change of the button (L6), not per frame.
             if self.popup_display.on_read(r.popup_button) {
                 let line = format!(
@@ -1611,9 +1793,11 @@ impl Session {
             // the battle screen is back (play-test: badges over a tip).
             let was = self.visible;
             self.visible = false;
+            self.act_offer_none(None);
             return was;
         }
         if self.save.is_none() {
+            self.act_offer_none(None);
             return false;
         }
         self.advise(timings, started)
@@ -1682,6 +1866,15 @@ impl Session {
         if !popup_on_screen {
             self.visible = rec.status.shows_panel() && screen_says_combat;
             self.model = model;
+            // The decision the HUD now shows is the one on offer to the
+            // Actuator (off: nothing happens).
+            if self.act.is_some() {
+                if screen_says_combat && matches!(rec.status, live::AdviceStatus::Advised) {
+                    self.act_offer_combat(&rec, screen.as_ref());
+                } else {
+                    self.act_offer_none(None);
+                }
+            }
         }
         if self.defer_log {
             // A record that never got a frame is written, not replaced.
@@ -1787,7 +1980,9 @@ impl Session {
             return Vec::new();
         }
         let mut layout = self.layout.clone();
-        layout.show_panel = !self.popup_view;
+        // A popup draws no panel, except to say what the Actuator wiring
+        // says about it (its confirm text must be on screen to count).
+        layout.show_panel = !self.popup_view || self.has_act_note();
         layout.min_scale = dd_ui::display::min_scale_for_dpi(dpi);
         let anchors = AnchorSet::dd1_for_client(w, h);
         // M3: what the frame handed to the overlay really shows decides the
@@ -1803,6 +1998,15 @@ impl Session {
         ) {
             Some((pm, badges)) => {
                 self.presented_badges = badges;
+                let confirm_visible = self
+                    .model
+                    .notes
+                    .iter()
+                    .any(|m| matches!(m.key.as_ref(), "act-confirm" | "act-confirm-auto"));
+                let drawn = self.presented_badges.clone();
+                if let Some(act) = self.act.as_mut() {
+                    act.on_frame(&self.model, &drawn, confirm_visible);
+                }
                 if !self.popup_view && !self.presented_badges.is_empty() {
                     self.combat_badge_since.get_or_insert_with(Instant::now);
                 } else {
@@ -1827,6 +2031,9 @@ impl Session {
     /// no badge is presented any more (M3).
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn note_overlay_hidden(&mut self) {
+        if let Some(act) = self.act.as_mut() {
+            act.on_hidden();
+        }
         self.presented_badges.clear();
         self.combat_badge_since = None;
         self.popup_display.on_hidden();
@@ -1840,6 +2047,10 @@ impl Session {
         let ms = unix_ms().saturating_sub(press.at().elapsed().as_millis());
         self.start.note_key(ms);
         self.f10_press_pending.get_or_insert(ms);
+        if let Some(act) = self.act.as_ref() {
+            // a hardware key of the user's own: covers at most one click
+            act.note_start_press(press.at());
+        }
     }
 
     /// D-081: any other hardware F10 event (release, repeat, refused press).
@@ -2100,6 +2311,72 @@ impl CaptureWorker {
     }
 }
 
+/// Sets up the Actuator wiring for `--act` / `--act-dry-run`: the safety
+/// root (with the sealed mouse-input backend only when live; dry-run keeps the
+/// backend that refuses every event), the spare-slot designation (live), the
+/// hook thread (stop hotkeys, hardware confirm key, mouse hook, heartbeat) and
+/// the controller. Any failure is fatal: the user asked for the Actuator, so
+/// the advisor does not silently run without its gates.
+#[cfg(any(windows, feature = "win32-typecheck"))]
+fn build_act(
+    args: &Args,
+    session: &Rc<RefCell<Session>>,
+) -> Result<Option<dd_ui::win32::safety::SafetyService>, String> {
+    let flags = args.act;
+    if flags.mode == ActMode::Off {
+        return Ok(None);
+    }
+    let (profile, remote, out_dir) = {
+        let s = session.borrow();
+        (s.profile, s.slot_root.clone(), s.out_dir.clone())
+    };
+    let profile = profile.filter(|p| *p != 0).ok_or(
+        "--act needs --save-dir of a spare slot (profile_1 or higher); profile_0 is never played",
+    )?;
+    let root = if flags.mode == ActMode::Live {
+        // The one place the sealed input backend is installed.
+        dd_act::win::install(actwire::gate_config())
+    } else {
+        dd_ui::control::SafetyRoot::install(actwire::gate_config())
+    }
+    .map_err(|_| "the safety root was already installed in this process")?;
+    if flags.mode == ActMode::Live {
+        let remote = remote.ok_or(
+            "--act needs the Steam save folder of the watched slot (Steam detection did not report it)",
+        )?;
+        actwire::arm_spare_slot(&root.slot, &remote, profile)?;
+    }
+    let (parts, hooks) = actwire::split_root(root);
+    let service =
+        dd_ui::win32::safety::SafetyService::start(hooks.stop, hooks.hotkeys, hooks.gestures)
+            .map_err(|e| format!("the safety hooks could not start: {e}"))?;
+    let stop_file = dd_act::StopFile::default_path()
+        .ok_or("no user profile folder: the STOP file location is unknown")?;
+    let ctl = ActController::new(
+        flags,
+        actwire::ActEnv {
+            host: std::sync::Arc::new(dd_act::win::WinHost),
+            mouse: service.mouse(),
+            stop_file,
+            log_dir: out_dir,
+            profile,
+        },
+        parts,
+    )?;
+    println!(
+        "act: {} (spare slot profile_{profile}; input log {}); emergency stop and STOP file armed",
+        if flags.mode == ActMode::Live {
+            "LIVE, single-step, F9 confirms each click"
+        } else {
+            "dry-run, no input"
+        },
+        ctl.log_path()
+            .map_or_else(String::new, |p| p.display().to_string()),
+    );
+    session.borrow_mut().set_act(ctl);
+    Ok(Some(service))
+}
+
 #[cfg(any(windows, feature = "win32-typecheck"))]
 fn overlay(
     args: &Args,
@@ -2121,6 +2398,13 @@ fn overlay(
             "error: no single running Darkest Dungeon process with a window under {game_dir}"
         );
         return ExitCode::FAILURE;
+    };
+    let act_service = match build_act(args, &session) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
     };
     let mut capture = CaptureWorker::new();
     let mut last_identity_check = Instant::now();
@@ -2172,7 +2456,20 @@ fn overlay(
         tick_session.borrow_mut().note_foreground(
             geom.is_some_and(|g| g.state.foreground_is_game && !g.minimized && g.state.visible),
         );
-        let mut dirty = save_tick()?;
+        // The Actuator wiring: hardware confirm presses first, then one poll.
+        let act_dirty = match act_service.as_ref() {
+            Some(svc) => {
+                let gestures = svc.poll();
+                let alive = svc.is_alive();
+                let mut s = tick_session.borrow_mut();
+                for g in gestures {
+                    s.act_gesture(g);
+                }
+                s.act_tick(alive)
+            }
+            None => false,
+        };
+        let mut dirty = save_tick()? | act_dirty;
         // The followed window must still belong to DD1 (a closed game's
         // window handle can be reused by another program).
         if last_identity_check.elapsed() >= Duration::from_secs(2) {
@@ -2302,10 +2599,14 @@ fn overlay(
 
 #[cfg(not(any(windows, feature = "win32-typecheck")))]
 fn overlay(
-    _args: &Args,
+    args: &Args,
     _session: Rc<RefCell<Session>>,
     mut tick: impl FnMut() -> Option<bool>,
 ) -> ExitCode {
+    if args.act.mode != ActMode::Off {
+        eprintln!("error: --act and --act-dry-run are Windows-only");
+        return ExitCode::FAILURE;
+    }
     let _ = screen::read; // the screen reader needs the Windows capture
     eprintln!("(the overlay is Windows-only; writing PNG frames and the log instead)");
     while tick().is_some() {
@@ -3038,6 +3339,97 @@ mod tests {
         );
         assert_eq!(hb["popup_dismiss_ok"], true);
         cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn a_live_actuator_is_the_one_clicker_and_the_helpers_are_told_to_stand_down() {
+        use dd_app::actwire::{ActMode, testing};
+        let (mut s, dir, w, _stop) = f10_session("actlive", false);
+        let t = testing::build(ActMode::Live, false);
+        s.set_act(t.ctl);
+        f10_warm(&mut s, &dir, &w, 4);
+        s.f10_press(&dd_ui::control::StartPress::for_test(Instant::now()));
+        let hb = f10_beat(&mut s, &dir, &w);
+        // the gates are open (the controller keeps the real verdict) ...
+        assert!(s.popup_verdict.is_some(), "{hb}");
+        assert_eq!(hb["f10_grant_kind"], "popup");
+        // ... but the heartbeat the PC helpers read says they must not click
+        assert_eq!(hb["popup_dismiss_ok"], false, "{hb}");
+        assert_eq!(hb["first_click_ok"], false, "{hb}");
+        assert!(
+            hb["popup_blockers"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("act_live")),
+            "{hb}"
+        );
+        assert!(
+            hb["first_click_blockers"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("act_live")),
+            "{hb}"
+        );
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn a_dry_run_actuator_leaves_the_helpers_gates_alone() {
+        use dd_app::actwire::{ActMode, testing};
+        let (mut s, dir, w, _stop) = f10_session("actdry", false);
+        let t = testing::build(ActMode::DryRun, false);
+        let backend = t.backend.clone();
+        s.set_act(t.ctl);
+        // the popup reading already seen is read again by the controller
+        s.screen_key = None;
+        f10_warm(&mut s, &dir, &w, 4);
+        s.f10_press(&dd_ui::control::StartPress::for_test(Instant::now()));
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert_eq!(hb["popup_dismiss_ok"], true, "{hb}");
+        // the popup's one dismiss button is on offer to the dry-run
+        // controller: the HUD says what would be clicked, nothing is sent
+        assert!(s.act_tick(true));
+        let keys: Vec<String> = s.model.notes.iter().map(|m| m.key.to_string()).collect();
+        assert!(keys.contains(&"act-mode-dry-run".to_string()), "{keys:?}");
+        assert!(keys.contains(&"act-would-click".to_string()), "{keys:?}");
+        assert!(s.has_act_note());
+        assert!(backend.events().is_empty());
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn the_act_flags_are_off_by_default_and_need_the_overlay_and_a_slot() {
+        let base = |extra: &[&str]| {
+            parse(
+                ["--save-dir", "/x/profile_1"]
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .map(String::from),
+            )
+        };
+        assert_eq!(base(&[]).unwrap().act.mode, dd_app::actwire::ActMode::Off);
+        assert!(base(&["--act"]).is_err(), "needs --overlay");
+        assert!(base(&["--act-dry-run"]).is_err(), "needs --overlay");
+        let a = base(&["--overlay", "--act-dry-run"]).unwrap();
+        assert_eq!(a.act.mode, dd_app::actwire::ActMode::DryRun);
+        let a = base(&["--overlay", "--act"]).unwrap();
+        assert_eq!(a.act.mode, dd_app::actwire::ActMode::Live);
+        assert!(!a.act.auto);
+        assert!(
+            base(&["--overlay", "--act", "--act-auto"])
+                .unwrap()
+                .act
+                .auto
+        );
+        assert!(base(&["--overlay", "--act", "--act-dry-run"]).is_err());
+        assert!(base(&["--overlay", "--act-auto"]).is_err());
+        assert!(base(&["--overlay", "--act", "--no-screen"]).is_err());
+        let once = parse(
+            ["--once", "/x", "--overlay", "--act"]
+                .into_iter()
+                .map(String::from),
+        );
+        assert!(once.is_err(), "act watches a live slot, not a copy");
     }
 
     #[test]

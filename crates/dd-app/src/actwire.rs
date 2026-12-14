@@ -678,6 +678,9 @@ pub struct RunGate {
     pub party_ok: bool,
     /// The overlay panel is up (a confirm text can be shown).
     pub hud_visible: bool,
+    /// The hook thread (stop hotkeys, hardware confirm key, mouse hook,
+    /// heartbeat) is running and answering.
+    pub service_alive: bool,
 }
 
 /// What the controller wants the HUD to say.
@@ -1246,6 +1249,13 @@ impl ActController {
             self.status = Status::Refused(refused_key("stopped"));
             return;
         }
+        if !run.service_alive {
+            // no hook thread: no confirm key, no stop key, no mouse hook
+            self.drop_stage();
+            self.consent.revoke();
+            self.status = Status::Refused(refused_key("safety-service"));
+            return;
+        }
         // Live: single step once, then auto only if asked (and confirmed).
         if self.flags.mode == ActMode::Live && !self.live_mode(run) {
             return;
@@ -1727,5 +1737,7 @@ fn action_text(a: &Action) -> String {
     format!("{} {}", a.kind, p.join(" "))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
