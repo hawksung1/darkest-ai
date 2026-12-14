@@ -473,12 +473,20 @@ fn guard_stop_latched_and_stop_file() {
 
 #[test]
 fn guard_unreadable_stop_path_counts_as_present() {
-    // a path under a regular file cannot be examined: not "not found"
-    let f = std::env::temp_dir().join(format!("dd-act-notdir-{}", std::process::id()));
-    std::fs::write(&f, b"x").expect("file");
-    let sf = StopFile::new(f.join("STOP"));
-    assert!(sf.present());
-    let _ = std::fs::remove_file(&f);
+    // a path that cannot be examined at all (an embedded NUL is rejected on
+    // every OS) is not "not found"
+    let bad = std::env::temp_dir().join("dd-act-bad\0name").join("STOP");
+    assert!(StopFile::new(bad).present());
+    // on Unix a path under a regular file cannot be examined either (on
+    // Windows that case reports "path not found", which the file's real
+    // location, a missing folder, also gives: absent)
+    #[cfg(unix)]
+    {
+        let f = std::env::temp_dir().join(format!("dd-act-notdir-{}", std::process::id()));
+        std::fs::write(&f, b"x").expect("file");
+        assert!(StopFile::new(f.join("STOP")).present());
+        let _ = std::fs::remove_file(&f);
+    }
     assert!(!StopFile::new(std::env::temp_dir().join("dd-act-surely-absent-STOP")).present());
 }
 
