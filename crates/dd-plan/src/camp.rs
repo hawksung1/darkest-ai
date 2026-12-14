@@ -32,19 +32,29 @@
 //!    heroes) is evaluated on a state simulation (hp, stress, cures, buffs,
 //!    ambush) and scored as a weighted sum of terms. More than
 //!    [`CampConfig::max_nodes`] plans is [`Unresolved::Pending`], never a
-//!    truncated search. The candidate set for the bootstrap is the top
+//!    truncated search (the spec's "a few thousand combinations" is about
+//!    100x off for a real party: 4 heroes x 4 equipped skills with the meal
+//!    pending gave 638,735 plans; the default cap is 2,000,000, and the
+//!    search streams its picks so memory stays bounded). The candidate set for the bootstrap is the top
 //!    [`CampConfig::max_candidates`] plans at the middle weights plus the
 //!    winner of every weight draw.
 //! 4. A plan becomes its **first step** (the meal, else the first use in the
 //!    order of standalone value, else [`end_action`]); plans that share a
-//!    first step add their probabilities (planner.md 3.2).
+//!    first step add their probabilities (planner.md 3.2). Steps whose order
+//!    does not matter (equivalent uses of equal value) get an arbitrary split
+//!    of the probability among the equivalent options, so the HUD can show a
+//!    preference between them that does not exist.
 //! 5. "End camp" ([`end_action`]) is the explicit hold entry: it competes as
 //!    the plan with no further step and carries the probability that nothing
 //!    more is worth doing. dd-core classes `end_camp` as irreversible (it
 //!    forfeits unused points), so it carries `needs_confirm` like the meal;
 //!    this deviates from "reversible hold" of `town` on purpose. It competes
 //!    only when the meal is already eaten (ending the camp without a meal is
-//!    not modelled) and `end_camp` is legal. Entries at 0 % of an irreversible
+//!    not modelled), `end_camp` is legal and every living hero's camp skills
+//!    were read: with an unread skill list, a skill missing from the table or
+//!    uses/inputs unread (all listed in [`CampOutput::skipped`]) the hold is
+//!    not offered, and with no other entry the result is
+//!    `Pending("unread camp skills")`. Entries at 0 % of an irreversible
 //!    kind are dropped. The result passes through [`legalize`] (rule 2).
 //!
 //! Skill effects come from the caller's [`SkillTable`] (hero class skills are
@@ -232,7 +242,9 @@ pub struct CampConfig {
     /// Meal model knobs of `dd-sim` (rounding, starvation, stress cap).
     pub rules: CampRules,
     /// Uses per camp and hero for a skill whose definition leaves it unread
-    /// (`None`: such a skill is left out). Default `Some(1)`
+    /// (`None`: such a skill is left out and listed in `skipped`, which also
+    /// withholds `end_camp`). Default `None` until E-CAMP reads the real
+    /// uses; `Some(n)` is a caller's explicit assumption
     /// [unverified: community habit, not in the research docs].
     pub default_uses: Option<u32>,
     /// Refusal chance of an afflicted hero (`None`: uses by or on an
@@ -252,9 +264,9 @@ impl Default for CampConfig {
             eps: 0.0,
             seed: 0x4341_4D50,
             max_candidates: 40,
-            max_nodes: 400_000,
+            max_nodes: 2_000_000,
             rules: CampRules::default(),
-            default_uses: Some(1),
+            default_uses: None,
             afflicted_refusal: Some(AFFLICTED_REFUSAL),
             bonus_classes: ["leper", "hellion", "abomination"]
                 .into_iter()
@@ -518,6 +530,9 @@ pub fn make_camp_task(world: &WorldView, input: &CampInput, legal: &[Action]) ->
     }
     match input.in_entrance_room {
         None => return Err(Unresolved::MissingInput("in_entrance_room")),
+        // [wiki: W-Camp, rules-coverage.md: camping is allowed in cleared
+        // rooms, not in the entrance]. "The room is cleared" and "a medium or
+        // longer expedition" are left to the legal list (`camp` must be in it).
         Some(true) => return Err(Unresolved::WrongPhase("no camp in the entrance room")),
         Some(false) => {}
     }
@@ -724,6 +739,8 @@ struct MealOpt {
 
 #[derive(Debug, Clone)]
 struct PlanRec {
+    /// Visit order (the tie-break of every selection below).
+    seq: usize,
     meal: Option<usize>,
     uses: Vec<u16>,
     terms: [f64; TERMS],
@@ -734,7 +751,43 @@ struct Search<'a> {
     cands: &'a [Cand],
     max_nodes: usize,
     nodes: usize,
-    out: Vec<PlanRec>,
+    keep: Keep<'a>,
+}
+
+/// Streaming selection of the plans the bootstrap needs, so memory stays
+/// bounded however many plans the search visits: the top `max_candidates` at
+/// the middle weights, the winner of each weight draw (first visited wins
+/// ties), and the plain hold. Same picks as sorting all plans (stable).
+struct Keep<'a> {
+    mid: &'a [f64; TERMS],
+    draws: &'a [[f64; TERMS]],
+    top_k: usize,
+    top: Vec<(f64, PlanRec)>,
+    winners: Vec<Option<(f64, PlanRec)>>,
+    hold: Option<PlanRec>,
+    seen: usize,
+}
+
+impl Keep<'_> {
+    fn offer(&mut self, rec: PlanRec) {
+        self.seen += 1;
+        let m = dot(self.mid, &rec.terms);
+        if self.top.len() < self.top_k || m > self.top[self.top.len() - 1].0 {
+            // After equal values: earlier visits rank first, as a stable sort.
+            let at = self.top.partition_point(|(v, _)| *v >= m);
+            self.top.insert(at, (m, rec.clone()));
+            self.top.truncate(self.top_k);
+        }
+        for (w, slot) in self.draws.iter().zip(self.winners.iter_mut()) {
+            let v = dot(w, &rec.terms);
+            if slot.as_ref().is_none_or(|(b, _)| v > *b) {
+                *slot = Some((v, rec.clone()));
+            }
+        }
+        if rec.meal.is_none() && rec.uses.is_empty() && self.hold.is_none() {
+            self.hold = Some(rec);
+        }
+    }
 }
 
 impl Search<'_> {
@@ -752,7 +805,8 @@ impl Search<'_> {
             if self.nodes > self.max_nodes {
                 return Err(Unresolved::Pending("camp search above the node cap"));
             }
-            self.out.push(PlanRec {
+            self.keep.offer(PlanRec {
+                seq: self.nodes,
                 meal: meal.map(|(i, _)| i),
                 uses: picked.clone(),
                 terms: terms(self.env, st, meal.map_or(0, |(_, c)| c)),
@@ -1007,6 +1061,10 @@ fn build_cand(
     (slot_unit, slot_of): (&mut Vec<f64>, &mut BTreeMap<(String, usize), usize>),
 ) -> Resolved<Cand> {
     // Refusal by afflicted heroes: the user and the picked companion.
+    // [unverified/guess] That an afflicted *companion* also refuses (the
+    // wiki speaks of the hero who is asked) is a reading, not a sourced
+    // fact, and it is applied inconsistently: a Party/Others effect does not
+    // scale by the other heroes' afflictions. E-CAMP checks it.
     let mut f = 1.0;
     for h in std::iter::once(user).chain(target) {
         match input.heroes[h].afflicted {
@@ -1207,14 +1265,39 @@ pub fn plan(
         }
     }
 
-    // Exhaustive search.
-    let hold_legal = meal_done && is_legal(&end_action(), legal);
+    // Candidate plans for the bootstrap are kept while the search streams.
+    let draws: Vec<[f64; TERMS]> = (0..config.samples)
+        .map(|k| {
+            config
+                .weights
+                .draw(&mut Pcg32::new(config.seed, u64::from(k)))
+        })
+        .collect();
+
+    // Exhaustive search. `end_camp` forfeits the unused points for good, so
+    // it is never offered while a living hero's camp skills were not read
+    // (unread skill list, skill missing from the table, uses or inputs
+    // unread): those are listed in `skipped`. Deliberate exclusions (a
+    // forbidden class, a cost above the budget) are not listed and do not
+    // count.
+    let unread_skills = skipped.iter().any(|s| {
+        s.subject.starts_with("skill:") || s.subject.starts_with("hero:") || s.subject == "skills"
+    });
+    let hold_legal = meal_done && !unread_skills && is_legal(&end_action(), legal);
     let mut search = Search {
         env: &env,
         cands: &cands,
         max_nodes: config.max_nodes,
         nodes: 0,
-        out: Vec::new(),
+        keep: Keep {
+            mid: &mid,
+            draws: &draws,
+            top_k: config.max_candidates,
+            top: Vec::new(),
+            winners: vec![None; draws.len()],
+            hold: None,
+            seen: 0,
+        },
     };
     if meal_done {
         let ledger = CampLedger::new(budget, food);
@@ -1237,43 +1320,25 @@ pub fn plan(
         }
     }
     let nodes = search.nodes;
-    let recs = search.out;
-    if recs.is_empty() {
-        return Err(Unresolved::NoLegalAction);
+    let keep = search.keep;
+    if keep.seen == 0 {
+        return Err(if meal_done && unread_skills {
+            Unresolved::Pending("unread camp skills")
+        } else {
+            Unresolved::NoLegalAction
+        });
     }
 
-    // Candidate plans for the bootstrap: top at the middle weights, plus the
-    // winner of each weight draw.
-    let draws: Vec<[f64; TERMS]> = (0..config.samples)
-        .map(|k| {
-            config
-                .weights
-                .draw(&mut Pcg32::new(config.seed, u64::from(k)))
-        })
-        .collect();
-    let mut chosen: Vec<usize> = Vec::new();
-    let mut by_mid: Vec<usize> = (0..recs.len()).collect();
-    by_mid.sort_by(|&a, &b| dot(&mid, &recs[b].terms).total_cmp(&dot(&mid, &recs[a].terms)));
-    chosen.extend(by_mid.iter().take(config.max_candidates));
-    for w in &draws {
-        let best = (0..recs.len()).fold(0usize, |b, i| {
-            if dot(w, &recs[i].terms) > dot(w, &recs[b].terms) {
-                i
-            } else {
-                b
-            }
-        });
-        chosen.push(best);
+    // Top at the middle weights, plus the winner of each weight draw (and the
+    // hold), each plan once, in visit order.
+    let mut recs: Vec<PlanRec> = keep.top.into_iter().map(|(_, r)| r).collect();
+    recs.extend(keep.winners.into_iter().flatten().map(|(_, r)| r));
+    if hold_legal {
+        recs.extend(keep.hold);
     }
-    if hold_legal
-        && let Some(i) = recs
-            .iter()
-            .position(|r| r.meal.is_none() && r.uses.is_empty())
-    {
-        chosen.push(i);
-    }
-    chosen.sort_unstable();
-    chosen.dedup();
+    recs.sort_by_key(|r| r.seq);
+    recs.dedup_by_key(|r| r.seq);
+    let chosen: Vec<usize> = (0..recs.len()).collect();
 
     let utils: Vec<Vec<f64>> = chosen
         .iter()
@@ -1863,7 +1928,6 @@ mod tests {
             },
         );
         i.skills = Some(t);
-        // The wiki table gives no uses count: the config default fills it.
         let mut legal = vec![end_action()];
         for h in &i.heroes {
             for o in i.heroes.iter().filter(|o| o.id != h.id) {
@@ -1872,7 +1936,12 @@ mod tests {
             legal.push(skill_action(&h.id, "wound_care", None));
             legal.push(skill_action(&h.id, "syn_free", None));
         }
-        let o = plan(&world(12, 8), &i, &cfg(), &legal).unwrap();
+        // The wiki table gives no uses count: an explicit assumption fills it.
+        let assume = CampConfig {
+            default_uses: Some(1),
+            ..cfg()
+        };
+        let o = plan(&world(12, 8), &i, &assume, &legal).unwrap();
         let skills: Vec<String> = o
             .plans
             .iter()
@@ -1892,9 +1961,12 @@ mod tests {
             default_uses: None,
             ..cfg()
         };
-        let o = plan(&world(12, 8), &i, &c, &legal).unwrap();
-        assert!(o.skipped.iter().any(|s| s.subject == "skill:a/encourage"
-            && s.reason == Unresolved::MissingInput("camp skill uses")));
+        // Unread uses and unresolved effects: nothing is plannable and the
+        // hold stays out.
+        assert_eq!(
+            plan(&world(12, 8), &i, &c, &legal),
+            Err(Unresolved::Pending("unread camp skills"))
+        );
     }
 
     // ---- point budget, uses, slots -------------------------------------
@@ -2258,11 +2330,10 @@ mod tests {
             afflicted_refusal: None,
             ..cfg()
         };
-        let o = plan(&world(12, 8), &sick, &c, &all_legal(&sick)).unwrap();
-        assert!(
-            o.skipped
-                .iter()
-                .any(|s| s.reason == Unresolved::MissingInput("afflicted_refusal"))
+        // Every use is left out, so the hold is not offered either.
+        assert_eq!(
+            plan(&world(12, 8), &sick, &c, &all_legal(&sick)),
+            Err(Unresolved::Pending("unread camp skills"))
         );
     }
 
@@ -2318,10 +2389,109 @@ mod tests {
             .plans
             .iter()
             .find(|p| p.tasks == vec![meal_action("syn_starve")]);
-        if let Some(s) = starve {
-            assert!(s.mean_utility < -2.0, "{}", s.mean_utility);
-        }
+        let s = starve.unwrap();
+        assert!(s.mean_utility < -2.0, "{}", s.mean_utility);
         assert_eq!(pct(&o, &meal_action("syn_starve")), 0);
+    }
+
+    // ---- hold guard: unread skills never end the camp ---------------------
+
+    fn stressed(skills: Option<&[&str]>) -> CampInput {
+        let mut heroes = party4(40, 90, &[]);
+        for h in &mut heroes {
+            h.skills = skills.map(|s| s.iter().map(|x| x.to_string()).collect());
+        }
+        input(heroes, true)
+    }
+
+    #[test]
+    fn unread_skill_lists_do_not_offer_the_hold() {
+        // Probe: meal eaten, stressed party, every hero's skills unread,
+        // end_camp legal: nothing but the irreversible hold was left.
+        let i = stressed(None);
+        let o = plan(&world(12, 8), &i, &cfg(), &all_legal(&i));
+        assert_eq!(o, Err(Unresolved::Pending("unread camp skills")));
+    }
+
+    #[test]
+    fn class_skills_missing_from_the_table_do_not_offer_the_hold() {
+        let i = stressed(Some(&["class_skill_1", "class_skill_2"]));
+        let legal = vec![end_action()];
+        assert_eq!(
+            plan(&world(12, 8), &i, &cfg(), &legal),
+            Err(Unresolved::Pending("unread camp skills"))
+        );
+        // One readable skill still plans, and the hold stays out.
+        let j = stressed(Some(&["syn_party_calm", "class_skill_1"]));
+        let mut legal = vec![end_action()];
+        for h in &j.heroes {
+            legal.push(skill_action(&h.id, "syn_party_calm", None));
+        }
+        let o = plan(&world(12, 8), &j, &cfg(), &legal).unwrap();
+        assert!(o.entries.iter().all(|e| e.task.action != end_action()));
+        assert_eq!(o.hold_p, 0.0);
+    }
+
+    #[test]
+    fn skills_with_unread_uses_do_not_offer_the_hold() {
+        // Default: no assumed uses, the skill is listed and the hold is out.
+        assert_eq!(CampConfig::default().default_uses, None);
+        let mut i = stressed(Some(&["syn_party_calm"]));
+        i.skills
+            .as_mut()
+            .unwrap()
+            .get_mut("syn_party_calm")
+            .unwrap()
+            .uses_per_camp = None;
+        let o = plan(&world(12, 8), &i, &cfg(), &all_legal(&i));
+        assert_eq!(o, Err(Unresolved::Pending("unread camp skills")));
+        // A caller's explicit assumption (cap) reads them and plans.
+        let c = CampConfig {
+            default_uses: Some(1),
+            ..cfg()
+        };
+        let o = plan(&world(12, 8), &i, &c, &all_legal(&i)).unwrap();
+        assert!(o.skipped.is_empty());
+    }
+
+    #[test]
+    fn deliberate_exclusions_do_not_block_the_hold() {
+        // A skill above the budget is left out on purpose: not unread.
+        let i = stressed(Some(&["syn_party_calm"]));
+        let o = plan(&world(3, 8), &i, &cfg(), &all_legal(&i)).unwrap();
+        assert_eq!(o.entries[0].task.action, end_action());
+        assert_eq!(o.hold_p, 1.0);
+        // A forbidden class likewise.
+        let mut j = stressed(Some(&["syn_party_calm"]));
+        j.skills
+            .as_mut()
+            .unwrap()
+            .get_mut("syn_party_calm")
+            .unwrap()
+            .forbidden_classes = vec!["syn_class".into()];
+        let o = plan(&world(12, 8), &j, &cfg(), &all_legal(&j)).unwrap();
+        assert_eq!(o.entries[0].task.action, end_action());
+    }
+
+    #[test]
+    fn the_search_spends_up_to_14_with_bonfire_and_leper_else_12() {
+        let skills = ["syn_party_calm", "syn_vigil", "syn_guard", "syn_patch"];
+        let mut i = input(party4(20, 90, &skills), true);
+        let spent = |i: &CampInput| {
+            let o = plan(&world(14, 8), i, &cfg(), &all_legal(i)).unwrap();
+            (
+                o.budget,
+                o.plans.iter().map(|p| p.points).max().unwrap_or(0),
+            )
+        };
+        let (b, m) = spent(&i);
+        assert_eq!(b, 12);
+        assert!(m <= 12);
+        i.bonfire = Some(true);
+        i.heroes[1].class = Some("leper".into());
+        let (b, m) = spent(&i);
+        assert_eq!(b, 14);
+        assert!(m <= 14);
     }
 
     // ---- search size, determinism, time ----------------------------------
@@ -2345,6 +2515,32 @@ mod tests {
         eprintln!("camp search: {} plans in {ms} ms (debug build)", a.nodes);
         assert!(a.nodes > 1000, "{}", a.nodes);
         assert!(ms < 20_000);
+    }
+
+    #[test]
+    fn a_realistic_party_fits_the_default_cap() {
+        // 4 heroes x 4 equipped skills, meal pending: 638,735 plans once
+        // (above the old 400k cap, 100x the spec's "few thousand").
+        let skills = [
+            "syn_encourage",
+            "syn_party_calm",
+            "syn_patch",
+            "syn_guard",
+            "syn_vigil",
+        ];
+        let mut i = input(party4(20, 70, &skills), false);
+        for d in i.skills.as_mut().unwrap().values_mut() {
+            d.uses_per_camp = Some(2);
+        }
+        let t = std::time::Instant::now();
+        let o = plan(&world(14, 8), &i, &cfg(), &all_legal(&i)).unwrap();
+        eprintln!(
+            "realistic camp: {} plans in {} ms",
+            o.nodes,
+            t.elapsed().as_millis()
+        );
+        assert!(o.nodes > 400_000, "{}", o.nodes);
+        assert!(o.nodes <= CampConfig::default().max_nodes);
     }
 
     #[test]
