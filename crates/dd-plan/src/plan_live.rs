@@ -27,7 +27,7 @@
 //!
 //! | Field | Where it comes from today |
 //! |---|---|
-//! | `wallet` | `EstateView::wallet()` entries (kind, amount); gold is kind `gold`, every other kind is treated as an heirloom kind |
+//! | `wallet` | `EstateView::wallet()` entries (kind, amount); gold is kind `gold`, every other kind is a non-gold currency (heirlooms, and DLC or mod currencies such as blueprint, shard, memory, koban; the town module treats them all as heirloom kinds) |
 //! | `roster[].class` | `HeroView::class_id()` |
 //! | `roster[].stress` | `HeroView::stress()` (f32) |
 //! | `roster[].equipped` | `HeroView::trinket_ids()` |
@@ -62,8 +62,9 @@ use crate::quirks::{HeroQuirk, QuirkBook, QuirkRules};
 use crate::town::{Building, HeroStatus, RecruitOffer, TownHero, TownInput};
 use crate::{ModuleId, WorldView};
 
-/// Reader garbage guard for stress, not a game rule: a finite stress above
-/// this is treated as a broken read ([`Cause::Unusable`]), never clamped.
+/// Reader garbage guard for stress, [unverified] and not a game rule: a
+/// finite stress above this is treated as a broken read
+/// ([`Cause::Unusable`]), never clamped.
 pub const STRESS_PLAUSIBLE_MAX: f32 = 1000.0;
 
 /// Where a missing value has to come from.
@@ -102,8 +103,9 @@ pub enum UnreadField {
     HeroDeaths,
     /// Gold in the estate wallet.
     Gold,
-    /// Heirlooms in the estate wallet.
-    Heirlooms,
+    /// Non-gold currencies in the estate wallet (heirlooms, and any DLC or
+    /// mod currency kind the save lists).
+    NonGoldCurrencies,
     /// Roster size limit.
     RosterCap,
     /// The hero list.
@@ -222,7 +224,7 @@ impl UnreadField {
         UnreadField::Week,
         UnreadField::HeroDeaths,
         UnreadField::Gold,
-        UnreadField::Heirlooms,
+        UnreadField::NonGoldCurrencies,
         UnreadField::RosterCap,
         UnreadField::Roster,
         UnreadField::HeroClass,
@@ -266,11 +268,11 @@ impl UnreadField {
     pub fn meta(self) -> Meta {
         use Source::{CampaignPlan as Cp, GameData as Gd, Save as Sv, Screen as Sc};
         match self {
-            UnreadField::Mode => m("mode", "plan-na-mode", "difficulty mode not read", Sv, &[T, P, K]),
+            UnreadField::Mode => m("mode", "plan-na-mode", "difficulty mode not read", Sv, &[P, K]),
             UnreadField::Week => m("week", "plan-na-week", "week counter not read", Sv, &[K]),
             UnreadField::HeroDeaths => m("hero_deaths", "plan-na-hero-deaths", "hero-death counter not read", Sv, &[K]),
             UnreadField::Gold => m("gold", "plan-na-gold", "gold not read", Sv, &[T, P]),
-            UnreadField::Heirlooms => m("heirlooms", "plan-na-heirlooms", "heirlooms not read", Sv, &[T]),
+            UnreadField::NonGoldCurrencies => m("non_gold_currencies", "plan-na-non-gold-currencies", "non-gold currencies not read", Sv, &[T]),
             UnreadField::RosterCap => m("roster_cap", "plan-na-roster-cap", "roster size limit not known", Gd, &[T]),
             UnreadField::Roster => m("roster", "plan-na-roster", "hero roster not read", Sv, &[T, P]),
             UnreadField::HeroClass => m("hero_class", "plan-na-hero-class", "a hero's class not read", Sv, &[P]),
@@ -301,7 +303,7 @@ impl UnreadField {
             UnreadField::Shop => m("shop", "plan-na-shop", "provisioning shop not read", Sc, &[P]),
             UnreadField::ProvisionPolicy => m("provision_policy", "plan-na-provision-policy", "provisioning policy not set", Cp, &[P]),
             UnreadField::LengthProfiles => m("length_profiles", "plan-na-length-profiles", "expedition profiles not set", Cp, &[P]),
-            UnreadField::DataLoaded => m("data_loaded", "plan-na-data-loaded", "loaded data tables not known", Gd, &[T, P, D, C]),
+            UnreadField::DataLoaded => m("data_loaded", "plan-na-data-loaded", "loaded data tables not known", Gd, &[T, P, D, C, K]),
             UnreadField::RaidActive => m("raid_active", "plan-na-raid-active", "whether a raid is under way not read", Sv, &[D, C]),
             UnreadField::Torch => m("torch", "plan-na-torch", "torchlight not read", Sv, &[D]),
             UnreadField::Food => m("food", "plan-na-food", "food count not read", Sv, &[C]),
@@ -490,9 +492,9 @@ pub struct PlanData {
     pub policy: Option<ProvisionPolicy>,
     /// Expedition profile per length.
     pub profiles: Option<BTreeMap<QuestLength, LengthProfile>>,
-    /// Decision-log id (for example `D-0xx`) that sources "quests carry no
-    /// trinket-class requirement". `None`: an empty requirement list is not
-    /// accepted.
+    /// Decision-log id (`D-` and a number, for example `D-072`) that sources
+    /// "quests carry no trinket-class requirement". `None`, empty or any
+    /// other text: an empty requirement list is not accepted.
     pub empty_trinket_requirement_source: Option<&'static str>,
 }
 
@@ -551,20 +553,24 @@ fn some_or_report<T: Clone>(
     v.clone()
 }
 
-/// Gold and heirlooms from the wallet entries (each `None` is reported).
+/// Gold and non-gold currencies from the wallet entries (each `None` is
+/// reported).
 ///
-/// Gold needs exactly one `gold` entry with a non-negative amount. Heirlooms
-/// are every other kind; any entry without kind or amount, a negative
-/// amount, a repeated kind, or no non-gold entry at all makes the whole map
-/// unread (absence of a kind is not proven to mean zero; the town module
-/// reads a missing kind as none held for kinds that are present only).
+/// Gold needs exactly one `gold` entry with a non-negative amount. Non-gold
+/// currencies are every other kind (heirlooms, and DLC or mod currencies:
+/// blueprint, shard, memory, koban); any entry without kind or amount, a
+/// negative amount, a repeated kind, or no non-gold entry at all makes the
+/// whole map unread. Absence of a kind is not proven to mean zero. The town
+/// module reads a kind the map does not list as "none held" (economy.rs);
+/// that direction only ever refuses a purchase, it never enables one, so it
+/// is the safe side of the gap.
 fn wallet(
     entries: &Option<Vec<WalletRead>>,
     report: &mut UnreadReport,
 ) -> (Option<u64>, Option<BTreeMap<String, u64>>) {
     let Some(entries) = entries else {
         report.add(UnreadField::Gold, None, Cause::NotRead);
-        report.add(UnreadField::Heirlooms, None, Cause::NotRead);
+        report.add(UnreadField::NonGoldCurrencies, None, Cause::NotRead);
         return (None, None);
     };
     let mut gold: Option<u64> = None;
@@ -620,21 +626,23 @@ fn wallet(
     let heirlooms = match heirlooms_cause {
         None => Some(heirlooms),
         Some(cause) => {
-            report.add(UnreadField::Heirlooms, None, cause);
+            report.add(UnreadField::NonGoldCurrencies, None, cause);
             None
         }
     };
     (gold, heirlooms)
 }
 
-/// Torch 0..=100 from the save float.
+/// Torch 0..=100 from the save float; whole values only.
 fn torch(v: Option<f32>, report: &mut UnreadReport) -> Option<u8> {
     match v {
         None => {
             report.add(UnreadField::Torch, None, Cause::NotRead);
             None
         }
-        Some(t) if t.is_finite() && (0.0..=100.0).contains(&t) => Some(t.round() as u8),
+        // A fraction (75.5) is not a whole torch value; rounding it could
+        // cross a threshold, so it is unusable, not rounded.
+        Some(t) if t.is_finite() && t.fract() == 0.0 && (0.0..=100.0).contains(&t) => Some(t as u8),
         Some(_) => {
             report.add(UnreadField::Torch, None, Cause::Unusable);
             None
@@ -682,15 +690,20 @@ fn usable_quests<'a>(read: &'a LiveRead, report: &mut UnreadReport) -> Option<&'
     }
 }
 
-/// Stress as whole points; finite, non-negative and below the guard only.
+/// Stress as whole points; finite, whole, non-negative and within the guard
+/// only.
 fn stress(h: &HeroRead, report: &mut UnreadReport) -> Option<u16> {
     match h.stress {
         None => {
             report.add(UnreadField::HeroStress, Some(&h.id), Cause::NotRead);
             None
         }
-        Some(s) if s.is_finite() && (0.0..=STRESS_PLAUSIBLE_MAX).contains(&s) => {
-            Some(s.round() as u16)
+        // A fraction is unusable, never rounded (99.5 -> 100 would cross a
+        // threshold).
+        Some(s)
+            if s.is_finite() && s.fract() == 0.0 && (0.0..=STRESS_PLAUSIBLE_MAX).contains(&s) =>
+        {
+            Some(s as u16)
         }
         Some(_) => {
             report.add(UnreadField::HeroStress, Some(&h.id), Cause::Unusable);
@@ -877,6 +890,13 @@ fn prep_hero(h: &HeroRead, report: &mut UnreadReport) -> HeroInfo {
     }
 }
 
+/// A recorded decision id: `D-` followed by a digit (for example `D-072`).
+/// Empty or arbitrary text does not source anything.
+fn decision_id_ok(src: Option<&str>) -> bool {
+    src.and_then(|s| s.strip_prefix("D-"))
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
 fn prep_quest(q: &QuestRead, data: &PlanData, report: &mut UnreadReport) -> QuestInfo {
     let required = match &q.required_trinket_classes {
         None => {
@@ -887,7 +907,7 @@ fn prep_quest(q: &QuestRead, data: &PlanData, report: &mut UnreadReport) -> Ques
             );
             None
         }
-        Some(c) if c.is_empty() && data.empty_trinket_requirement_source.is_none() => {
+        Some(c) if c.is_empty() && !decision_id_ok(data.empty_trinket_requirement_source) => {
             report.add(
                 UnreadField::QuestTrinketRequirement,
                 Some(&q.id),
@@ -1050,7 +1070,7 @@ mod tests {
                 .as_mut()
                 .unwrap()
                 .retain(|e| e.kind.as_deref() != Some("gold")),
-            U::Heirlooms => r
+            U::NonGoldCurrencies => r
                 .wallet
                 .as_mut()
                 .unwrap()
@@ -1117,7 +1137,7 @@ mod tests {
 
     #[test]
     fn every_unread_field_gets_a_named_na_reason() {
-        assert!(UnreadField::ALL.len() >= 41);
+        assert_eq!(UnreadField::ALL.len(), 41);
         for f in UnreadField::ALL {
             let (mut r, mut d) = (full_read(), full_data());
             let subject = blank(*f, &mut r, &mut d);
@@ -1147,24 +1167,114 @@ mod tests {
         }
     }
 
-    /// Pins the consumers of the fields the HUD explains most often (an
-    /// independent table, so a wrong `meta` row is caught).
-    #[test]
-    fn consumers_of_key_fields() {
-        use UnreadField as U;
-        let want: &[(UnreadField, &[ModuleId])] = &[
-            (U::Gold, &[ModuleId::Town, ModuleId::Prep]),
-            (U::Heirlooms, &[ModuleId::Town]),
-            (U::Roster, &[ModuleId::Town, ModuleId::Prep]),
-            (U::Selection, &[ModuleId::Prep]),
-            (U::Quests, &[ModuleId::Prep]),
-            (U::Buildings, &[ModuleId::Town]),
-            (U::Torch, &[ModuleId::Dungeon]),
-            (U::Food, &[ModuleId::Camp]),
-            (U::Week, &[ModuleId::Campaign]),
+    /// The modules whose real `rank` answers `MissingInput` or `MissingData`
+    /// after `f` is blanked in an otherwise complete read (a raid is under
+    /// way and every data domain is loaded, so only `f` can be the cause).
+    fn modules_that_refuse(f: UnreadField) -> BTreeSet<ModuleId> {
+        use crate::{PlanModule, Unresolved};
+        let (mut r, mut d) = (full_read(), full_data());
+        r.raid_active = Some(true);
+        d.data_loaded = Some(BTreeSet::from([
+            OocDomain::Curios,
+            OocDomain::Traps,
+            OocDomain::Dungeons,
+            OocDomain::Campaign,
+            OocDomain::Loot,
+            OocDomain::Upgrades,
+            OocDomain::Inventory,
+        ]));
+        blank(f, &mut r, &mut d);
+        let out = build(&r, &d);
+        let town = crate::town::Town::new(out.town, Default::default());
+        let prep = crate::prep::Prep::new(out.prep, Default::default());
+        let mods: [&dyn PlanModule; 5] = [
+            &town,
+            &prep,
+            &crate::dungeon::Dungeon,
+            &crate::camp::Camp,
+            &crate::campaign::CampaignModule,
         ];
-        for (f, mods) in want {
-            assert_eq!(f.meta().modules, *mods, "{f:?}");
+        mods.iter()
+            .filter(|m| {
+                matches!(
+                    m.rank(&out.world, &[]),
+                    Err(Unresolved::MissingInput(_) | Unresolved::MissingData(_))
+                )
+            })
+            .map(|m| m.id())
+            .collect()
+    }
+
+    /// An independent table of the consumers of ALL fields (not copied from
+    /// `meta`), so a wrong `meta` row is caught.
+    #[rustfmt::skip]
+    fn expected_consumers(f: UnreadField) -> &'static [ModuleId] {
+        use ModuleId::{Campaign as K, Camp as C, Dungeon as D, Prep as P, Town as T};
+        use UnreadField as U;
+        match f {
+            U::Mode => &[P, K],
+            U::Week | U::HeroDeaths => &[K],
+            U::Gold | U::Roster | U::HeroStatus | U::HeroStress => &[T, P],
+            U::NonGoldCurrencies | U::RosterCap | U::HeroBracket | U::HeroWorth
+            | U::HeroDiseases | U::HeroQuirks | U::HeroQuirkLock | U::PurchasedUpgrades
+            | U::UpgradeOffers | U::RecruitOffers | U::Buildings | U::QuirkBook
+            | U::QuirkRules => &[T],
+            U::HeroClass | U::HeroLevel | U::HeroEquipped | U::HeroSkills
+            | U::TrinketStash | U::Quests | U::QuestLength | U::QuestBracket
+            | U::QuestTrinketRequirement | U::QuestValue | U::Selection | U::TrinketBook
+            | U::Shop | U::ProvisionPolicy | U::LengthProfiles => &[P],
+            U::DataLoaded => &[T, P, D, C, K],
+            U::RaidActive => &[D, C],
+            U::Torch | U::MapRooms => &[D],
+            U::Food | U::CampPoints => &[C],
+        }
+    }
+
+    /// Every one of the 41 `meta` rows equals the independent table, and
+    /// whatever a real module refuses on is listed in the row (a consumer
+    /// missing from `meta` fails here; the survivors of the first review,
+    /// `DataLoaded` without dungeon, `Mode` without campaign, `HeroLevel`
+    /// for town, are all caught).
+    #[test]
+    fn consumers_of_all_fields_match_the_real_modules() {
+        assert_eq!(UnreadField::ALL.len(), 41);
+        for f in UnreadField::ALL {
+            let want = expected_consumers(*f);
+            assert_eq!(f.meta().modules, want, "meta row of {f:?}");
+            let refused = modules_that_refuse(*f);
+            for m in &refused {
+                assert!(
+                    f.meta().modules.contains(m),
+                    "{f:?}: {} refuses without it but meta does not list it",
+                    m.as_str()
+                );
+            }
+        }
+    }
+
+    /// Where a module's stub gate or its top-level input check refuses on the
+    /// field, the row must name the module: the derived set must equal the
+    /// row for these gate fields.
+    #[test]
+    fn gate_fields_are_exactly_the_modules_that_refuse() {
+        use UnreadField as U;
+        for f in [
+            U::Mode,
+            U::Week,
+            U::HeroDeaths,
+            U::Gold,
+            U::Roster,
+            U::DataLoaded,
+            U::RaidActive,
+            U::Torch,
+            U::MapRooms,
+            U::Food,
+            U::CampPoints,
+        ] {
+            let derived: Vec<ModuleId> = modules_that_refuse(f).into_iter().collect();
+            let mut want = f.meta().modules.to_vec();
+            want.sort();
+            assert_eq!(derived, want, "{f:?}");
         }
     }
 
@@ -1302,6 +1412,59 @@ mod tests {
         assert_eq!((out.world.torch, out.world.food), (Some(0), Some(0)));
     }
 
+    /// The stress upper guard is a reader garbage guard [unverified]: just
+    /// above it is unusable, at it is usable, a huge value never gets in.
+    #[test]
+    fn stress_upper_guard_and_fractions() {
+        let stress_of = |v: f32| {
+            let mut r = full_read();
+            r.roster.as_mut().unwrap()[0].stress = Some(v);
+            let out = build(&r, &full_data());
+            (
+                out.prep.heroes[0].stress,
+                out.town.heroes[0].stress,
+                out.report,
+            )
+        };
+        let (p, t, rep) = stress_of(1000.0);
+        assert_eq!((p, t), (Some(1000), Some(1000)));
+        assert!(rep.is_complete());
+        for bad in [1000.5_f32, f32::MAX, f32::INFINITY, 75.5, 99.5, 0.5] {
+            let (p, t, rep) = stress_of(bad);
+            assert_eq!((p, t), (None, None), "{bad}");
+            assert!(
+                rep.entries().iter().all(|u| u.cause == Cause::Unusable)
+                    && rep.has(UnreadField::HeroStress),
+                "{bad}"
+            );
+        }
+        assert_eq!(stress_of(100.0).0, Some(100));
+    }
+
+    /// A fraction is unusable, never rounded across a threshold.
+    #[test]
+    fn non_integer_torch_is_unusable_not_rounded() {
+        for bad in [75.5_f32, 99.5, 0.5, 100.5] {
+            let mut r = full_read();
+            r.torch = Some(bad);
+            let out = build(&r, &full_data());
+            assert_eq!(out.world.torch, None, "{bad}");
+            assert_eq!(
+                out.report.entries(),
+                &[Unread {
+                    field: UnreadField::Torch,
+                    subject: None,
+                    cause: Cause::Unusable
+                }]
+            );
+        }
+        for good in [0.0_f32, 76.0, 100.0] {
+            let mut r = full_read();
+            r.torch = Some(good);
+            assert_eq!(build(&r, &full_data()).world.torch, Some(good as u8));
+        }
+    }
+
     #[test]
     fn wallet_rules() {
         let w = |entries: Vec<(Option<&str>, Option<i32>)>| {
@@ -1344,7 +1507,7 @@ mod tests {
             (Some("bust"), Some(1)),
         ]);
         assert_eq!((o.world.gold, o.town.heirlooms.clone()), (None, None));
-        assert!(o.report.has(UnreadField::Gold) && o.report.has(UnreadField::Heirlooms));
+        assert!(o.report.has(UnreadField::Gold) && o.report.has(UnreadField::NonGoldCurrencies));
         // A bad heirloom amount spoils the heirlooms only.
         let o = w(vec![(Some("gold"), Some(5)), (Some("bust"), Some(-2))]);
         assert_eq!(o.world.gold, Some(5));
@@ -1360,7 +1523,7 @@ mod tests {
         let o = w(vec![(Some("gold"), Some(5))]);
         assert_eq!(o.world.gold, Some(5));
         assert_eq!(o.town.heirlooms, None);
-        assert!(o.report.has(UnreadField::Heirlooms));
+        assert!(o.report.has(UnreadField::NonGoldCurrencies));
     }
 
     #[test]
@@ -1421,11 +1584,25 @@ mod tests {
                 cause: Cause::Unusable
             }]
         );
-        let mut d = full_data();
-        d.empty_trinket_requirement_source = Some("D-000 (test)");
-        let out = build(&r, &d);
-        assert_eq!(out.prep.quests[0].required_trinket_classes, Some(vec![]));
-        assert!(out.report.is_complete());
+        // Only a decision id (`D-` and a number) sources it: not "", not
+        // arbitrary text, not a bare prefix.
+        for bad in ["", "x", "no decision", "D-", "D-x", "d-072", " D-072"] {
+            let mut d = full_data();
+            d.empty_trinket_requirement_source = Some(bad);
+            let out = build(&r, &d);
+            assert_eq!(out.prep.quests[0].required_trinket_classes, None, "{bad:?}");
+            assert!(
+                out.report.has(UnreadField::QuestTrinketRequirement),
+                "{bad:?}"
+            );
+        }
+        for good in ["D-000 (test)", "D-072"] {
+            let mut d = full_data();
+            d.empty_trinket_requirement_source = Some(good);
+            let out = build(&r, &d);
+            assert_eq!(out.prep.quests[0].required_trinket_classes, Some(vec![]));
+            assert!(out.report.is_complete());
+        }
     }
 
     #[test]

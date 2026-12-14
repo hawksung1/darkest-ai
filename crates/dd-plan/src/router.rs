@@ -18,11 +18,22 @@
 //!   of the module's own legalisation, `enforce_legal` semantics untouched)
 //!   and refuses a decision with a task of another module or a click plan for
 //!   another screen. It has no click path and sends nothing.
+//! - Module ownership is not taken from the module's own label alone: each
+//!   module has an allowlist of [`ActionKind`]s ([`allowed_kinds`], from
+//!   planner.md 5.1-5.5) and [`dispatch`] refuses an action of any other
+//!   kind (or of a kind that is not a canonical [`ActionKind`]).
+//! - An empty click plan passes the screen check vacuously (there is no step
+//!   that needs another screen). That is acceptable for advice, where the
+//!   action itself is shown; before any auto-play path, a missing click plan
+//!   must be treated as "no click" by the caller.
+//! - "One `enforce_legal` exit" holds only for [`dispatch`]: `PlanModule::rank`
+//!   is public, so code that calls a module directly bypasses the router's
+//!   second legalisation (the modules legalise on their own).
 //!
 //! Advice-only: this file is pure data and decisions. A `dd-app` hook that
 //! calls it is proposed in the PR, not made here.
 
-use dd_core::{Action, Screen};
+use dd_core::{Action, ActionKind, Screen};
 
 use crate::{
     ModuleId, PlanDecision, PlanModule, Resolved, Unresolved, WorldView, decision::legalize,
@@ -50,6 +61,51 @@ impl Route {
             Route::Plan(id) => Some(id),
             Route::CombatBrain | Route::PopupGate => None,
         }
+    }
+}
+
+/// The action kinds a planner module may emit (planner.md 5.1-5.5 action
+/// spaces, restricted to the canonical [`ActionKind`]s). `campaign` emits no
+/// action (it produces a plan, planner.md 5.5), so its list is empty.
+pub fn allowed_kinds(id: ModuleId) -> &'static [ActionKind] {
+    match id {
+        ModuleId::Town => &[
+            ActionKind::Navigate,
+            ActionKind::Treat,
+            ActionKind::Upgrade,
+            ActionKind::Spend,
+            ActionKind::Recruit,
+            ActionKind::DismissHero,
+            ActionKind::Equip,
+            ActionKind::SellItem,
+        ],
+        ModuleId::Prep => &[
+            ActionKind::Navigate,
+            ActionKind::ChooseQuest,
+            ActionKind::SetParty,
+            ActionKind::Equip,
+            ActionKind::Provision,
+            ActionKind::Embark,
+        ],
+        ModuleId::Dungeon => &[
+            ActionKind::Walk,
+            ActionKind::Interact,
+            ActionKind::UseItem,
+            ActionKind::Move,
+            ActionKind::Camp,
+            ActionKind::Retreat,
+            ActionKind::Abandon,
+            ActionKind::EnterBoss,
+            ActionKind::DiscardItem,
+            ActionKind::DialogChoice,
+        ],
+        ModuleId::Camp => &[
+            ActionKind::Camp,
+            ActionKind::Meal,
+            ActionKind::CampSkill,
+            ActionKind::EndCamp,
+        ],
+        ModuleId::Campaign => &[],
     }
 }
 
@@ -86,7 +142,8 @@ pub fn route(screen: Option<Screen>) -> Resolved<Route> {
 ///   or the popup gate (call [`route`] first to tell them apart);
 /// - [`Unresolved::Unsupported`] when no module, or more than one, is
 ///   registered for the routed id, or the module returned a task that is
-///   not its own or whose click plan needs another screen;
+///   not its own, an action kind outside [`allowed_kinds`], or a click plan
+///   that needs another screen;
 /// - whatever the module returns, and [`Unresolved::NoLegalAction`] when
 ///   nothing legal is left.
 pub fn dispatch(
@@ -116,6 +173,16 @@ pub fn dispatch(
     for e in decision.entries() {
         if e.task.module != id {
             return Err(Unresolved::Unsupported("task belongs to another module"));
+        }
+        let kind_ok = e
+            .task
+            .action
+            .typed_kind()
+            .is_some_and(|k| allowed_kinds(id).contains(&k));
+        if !kind_ok {
+            return Err(Unresolved::Unsupported(
+                "action kind not allowed for module",
+            ));
         }
         if e.task
             .plan
@@ -235,7 +302,8 @@ mod tests {
             id,
             task_module: id,
             click_screen: Some(screen),
-            action: Action::new("navigate").with("screen", screen),
+            action: Action::new(allowed_kinds(id).first().map_or("navigate", |k| k.name()))
+                .with("screen", screen),
         }
     }
 
@@ -345,6 +413,64 @@ mod tests {
             run(Some(Screen::Town), &[m], &legal),
             Err(Unresolved::Unsupported("click plan needs another screen"))
         );
+    }
+
+    /// Probe from the QA review: a Town module that returns an `embark`
+    /// action labelled `ModuleId::Town` is refused even when `embark` is in
+    /// the legal list.
+    #[test]
+    fn dispatch_refuses_an_action_kind_outside_the_module_allowlist() {
+        let embark = Action::new("embark");
+        let legal = vec![embark.clone()];
+        let mut m = fixed(ModuleId::Town, "town");
+        m.action = embark;
+        assert_eq!(
+            run(Some(Screen::Town), &[m], &legal),
+            Err(Unresolved::Unsupported(
+                "action kind not allowed for module"
+            ))
+        );
+        // A kind that is not a canonical `ActionKind` is refused too.
+        let odd = Action::new("Navigate");
+        let mut m = fixed(ModuleId::Town, "town");
+        m.action = odd.clone();
+        assert_eq!(
+            run(Some(Screen::Town), &[m], &[odd]),
+            Err(Unresolved::Unsupported(
+                "action kind not allowed for module"
+            ))
+        );
+    }
+
+    #[test]
+    fn allowlists_are_disjoint_where_ownership_matters() {
+        // `embark` is prep's alone, `meal` camp's alone, `walk` dungeon's.
+        for (kind, owner) in [
+            (ActionKind::Embark, ModuleId::Prep),
+            (ActionKind::Meal, ModuleId::Camp),
+            (ActionKind::Walk, ModuleId::Dungeon),
+            (ActionKind::Treat, ModuleId::Town),
+        ] {
+            for id in [
+                ModuleId::Town,
+                ModuleId::Prep,
+                ModuleId::Dungeon,
+                ModuleId::Camp,
+                ModuleId::Campaign,
+            ] {
+                assert_eq!(allowed_kinds(id).contains(&kind), id == owner, "{kind:?}");
+            }
+        }
+        assert!(allowed_kinds(ModuleId::Campaign).is_empty());
+    }
+
+    /// An empty click plan passes the screen check vacuously (documented).
+    #[test]
+    fn empty_click_plan_passes_the_screen_check_vacuously() {
+        let mut m = fixed(ModuleId::Town, "town");
+        m.click_screen = None;
+        let legal = vec![m.action.clone()];
+        assert!(run(Some(Screen::Town), &[m], &legal).is_ok());
     }
 
     #[test]
