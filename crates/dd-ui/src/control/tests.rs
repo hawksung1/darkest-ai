@@ -1479,3 +1479,176 @@ fn an_external_backend_gets_events_only_through_a_permitted_execution() {
     assert!(actuate(t.gate(), &mut Keys, p, &legal).is_err());
     assert!(t.rec.take().is_empty());
 }
+
+/// D-083: the opt-in reversible tier is off by default, is exactly the
+/// approved set when on, and never includes a kind that spends, consumes,
+/// removes or commits (nor `camp`).
+#[test]
+fn d083_reversible_tier_is_off_by_default_and_exactly_the_approved_set() {
+    use dd_core::ActionKind;
+    let off = KindPolicy::default();
+    let on = KindPolicy::default().with_reversible_auto(true);
+    assert!(!off.reversible_auto());
+    assert!(on.reversible_auto());
+    let approved: Vec<(Action, Phase)> = vec![
+        (
+            Action::new("walk")
+                .with("dir", "ahead")
+                .with("room", "regular"),
+            Phase::Dungeon,
+        ),
+        (
+            Action::new("walk").with("rank", 2).with("room", "regular"),
+            Phase::Dungeon,
+        ),
+        (Action::new("navigate").with("screen", "abbey"), Phase::Town),
+        (Action::new("navigate").with("panel", "map"), Phase::Dungeon),
+        (Action::new("choose_quest").with("quest", "q1"), Phase::Town),
+        (
+            Action::new("set_party").with("hero", "h1").with("slot", 1),
+            Phase::Town,
+        ),
+        (
+            Action::new("equip")
+                .with("hero", "h1")
+                .with("trinket", "t1"),
+            Phase::Town,
+        ),
+    ];
+    for (a, phase) in &approved {
+        assert_eq!(off.classify(a, *phase), KindClass::AlwaysConfirm, "{a:?}");
+        assert_eq!(on.classify(a, *phase), KindClass::AutoOk, "{a:?}");
+        // a setting can still move it to the confirm side
+        let kind = a.typed_kind().expect("kind");
+        assert_eq!(
+            on.clone().with_confirm(kind).classify(a, *phase),
+            KindClass::AlwaysConfirm
+        );
+        // not in another phase
+        for other in [Phase::Town, Phase::Dungeon, Phase::Combat] {
+            if other != *phase && !(kind == ActionKind::Navigate && other != Phase::Combat) {
+                assert_eq!(
+                    on.classify(a, other),
+                    KindClass::AlwaysConfirm,
+                    "{a:?} {other:?}"
+                );
+            }
+        }
+    }
+    // Negative tests, one per excluded kind: with the setting on, in every
+    // phase and with the parameters of the approved kinds attached, it
+    // still always confirms.
+    let excluded = [
+        ActionKind::Camp,
+        ActionKind::CampSkill,
+        ActionKind::UseItem,
+        ActionKind::Interact,
+        ActionKind::Retreat,
+        ActionKind::Abandon,
+        ActionKind::DiscardItem,
+        ActionKind::EnterBoss,
+        ActionKind::Embark,
+        ActionKind::Recruit,
+        ActionKind::DismissHero,
+        ActionKind::Spend,
+        ActionKind::Upgrade,
+        ActionKind::SellItem,
+        ActionKind::DialogChoice,
+        ActionKind::Provision,
+        ActionKind::Meal,
+        ActionKind::EndCamp,
+        ActionKind::Treat,
+    ];
+    for k in excluded {
+        for phase in [Phase::Town, Phase::Dungeon, Phase::Combat] {
+            for a in [
+                Action::new(k.name()),
+                Action::new(k.name()).with("room", "regular"),
+                Action::new(k.name()).with("screen", "abbey"),
+                Action::new(k.name()).with("panel", "map"),
+            ] {
+                assert_eq!(
+                    on.classify(&a, phase),
+                    KindClass::AlwaysConfirm,
+                    "{k:?} {phase:?}"
+                );
+            }
+        }
+    }
+    // Whatever the kind, parameters and phase: auto-ok only in tier 1 or
+    // for an action of the approved set.
+    for k in ActionKind::ALL {
+        for phase in [Phase::Town, Phase::Dungeon, Phase::Combat] {
+            let a = Action::new(k.name())
+                .with("room", "regular")
+                .with("screen", "abbey");
+            if on.classify(&a, phase) == KindClass::AutoOk {
+                assert!(
+                    (k.auto_eligible(phase) || a.reversible_auto_eligible(phase))
+                        && !k.is_irreversible(),
+                    "{k:?} {phase:?}"
+                );
+            }
+        }
+    }
+    // the boss room and the shared bottom-centre pixel
+    for (a, phase) in [
+        (
+            Action::new("walk")
+                .with("dir", "ahead")
+                .with("room", "boss"),
+            Phase::Dungeon,
+        ),
+        (Action::new("walk").with("dir", "ahead"), Phase::Dungeon),
+        (Action::new("navigate").with("screen", "prep"), Phase::Town),
+        (Action::new("navigate").with("screen", "next"), Phase::Town),
+        (Action::new("navigate").with("screen", "town"), Phase::Town),
+    ] {
+        assert_eq!(on.classify(&a, phase), KindClass::AlwaysConfirm, "{a:?}");
+    }
+}
+
+/// D-083 on the gate: in Auto mode an approved reversible action is allowed
+/// only with the setting on; a Commit kind or the boss room still asks.
+#[test]
+fn d083_the_gate_allows_a_reversible_action_only_when_the_setting_is_on() {
+    let walk = Action::new("walk")
+        .with("dir", "ahead")
+        .with("room", "regular");
+    let boss = Action::new("walk")
+        .with("dir", "ahead")
+        .with("room", "boss");
+    for (on, want_allow) in [(false, false), (true, true)] {
+        let mut t = harness_with(GateConfig::new(
+            KindPolicy::default().with_reversible_auto(on),
+        ));
+        t.ready();
+        t.auto();
+        t.beat(Phase::Dungeon);
+        let l = t.legal_in(walk.clone(), Phase::Dungeon);
+        let d = t.gate().propose(&l);
+        assert_eq!(
+            matches!(d, GateDecision::Allow(_)),
+            want_allow,
+            "on={on}: {d:?}"
+        );
+        if !want_allow {
+            assert!(matches!(d, GateDecision::NeedsConfirm(_)), "{d:?}");
+        }
+        // never without a confirm: the boss room, camp, abandon, popups
+        for a in [
+            boss.clone(),
+            Action::new("camp"),
+            Action::new("abandon"),
+            Action::new("enter_boss"),
+            Action::new("dialog_choice").with("button", "close"),
+        ] {
+            t.beat(Phase::Dungeon);
+            let l = t.legal_in(a.clone(), Phase::Dungeon);
+            assert!(
+                matches!(t.gate().propose(&l), GateDecision::NeedsConfirm(_)),
+                "on={on} {a:?}"
+            );
+        }
+    }
+}

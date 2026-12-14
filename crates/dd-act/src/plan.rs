@@ -18,7 +18,11 @@
 //!   the user's confirm (`ActionKind::auto_eligible` is false everywhere);
 //! - a plan of an auto-eligible kind (combat skill, move, pass) has only
 //!   combat clicks and no `Commit`;
-//! - a `navigate` plan has only pure-UI clicks.
+//! - a `navigate` plan has only pure-UI clicks;
+//! - a plan of an action in the opt-in reversible auto tier (D-083,
+//!   `Action::reversible_auto_eligible`) has no `Commit` click, never the
+//!   shared bottom-centre pixel, never the boss door, and a walk only on the
+//!   dungeon screen.
 
 use std::collections::BTreeMap;
 
@@ -43,6 +47,11 @@ pub struct ClickStep {
 pub struct ClickPlan {
     kind: Option<ActionKind>,
     steps: Vec<ClickStep>,
+    /// The action is in the opt-in reversible auto tier (D-083): the gate
+    /// may run it without a per-action confirm when the user's setting is
+    /// on, so the plan must hold only pure-UI or play clicks of a
+    /// non-boss, non-shared-pixel kind ([`ClickPlan::validate`]).
+    reversible_auto: bool,
 }
 
 impl ClickPlan {
@@ -61,6 +70,11 @@ impl ClickPlan {
 
     pub fn kind(&self) -> Option<ActionKind> {
         self.kind
+    }
+
+    /// Whether the action is in the opt-in reversible auto tier.
+    pub fn reversible_auto(&self) -> bool {
+        self.reversible_auto
     }
 
     /// Checks the invariants listed in the module docs.
@@ -89,9 +103,42 @@ impl ClickPlan {
             if kind == ActionKind::Navigate && effect != Effect::Ui {
                 return Err("navigate must click pure UI only");
             }
+            if self.reversible_auto {
+                // D-083: the opt-in tier is only for the approved reversible
+                // kinds, and only for clicks that cannot spend, consume,
+                // remove or commit.
+                if !kind.auto_eligible_reversible(Phase::Town)
+                    && !kind.auto_eligible_reversible(Phase::Dungeon)
+                {
+                    return Err("a kind outside the reversible auto tier");
+                }
+                if effect == Effect::Commit {
+                    return Err("a commit click in the reversible auto tier");
+                }
+                if bottom_centre(s.target) {
+                    return Err("the shared bottom-centre pixel in the reversible auto tier");
+                }
+                if matches!(s.target, TargetId::Own(Own::BossDoor, _)) {
+                    return Err("the boss door in the reversible auto tier");
+                }
+                if kind == ActionKind::Walk && sc != Screen::DungeonExplore {
+                    return Err("walking outside the dungeon screen");
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// The shared (640,672) pixel: Embark, proceed, next, continue.
+fn bottom_centre(t: TargetId) -> bool {
+    matches!(
+        t,
+        TargetId::Ui(
+            _,
+            AnchorId::BottomCenterButton | AnchorId::PopupDismissContinue
+        )
+    )
 }
 
 /// How a skill picks its target on screen.
@@ -142,6 +189,12 @@ pub struct Lookups {
     pub offers: BTreeMap<String, u8>,
     /// (hero id, guild skill id) -> guild skill position.
     pub guild_skills: BTreeMap<(String, String), u8>,
+    /// Whether the party's area is next to the dungeon's final (boss) room,
+    /// from the map (`map.final_room_id` and the area links); `None` when
+    /// unread. A `walk` that states `room = "regular"` (the only walk the
+    /// gate may auto-run) needs `Some(false)`: a walk is never made toward
+    /// the boss room, which `enter_boss` alone enters (with a confirm).
+    pub final_room_near: Option<bool>,
     /// The hero whose detail page is open (`SubScreen::HeroDetail`), `None`
     /// when unread. A dismissal continues from the detail page only for
     /// the hero named here.
@@ -199,6 +252,7 @@ pub fn try_build(legal: &LegalAction, ctx: &PlanContext) -> Result<ClickPlan, Wh
             .into_iter()
             .map(|target| ClickStep { target })
             .collect(),
+        reversible_auto: a.reversible_auto_eligible(legal.phase()),
     };
     plan.validate(ctx.screen)?;
     Ok(plan)
@@ -423,7 +477,18 @@ fn steps_for(kind: ActionKind, a: &Action, ctx: &PlanContext) -> Result<Vec<Targ
         // ---- dungeon ------------------------------------------------
         K::Walk => {
             need(ctx, &[Screen::DungeonExplore])?;
-            let p = P::new(a, &["dir", "to", "rank"])?;
+            let p = P::new(a, &["dir", "to", "rank", "room"])?;
+            match p.so("room")? {
+                None => {}
+                // the marker the gate's opt-in tier needs: the reader must
+                // also say the party is not next to the final room
+                Some("regular") => {
+                    if l.final_room_near != Some(false) {
+                        return Err("walk near the final room (or unread) is not made by walking");
+                    }
+                }
+                Some(_) => return Err("the boss room is entered only by enter_boss"),
+            }
             let given = [p.has("dir"), p.has("to"), p.has("rank")];
             if given.iter().filter(|g| **g).count() != 1 {
                 return Err("walk needs exactly one of dir, to, rank");
@@ -1269,6 +1334,11 @@ mod tests {
             ] {
                 let mut c = PlanContext::new(*screen);
                 c.sub = sub;
+                c.lookups.final_room_near = match ctxs.len() % 3 {
+                    0 => Some(false),
+                    1 => Some(true),
+                    _ => None,
+                };
                 for n in ["a", "b", "h1", "smite", "x"] {
                     c.lookups.skills.insert(
                         n.into(),
@@ -1321,6 +1391,8 @@ mod tests {
             "provision",
             "map",
             "inventory",
+            "regular",
+            "boss",
             "abbey",
             "tavern",
             "sanitarium",
@@ -1337,7 +1409,7 @@ mod tests {
         let keys = [
             "id", "target", "level", "slot", "dir", "to", "rank", "object", "with", "tier", "hero",
             "button", "index", "screen", "panel", "building", "activity", "node", "offer", "kind",
-            "quest", "trinket", "item", "count", "mode",
+            "quest", "trinket", "item", "count", "mode", "room",
         ];
         // Deterministic pseudo-random corpus (no dependency).
         let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
@@ -1380,6 +1452,23 @@ mod tests {
                     if commits || kind.is_irreversible() {
                         assert_eq!(class, dd_ui::control::KindClass::AlwaysConfirm, "{kind:?}");
                     }
+                    // With the opt-in reversible tier ON the same holds: a
+                    // plan with a commit click, an irreversible kind, a
+                    // boss walk or a bottom-centre click is never auto-ok.
+                    let on = dd_ui::control::KindPolicy::default().with_reversible_auto(true);
+                    let class = on.classify(l.action(), ph);
+                    if class == dd_ui::control::KindClass::AutoOk && ph == l.phase() {
+                        assert!(!commits && !kind.is_irreversible(), "{kind:?}");
+                        assert!(
+                            p.steps().iter().all(|s| !bottom_centre(s.target)
+                                && !matches!(s.target, TargetId::Own(Own::BossDoor, _))),
+                            "{kind:?} {p:?}"
+                        );
+                        if kind.auto_eligible(ph) {
+                            continue;
+                        }
+                        assert!(p.reversible_auto(), "{kind:?}");
+                    }
                 }
             }
         }
@@ -1390,6 +1479,7 @@ mod tests {
         ClickPlan {
             kind: Some(kind),
             steps: steps.iter().map(|&target| ClickStep { target }).collect(),
+            reversible_auto: false,
         }
     }
 
@@ -1505,5 +1595,156 @@ mod tests {
         assert!(continues(&c, 1, &c, None));
         assert!(continues(&c, 1, &c[1..], None));
         assert!(!continues(&c, 1, &c[..1], None));
+    }
+
+    #[test]
+    fn the_reversible_auto_tier_plans_have_no_commit_no_boss_door_no_shared_pixel() {
+        let nav = TargetId::own(Own::TownAbbey);
+        let commit = TargetId::own(Own::TownTreatConfirm);
+        let tier2 = |kind, steps: &[TargetId]| {
+            let mut p = raw(kind, steps);
+            p.reversible_auto = true;
+            p
+        };
+        // the approved shapes validate
+        assert!(
+            tier2(ActionKind::Navigate, &[nav])
+                .validate(Screen::Town)
+                .is_ok()
+        );
+        assert!(
+            tier2(ActionKind::Walk, &[TargetId::own(Own::HallwayAhead)])
+                .validate(Screen::DungeonExplore)
+                .is_ok()
+        );
+        // each way to break the tier is caught
+        assert!(
+            tier2(ActionKind::Equip, &[commit])
+                .validate(Screen::Town)
+                .is_err()
+        );
+        let bottom = TargetId::Ui(ScreenContext::Town, AnchorId::BottomCenterButton);
+        assert!(
+            tier2(ActionKind::Navigate, &[bottom])
+                .validate(Screen::Town)
+                .is_err()
+        );
+        let cont = TargetId::Ui(ScreenContext::Popup, AnchorId::PopupDismissContinue);
+        assert!(
+            tier2(ActionKind::Navigate, &[cont])
+                .validate(Screen::Popup)
+                .is_err()
+        );
+        assert!(
+            tier2(ActionKind::Walk, &[TargetId::own(Own::BossDoor)])
+                .validate(Screen::DungeonExplore)
+                .is_err()
+        );
+        // a kind outside the tier, with clicks that are pure UI otherwise
+        for k in [
+            ActionKind::Recruit,
+            ActionKind::Embark,
+            ActionKind::DismissHero,
+        ] {
+            assert!(tier2(k, &[nav]).validate(Screen::Town).is_err(), "{k:?}");
+        }
+        for k in [ActionKind::Camp, ActionKind::Interact] {
+            let t = TargetId::own(Own::HallwayAhead);
+            assert!(
+                tier2(k, &[t]).validate(Screen::DungeonExplore).is_err(),
+                "{k:?}"
+            );
+        }
+        // walking is a dungeon-screen action
+        assert!(
+            tier2(ActionKind::Walk, &[TargetId::own(Own::PopupOk)])
+                .validate(Screen::Popup)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_walk_that_names_a_regular_room_needs_the_reader_to_say_the_boss_is_not_near() {
+        let mut ctx = PlanContext::new(Screen::DungeonExplore).with_sub(SubScreen::Hallway);
+        let walk = |room: Option<&str>| {
+            let a = Action::new("walk").with("dir", "ahead");
+            match room {
+                Some(r) => a.with("room", r),
+                None => a,
+            }
+        };
+        // without the marker the plan is the old one (the confirm tier)
+        assert_eq!(
+            plan(walk(None), Phase::Dungeon, &ctx),
+            Ok(vec![TargetId::own(Own::HallwayAhead)])
+        );
+        // the marker needs the reader's `Some(false)`
+        for near in [None, Some(true)] {
+            ctx.lookups.final_room_near = near;
+            assert!(
+                plan(walk(Some("regular")), Phase::Dungeon, &ctx).is_err(),
+                "{near:?}"
+            );
+        }
+        ctx.lookups.final_room_near = Some(false);
+        let (l, _c) = legal(walk(Some("regular")), Phase::Dungeon);
+        let p = try_build(&l, &ctx).expect("plan");
+        assert!(p.reversible_auto());
+        assert_eq!(p.steps().len(), 1);
+        // the boss room is never entered by a walk plan, whatever the reader says
+        assert!(plan(walk(Some("boss")), Phase::Dungeon, &ctx).is_err());
+        // a walk with no marker is not of the opt-in tier
+        let (l, _c) = legal(walk(None), Phase::Dungeon);
+        assert!(!try_build(&l, &ctx).expect("plan").reversible_auto());
+    }
+
+    #[test]
+    fn navigate_plans_of_the_opt_in_tier_never_use_the_shared_pixel() {
+        // every approved navigate destination, from every sub-screen the plan
+        // knows: either no plan, or a plan without a bottom-centre click
+        let subs = [
+            None,
+            Some(SubScreen::Hamlet),
+            Some(SubScreen::Abbey),
+            Some(SubScreen::PrepQuest),
+            Some(SubScreen::PrepParty),
+            Some(SubScreen::PrepProvision),
+            Some(SubScreen::MapPanel),
+            Some(SubScreen::InventoryPanel),
+        ];
+        for screen in [
+            Screen::Town,
+            Screen::Prep,
+            Screen::DungeonExplore,
+            Screen::Popup,
+        ] {
+            for sub in subs {
+                let mut ctx = PlanContext::new(screen);
+                ctx.sub = sub;
+                let phase = if screen == Screen::DungeonExplore {
+                    Phase::Dungeon
+                } else {
+                    Phase::Town
+                };
+                let dests = dd_core::AUTO_NAVIGATE_SCREENS
+                    .iter()
+                    .map(|s| Action::new("navigate").with("screen", *s))
+                    .chain(
+                        dd_core::AUTO_NAVIGATE_PANELS
+                            .iter()
+                            .map(|s| Action::new("navigate").with("panel", *s)),
+                    );
+                for a in dests {
+                    let (l, _c) = legal(a.clone(), phase);
+                    if let Ok(p) = try_build(&l, &ctx) {
+                        assert!(p.reversible_auto(), "{a:?} {screen:?} {sub:?}");
+                        assert!(
+                            p.steps().iter().all(|s| !bottom_centre(s.target)),
+                            "{a:?} {screen:?} {sub:?}: {p:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
