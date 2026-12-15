@@ -172,6 +172,10 @@ pub struct HudAction {
     /// remainder over the decision, so the integers sum to 100 with the
     /// "other" line). `Some(0)` with a nonzero `prob` shows "<1%".
     pub pct: Option<u8>,
+    /// The click needs the player's confirmation first (irreversible or
+    /// not auto-eligible): shown as a marker on the row when
+    /// [`HudModel::row_detail`] is on.
+    pub confirm: bool,
 }
 
 /// Everything the HUD shows.
@@ -198,6 +202,16 @@ pub struct HudModel {
     /// ([`ScoreKind::BestPress`]), shown as the "other" line so the visible
     /// column never loses mass. `None`/`Some(0)`: no line.
     pub other_pct: Option<u8>,
+    /// Draw a second small line under every row with its short reason and,
+    /// where the row needs it, the confirm marker. Off for the combat
+    /// panel (its rows are unchanged); on for the screens whose box is the
+    /// only place the choice is explained (dungeon walk, popup, not
+    /// recognised).
+    pub row_detail: bool,
+    /// Why there is no ranked row (missing input, screen not recognised):
+    /// shown in place of the generic "no legal actions" line, with "n/a" as
+    /// the number, so an empty box always names its reason.
+    pub na_reason: Option<Message>,
 }
 
 /// A highlight to draw: an anchor and the rank of the action it belongs to.
@@ -305,6 +319,7 @@ impl HudAction {
                 reason: reason_message(&r.reason),
                 highlights: Vec::new(),
                 pct: None,
+                confirm: false,
             })
             .collect()
     }
@@ -346,6 +361,8 @@ impl HudModel {
             notes: Vec::new(),
             badges: None,
             other_pct: None,
+            row_detail: false,
+            na_reason: None,
         }
     }
 
@@ -428,6 +445,8 @@ impl HudModel {
             notes: vec!["note-demo-anchors".into()],
             badges: None,
             other_pct: None,
+            row_detail: false,
+            na_reason: None,
         }
     }
 }

@@ -10,8 +10,8 @@ function Check($name, $got, $want) {
 }
 $now = [int64]1000000000000
 function Hb($over) {
-  $t = [pscustomobject]@{ name = "walk_target_1"; x = 868; y = 600; verified = $true }
-  $h = [pscustomobject]@{ screen = "dungeon_explore"; profile = 1; walk_step_ok = $true; walk_blockers = @(); walk_streak = 5; walk_badge_ms = [int64]1500; walk_plan_pct = 100; walk_save_mtime_ms = [int64]($now - 3000); walk_target = $t }
+  $t = [pscustomobject]@{ name = "walk_target_1"; x = 868; y = 600; verified = $true; area = "corE" }
+  $h = [pscustomobject]@{ screen = "dungeon_explore"; profile = 1; walk_step_ok = $true; walk_blockers = @(); walk_streak = 5; walk_badge_ms = [int64]1500; walk_plan_pct = 100; walk_badge_pct = 100; walk_badge_area = "corE"; walk_best = "corE"; walk_save_mtime_ms = [int64]($now - 3000); walk_target = $t }
   foreach ($k in $over.Keys) { $h.$k = $over[$k] }
   return $h
 }
@@ -33,12 +33,18 @@ Check "advisor gate closed" (Test-WalkStepGate $none (Hb @{ walk_step_ok = $fals
 Check "short streak" (Test-WalkStepGate $none (Hb @{ walk_streak = 4 }) $now 0) "fewer than"
 Check "badge not shown" (Test-WalkStepGate $none (Hb @{ walk_badge_ms = $null }) $now 0) "badge"
 Check "badge shown too briefly" (Test-WalkStepGate $none (Hb @{ walk_badge_ms = [int64]999 }) $now 0) "badge"
+Check "badge number differs from the plan (corner box number is not a badge)" (Test-WalkStepGate $none (Hb @{ walk_badge_pct = 99 }) $now 0) "badge is not the logged plan percent"
+Check "no badge number" (Test-WalkStepGate $none (Hb @{ walk_badge_pct = $null }) $now 0) "badge is not the logged plan percent"
+Check "badge frame names another area" (Test-WalkStepGate $none (Hb @{ walk_badge_area = "rooB" }) $now 0) "best candidate"
+Check "no badge area" (Test-WalkStepGate $none (Hb @{ walk_badge_area = $null }) $now 0) "best candidate"
+Check "no best area" (Test-WalkStepGate $none (Hb @{ walk_best = $null }) $now 0) "best candidate"
+Check "target of another area" (Test-WalkStepGate $none (Hb @{ walk_target = [pscustomobject]@{ name = "walk_target_1"; x = 868; y = 600; verified = $true; area = "rooB" } }) $now 0) "best candidate"
 Check "no plan percent" (Test-WalkStepGate $none (Hb @{ walk_plan_pct = $null }) $now 0) "plan percent"
 Check "zero plan percent" (Test-WalkStepGate $none (Hb @{ walk_plan_pct = 0 }) $now 0) "plan percent"
 Check "no save time" (Test-WalkStepGate $none (Hb @{ walk_save_mtime_ms = $null }) $now 0) "save time"
 Check "no target" (Test-WalkStepGate $none (Hb @{ walk_target = $null }) $now 0) "no verified walk target point"
-Check "unverified target" (Test-WalkStepGate $none (Hb @{ walk_target = [pscustomobject]@{ name = "walk_target_1"; x = 868; y = 600; verified = $false } }) $now 0) "no verified walk target point"
-Check "target not in the table" (Test-WalkStepGate $none (Hb @{ walk_target = [pscustomobject]@{ name = "walk_target_2"; x = 868; y = 600; verified = $true } }) $now 0) "no verified walk target point"
+Check "unverified target" (Test-WalkStepGate $none (Hb @{ walk_target = [pscustomobject]@{ name = "walk_target_1"; x = 868; y = 600; verified = $false; area = "corE" } }) $now 0) "no verified walk target point"
+Check "target not in the table" (Test-WalkStepGate $none (Hb @{ walk_target = [pscustomobject]@{ name = "walk_target_2"; x = 868; y = 600; verified = $true; area = "corE" } }) $now 0) "no verified walk target point"
 Check "the point comes from the table, not the heartbeat" ("$((Get-WalkPoint (Hb @{ walk_target = [pscustomobject]@{ name = 'walk_target_1'; x = 1; y = 2; verified = $true } }))[0])") "700"
 
 # 3. Pacing: one click per map write, no unfinished click, hourly cap.
