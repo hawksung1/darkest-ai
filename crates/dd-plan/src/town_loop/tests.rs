@@ -57,6 +57,9 @@ struct Game {
     next_id: u32,
     upgrades: Vec<UpgradeOffer>,
     cap: u32,
+    /// Gold that must still be in the wallet after every spend and at embark
+    /// (the reserve under test; 0 = no floor).
+    min_left: u64,
 }
 
 fn hero(id: &str, stress: u16, worth: f64) -> SimHero {
@@ -131,6 +134,7 @@ impl Game {
                 upgrade("abbey_2", "abbey", Cost::gold(700), 1.0),
             ],
             cap: 6,
+            min_left: 0,
         }
     }
 
@@ -293,6 +297,7 @@ impl Game {
                     .gold
                     .checked_sub(price)
                     .expect("treatment above wallet");
+                assert!(self.gold >= self.min_left, "treatment ate the reserve");
                 self.abbey_used += 1;
                 let h = self.heroes.iter_mut().find(|h| h.id == s("hero")).unwrap();
                 assert_eq!(h.status, HeroStatus::Idle);
@@ -311,6 +316,7 @@ impl Game {
                     .gold
                     .checked_sub(cost.gold)
                     .expect("upgrade above wallet");
+                assert!(self.gold >= self.min_left, "upgrade ate the reserve");
                 for (k, n) in cost.heirlooms {
                     let have = self.heirlooms.get_mut(&k).expect("heirloom kind held");
                     *have = have.checked_sub(n).expect("upgrade above heirlooms");
@@ -353,8 +359,8 @@ impl Game {
                 *self.selection.provisions.entry(s("item")).or_insert(0) +=
                     int_param_test(a, "count") as u32;
                 assert!(
-                    self.cart_cost(&pfx::shop()) <= self.gold,
-                    "the cart must stay within the wallet"
+                    self.cart_cost(&pfx::shop()) <= self.gold.saturating_sub(self.min_left),
+                    "the cart must stay within the wallet less the reserve"
                 );
             }
             ActionKind::Embark => self.embark(),
@@ -365,6 +371,10 @@ impl Game {
     fn embark(&mut self) {
         let cart = self.cart_cost(&pfx::shop());
         self.gold = self.gold.checked_sub(cart).expect("cart above wallet");
+        assert!(
+            self.gold >= self.min_left,
+            "embarked with the reserve spent"
+        );
         let party: Vec<String> = self.selection.party.iter().flatten().cloned().collect();
         assert!(!party.is_empty());
         let kernel = demo::table();
@@ -662,11 +672,11 @@ fn confirm_flags_follow_dd_core_d083() {
     let mut g = Game::after_expedition();
     let log = drive(&mut g, &cfg());
     for o in &log.ops {
-        let must = !matches!(
+        let eligible = matches!(
             o.kind,
             ActionKind::ChooseQuest | ActionKind::SetParty | ActionKind::Equip
         );
-        assert_eq!(o.needs_hardware_confirm, must, "{:?}", o.kind);
+        assert_eq!(o.auto_tier_eligible, eligible, "{:?}", o.kind);
     }
     // Spending, removing and committing kinds are among those that confirm.
     for k in [
@@ -752,7 +762,8 @@ fn new_game_first_town_recruits_to_a_full_party_then_embarks() {
     assert_eq!(recruits[1].action.params["offer"], ParamValue::from("o_c"));
     for r in &recruits[..2] {
         assert_eq!(r.reason, reason::FILL_PARTY);
-        assert_eq!(r.percent_kind, PercentKind::Forced);
+        // Which class is a rule ranking, not a sequencing fact.
+        assert_eq!(r.percent_kind, PercentKind::RuleUncalibrated);
     }
     // Free recruits beyond the minimum come from the rule ranking, and the
     // roster cap (6) is never passed (the toy game asserts it).
@@ -760,7 +771,7 @@ fn new_game_first_town_recruits_to_a_full_party_then_embarks() {
         assert_eq!(r.reason, reason::RECRUIT);
         assert_eq!(r.percent_kind, PercentKind::RuleUncalibrated);
     }
-    assert!(recruits.iter().all(|o| o.needs_hardware_confirm));
+    assert!(recruits.iter().all(|o| !o.auto_tier_eligible));
     assert_eq!(k.iter().filter(|x| **x == "set_party").count(), 4);
     // The step table says why step 2 was skipped on a new game.
     let mut snap = Game::new_game().snapshot();
@@ -812,7 +823,7 @@ fn popup_table_maps_kinds_to_buttons_or_refuses() {
                 assert_eq!(op.action.params["button"], ParamValue::from(b), "{kind:?}");
                 assert_eq!(op.percent, 100);
                 assert_eq!(op.percent_kind, PercentKind::Forced);
-                assert!(op.needs_hardware_confirm);
+                assert!(!op.auto_tier_eligible);
             }
             (StepState::Refused(r), None) => {
                 assert!(matches!(r.reason, Unresolved::Unsupported(_)), "{kind:?}");
@@ -1355,29 +1366,117 @@ fn an_unreadable_prep_blocks_spending_steps_not_the_inspection() {
     assert_eq!(v.current, Step::Heal);
 }
 
+/// The cost of the provisions the committed plan wants, at a rich wallet.
+fn provisions_reserve(s: &TownSnapshot) -> u64 {
+    let eval = Eval {
+        snap: s,
+        cfg: &cfg(),
+        legal: &legal_union(s),
+        committed: OnceCell::new(),
+    };
+    eval.provision_reserve().expect("a prep plan exists")
+}
+
 #[test]
 fn the_provisions_reserve_is_never_spent_on_treatment() {
     let s = hamlet();
-    let legal = legal_union(&s);
-    let reserve = prep::plan(&s.world, &s.prep, &PrepConfig::default(), &legal)
-        .unwrap()
-        .plans[0]
-        .provision
-        .total_cost;
+    let reserve = provisions_reserve(&s);
     assert!(reserve > 0);
     // Plenty of gold: a treatment is offered.
     assert!(matches!(state_of(&s, Step::Heal), StepState::Ready(_)));
-    // The reserve and a bit: the 1400 treatment is not affordable.
-    let mut poor = s.clone();
-    poor.world.gold = Some(reserve + 1000);
+    // One gold short of reserve + the 1400 treatment: refused. Exactly enough
+    // for both: pressed. (Mutant M01, heal reserve 0, passes the first and
+    // fails here.)
+    let mut short = s.clone();
+    short.world.gold = Some(reserve + 1399);
     assert!(
-        !matches!(state_of(&poor, Step::Heal), StepState::Ready(_)),
+        !matches!(state_of(&short, Step::Heal), StepState::Ready(_)),
         "treatment must not eat the provisions"
     );
-    // Exactly enough for both.
-    let mut rich = s;
-    rich.world.gold = Some(reserve + 1400);
-    assert!(matches!(state_of(&rich, Step::Heal), StepState::Ready(_)));
+    let mut enough = s;
+    enough.world.gold = Some(reserve + 1400);
+    assert!(matches!(state_of(&enough, Step::Heal), StepState::Ready(_)));
+}
+
+#[test]
+fn the_provisions_reserve_is_never_spent_on_an_upgrade() {
+    // Only the 700-gold abbey upgrade (no gold-free stage coach upgrade).
+    let mut g = Game::after_expedition();
+    g.popups.clear();
+    g.screen = Screen::Town;
+    g.upgrades.remove(0);
+    let s = g.snapshot();
+    let reserve = provisions_reserve(&s);
+    let mut short = s.clone();
+    short.world.gold = Some(reserve + 699);
+    assert!(
+        !matches!(state_of(&short, Step::Upgrades), StepState::Ready(_)),
+        "upgrade must not eat the provisions"
+    );
+    let mut enough = s;
+    enough.world.gold = Some(reserve + 700);
+    match state_of(&enough, Step::Upgrades) {
+        StepState::Ready(op) => assert_eq!(op.action.params["node"], ParamValue::from("abbey_2")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn steps_3_and_4_also_keep_the_prep_reserve() {
+    // PrepConfig::gold_reserve is held back from provisioning, so a
+    // treatment or an upgrade may not take it either.
+    let c = TownLoopConfig {
+        prep: PrepConfig {
+            gold_reserve: 200,
+            ..PrepConfig::default()
+        },
+        ..cfg()
+    };
+    let s = hamlet();
+    let reserve = provisions_reserve(&s);
+    let mut at = s.clone();
+    at.world.gold = Some(reserve + 200 + 1400);
+    let legal = legal_union(&at);
+    assert!(matches!(
+        evaluate_step(&at, &c, &legal, Step::Heal).state,
+        StepState::Ready(_)
+    ));
+    at.world.gold = Some(reserve + 200 + 1399);
+    assert!(!matches!(
+        evaluate_step(&at, &c, &legal, Step::Heal).state,
+        StepState::Ready(_)
+    ));
+}
+
+#[test]
+fn a_visit_never_embarks_with_the_prep_reserve_spent() {
+    // Reserve 200, wallets from 300 to 3000: the cart plus every spend must
+    // leave 200 in the wallet at embark (the toy game asserts it on every op).
+    let c = TownLoopConfig {
+        prep: PrepConfig {
+            gold_reserve: 200,
+            ..PrepConfig::default()
+        },
+        ..cfg()
+    };
+    let (mut embarked, mut halted) = (0, 0);
+    for gold in (300..=3000u64).step_by(25) {
+        let mut g = Game::after_expedition();
+        g.popups.clear();
+        g.screen = Screen::Town;
+        g.gold = gold;
+        g.min_left = 200;
+        let log = drive(&mut g, &c);
+        match log.end {
+            VisitEnd::Embarked => embarked += 1,
+            VisitEnd::Halted(_) => halted += 1,
+            other => panic!("gold {gold}: {other:?}"),
+        }
+    }
+    assert!(
+        embarked > 0 && halted > 0,
+        "{embarked} embarked, {halted} halted"
+    );
 }
 
 #[test]
@@ -1425,7 +1524,7 @@ fn upgrade_tiers_save_for_the_first_tier_and_never_buy_below_it() {
     match evaluate_step(&s2, &c, &legal_union(&s2), Step::Upgrades).state {
         StepState::Ready(op) => {
             assert_eq!(op.action.params["node"], ParamValue::from("stage_coach_1"));
-            assert!(op.needs_hardware_confirm);
+            assert!(!op.auto_tier_eligible);
             assert_eq!(op.percent_kind, PercentKind::RuleUncalibrated);
         }
         other => panic!("{other:?}"),
@@ -1466,7 +1565,7 @@ fn dismissal_is_off_by_default_and_only_paired_with_a_recruit() {
             assert_eq!(op.kind, ActionKind::DismissHero);
             assert_eq!(op.reason, reason::DISMISS_PAIR);
             assert_eq!(op.action.params["hero"], ParamValue::from("h4"));
-            assert!(op.needs_hardware_confirm);
+            assert!(!op.auto_tier_eligible);
         }
         other => panic!("{other:?}"),
     }
@@ -1518,7 +1617,7 @@ fn trinkets_come_before_the_quest_and_buying_is_a_standing_refusal() {
     match &sp.state {
         StepState::Ready(op) => {
             assert_eq!(op.kind, ActionKind::Equip);
-            assert!(!op.needs_hardware_confirm);
+            assert!(op.auto_tier_eligible);
             assert_eq!(op.percent_kind, PercentKind::PlanUncalibrated);
         }
         other => panic!("{other:?}"),
@@ -1556,8 +1655,8 @@ fn the_hamlet_opens_the_prep_screen_before_choosing_a_quest() {
     assert!(nav_i < quest_i);
     let nav = &log.ops[nav_i];
     assert_eq!(nav.reason, reason::OPEN_PREP);
-    // The prep button shares a pixel with embark: hardware confirm.
-    assert!(nav.needs_hardware_confirm);
+    // The prep button shares a pixel with embark: never auto-tier eligible.
+    assert!(!nav.auto_tier_eligible);
 }
 
 // ---------------------------------------------------------------------------
@@ -1714,4 +1813,431 @@ fn treatment_never_shrinks_the_party_below_the_minimum() {
         Step::Heal,
         Unresolved::MissingInput("hero.status"),
     );
+}
+
+// ---------------------------------------------------------------------------
+// QA review fixes (2026-12-15): guards, boundaries, mutation survivors
+
+/// The same list without the actions `drop` matches.
+fn legal_without(s: &TownSnapshot, drop: impl Fn(&Action) -> bool) -> Vec<Action> {
+    legal_union(s).into_iter().filter(|a| !drop(a)).collect()
+}
+
+fn is_recruit(a: &Action) -> bool {
+    a.typed_kind() == Some(ActionKind::Recruit)
+}
+
+/// Four idle heroes in the hamlet, `cap` roster slots, these offers.
+fn four_idle(cap: u32, offers: Vec<RecruitOffer>) -> TownSnapshot {
+    let mut g = Game::after_expedition();
+    g.popups.clear();
+    g.screen = Screen::Town;
+    g.heroes.truncate(4);
+    g.cap = cap;
+    g.offers = offers;
+    g.snapshot()
+}
+
+#[test]
+fn the_heal_guard_counts_only_recruits_that_are_legal() {
+    // Four idle heroes and one offer. With the recruit legal, a treatment may
+    // go ahead (the recruit refills the party); with it not legal the offer
+    // cannot refill anything, so no hero is treated.
+    let s = four_idle(6, vec![offer("o_a", 1.0)]);
+    assert!(matches!(state_of(&s, Step::Heal), StepState::Ready(_)));
+    let legal = legal_without(&s, is_recruit);
+    match evaluate_step(&s, &cfg(), &legal, Step::Heal).state {
+        StepState::Complete(why) => assert!(why.contains("minimum party size"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    // An offer whose class need is not read cannot be taken by the fill rule
+    // either, so it does not count.
+    let mut unread = s.clone();
+    for o in unread.town.offers.iter_mut().flatten() {
+        o.class_need = None;
+    }
+    assert!(matches!(
+        state_of(&unread, Step::Heal),
+        StepState::Complete(_)
+    ));
+}
+
+#[test]
+fn the_heal_guard_counts_recruits_only_up_to_the_roster_cap() {
+    let offers = vec![offer("o_a", 1.0), offer("o_b", 2.0), offer("o_c", 3.0)];
+    // Roster full (cap 4): no recruit can be added, so no treatment.
+    let full = four_idle(4, offers.clone());
+    assert!(matches!(
+        state_of(&full, Step::Heal),
+        StepState::Complete(_)
+    ));
+    // One free slot: one recruit counts (3 idle after treating + 1 = 4).
+    let one = four_idle(5, offers.clone());
+    assert!(matches!(state_of(&one, Step::Heal), StepState::Ready(_)));
+    // Room for the offers, none needed beyond the first: ready as well.
+    let many = four_idle(8, offers);
+    assert!(matches!(state_of(&many, Step::Heal), StepState::Ready(_)));
+}
+
+#[test]
+fn fill_party_takes_the_next_legal_offer_when_the_best_is_not_legal() {
+    let mut g = Game::new_game();
+    g.popups.clear();
+    g.screen = Screen::Town;
+    g.offers = vec![
+        offer("o_low", 1.0),
+        offer("o_best", 9.0),
+        offer("o_mid", 3.0),
+    ];
+    let s = g.snapshot();
+    let legal = legal_without(&s, |a| *a == recruit_action("o_best"));
+    match evaluate_step(&s, &cfg(), &legal, Step::Roster).state {
+        StepState::Ready(op) => {
+            assert_eq!(op.action, recruit_action("o_mid"));
+            assert_eq!(op.reason, reason::FILL_PARTY);
+            assert_eq!(op.percent_kind, PercentKind::RuleUncalibrated);
+        }
+        other => panic!("{other:?}"),
+    }
+    // No legal offer at all: refused as not legal, never an illegal press.
+    let none = legal_without(&s, is_recruit);
+    assert_eq!(
+        evaluate_step(&s, &cfg(), &none, Step::Roster).state,
+        StepState::Refused(Refusal {
+            step: Step::Roster,
+            reason: Unresolved::NoLegalAction,
+            precondition: "action_legal"
+        })
+    );
+}
+
+#[test]
+fn fill_party_refuses_when_a_legal_offer_cannot_be_ranked() {
+    let mut g = Game::new_game();
+    g.popups.clear();
+    g.screen = Screen::Town;
+    let mut s = g.snapshot();
+    // One legal offer has no class need: choosing among the others is a guess.
+    s.town.offers.as_mut().unwrap()[0].class_need = None;
+    expect_refused(
+        "legal offer unread",
+        &s,
+        Step::Roster,
+        Unresolved::MissingInput("offer.class_need"),
+    );
+    // The same offer, not legal: it cannot be pressed, so it does not matter.
+    let legal = legal_without(&s, |a| *a == recruit_action("o_a"));
+    assert!(matches!(
+        evaluate_step(&s, &cfg(), &legal, Step::Roster).state,
+        StepState::Ready(_)
+    ));
+}
+
+/// Four heroes (stress 70, 20, 10, 5), prep screen, nothing selected.
+fn four_hero_prep() -> TownSnapshot {
+    let mut g = Game::after_expedition();
+    g.popups.clear();
+    g.screen = Screen::Prep;
+    g.heroes.truncate(4);
+    g.snapshot()
+}
+
+#[test]
+fn the_stress_ceiling_is_inclusive() {
+    let s = four_hero_prep();
+    let legal = legal_union(&s);
+    let at = |max: u16| TownLoopConfig {
+        max_party_stress: Some(max),
+        ..cfg()
+    };
+    // Exactly at the ceiling is allowed (the 70 stress hero is in the party).
+    match evaluate_step(&s, &at(70), &legal, Step::ChooseParty).state {
+        StepState::Ready(op) => assert_eq!(op.kind, ActionKind::SetParty),
+        other => panic!("{other:?}"),
+    }
+    // One above the ceiling is refused by name.
+    match evaluate_step(&s, &at(69), &legal, Step::ChooseParty).state {
+        StepState::Refused(r) => assert_eq!(r.precondition, "party_stress"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_quest_already_chosen_is_kept_even_when_another_ranks_higher() {
+    // Enough candidate plans that both quests are among them (with the default
+    // 40 the better quest fills the whole list and the other has no plan).
+    let c = TownLoopConfig {
+        prep: PrepConfig {
+            max_candidates: 400,
+            ..PrepConfig::default()
+        },
+        ..cfg()
+    };
+    let s = prep_screen();
+    let legal = legal_union(&s);
+    let state = |s: &TownSnapshot| evaluate_step(s, &c, &legal, Step::ChooseQuest).state;
+    // The quest the plan would pick on its own.
+    let best = match state(&s) {
+        StepState::Ready(op) => str_of(&op.action, "quest").to_string(),
+        other => panic!("{other:?}"),
+    };
+    let other = ["short", "medium"]
+        .into_iter()
+        .find(|q| *q != best)
+        .unwrap();
+    let mut kept = s.clone();
+    let mut sel = kept.prep.selection.clone().unwrap();
+    sel.quest = Some(other.to_string());
+    kept.prep.selection = Some(sel);
+    // Complete, not a switch back to the better one; the later steps then
+    // plan for the kept quest.
+    assert!(matches!(state(&kept), StepState::Complete(_)));
+    let eval = Eval {
+        snap: &kept,
+        cfg: &c,
+        legal: &legal,
+        committed: OnceCell::new(),
+    };
+    assert_eq!(eval.committed().as_ref().unwrap().plan.quest, other);
+    // The quest the plan picked stays picked too.
+    let mut same = s.clone();
+    let mut sel = same.prep.selection.clone().unwrap();
+    sel.quest = Some(best.clone());
+    same.prep.selection = Some(sel);
+    assert!(matches!(state(&same), StepState::Complete(_)));
+}
+
+#[test]
+fn the_chosen_party_does_not_flip_during_a_visit() {
+    // Every prep-screen snapshot of a visit commits to the same quest and
+    // party, whatever the trinkets and the cart do in between.
+    let mut game = Game::after_expedition();
+    game.popups.clear();
+    game.screen = Screen::Town;
+    let c = cfg();
+    let start = game.snapshot();
+    let cell = std::cell::RefCell::new(game);
+    let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+    let log = drive_visit(
+        &c,
+        start,
+        legal_union,
+        |op, snap| {
+            let mut g = cell.borrow_mut();
+            g.apply(op);
+            *snap = g.snapshot();
+            if snap.screen == Some(Screen::Prep) {
+                let legal = legal_union(snap);
+                let eval = Eval {
+                    snap,
+                    cfg: &c,
+                    legal: &legal,
+                    committed: OnceCell::new(),
+                };
+                if let Ok(cm) = eval.committed() {
+                    seen.push((cm.plan.quest.clone(), cm.plan.party.clone()));
+                }
+            }
+        },
+        64,
+    );
+    assert_eq!(log.end, VisitEnd::Embarked);
+    assert!(seen.len() >= 6, "{} prep snapshots", seen.len());
+    assert!(seen.windows(2).all(|w| w[0] == w[1]), "{seen:?}");
+    // Each party slot was pressed exactly once.
+    let sets: Vec<&TownOp> = log
+        .ops
+        .iter()
+        .filter(|o| o.kind == ActionKind::SetParty)
+        .collect();
+    assert_eq!(sets.len(), seen[0].1.len());
+}
+
+#[test]
+fn a_dismissal_is_never_pressed_when_its_recruit_is_not_legal() {
+    let mut g = Game::after_expedition();
+    g.popups.clear();
+    g.screen = Screen::Town;
+    g.cap = 5;
+    g.heroes.iter_mut().for_each(|h| h.worth = 5.0);
+    g.heroes[4].worth = 0.01;
+    g.offers = vec![offer("o_strong", 9.0)];
+    let s = g.snapshot();
+    let c = TownLoopConfig {
+        allow_dismiss: true,
+        ..cfg()
+    };
+    // Legal with its recruit: the pair starts with the dismissal ...
+    assert!(matches!(
+        evaluate_step(&s, &c, &legal_union(&s), Step::Roster).state,
+        StepState::Ready(ref op) if op.kind == ActionKind::DismissHero
+    ));
+    // ... without the recruit, the dismissal alone is never pressed (the loop
+    // relies on `town::plan` for this; the test fails if that guarantee goes).
+    let legal = legal_without(&s, is_recruit);
+    assert!(!matches!(
+        evaluate_step(&s, &c, &legal, Step::Roster).state,
+        StepState::Ready(_)
+    ));
+}
+
+#[test]
+fn a_loot_window_is_taken_only_after_a_cleared_expedition() {
+    for arrival in [
+        Arrival::NewGame,
+        Arrival::AfterExpedition(ExpeditionEnd::Cleared),
+        Arrival::AfterExpedition(ExpeditionEnd::Retreated),
+        Arrival::AfterExpedition(ExpeditionEnd::Abandoned),
+        Arrival::AfterExpedition(ExpeditionEnd::PartyWiped),
+    ] {
+        let mut s = hamlet();
+        s.arrival = Some(arrival);
+        s.screen = Some(Screen::Popup);
+        s.popup = Some(PopupState::Open(PopupKind::Loot));
+        match (arrival, state_of(&s, Step::CollectLoot)) {
+            (Arrival::AfterExpedition(ExpeditionEnd::Cleared), StepState::Ready(op)) => {
+                assert_eq!(op.action.params["button"], ParamValue::from("take_all"));
+            }
+            (Arrival::AfterExpedition(ExpeditionEnd::Cleared), other) => panic!("{other:?}"),
+            (_, StepState::Refused(r)) => {
+                assert!(
+                    matches!(r.reason, Unresolved::Unsupported(_)),
+                    "{arrival:?}"
+                );
+                assert_eq!(r.precondition, "arrival");
+            }
+            (_, other) => panic!("{arrival:?}: {other:?}"),
+        }
+        // The whole visit never presses take_all outside a cleared quest.
+        let v = plan_visit(&s, &cfg(), &legal_union(&s));
+        let takes = v
+            .steps
+            .iter()
+            .any(|p| matches!(&p.state, StepState::Ready(op) if op.reason == reason::LOOT));
+        assert_eq!(
+            takes,
+            arrival == Arrival::AfterExpedition(ExpeditionEnd::Cleared),
+            "{arrival:?}"
+        );
+    }
+    // Arrival unread: refused by name.
+    let mut s = hamlet();
+    s.arrival = None;
+    s.screen = Some(Screen::Popup);
+    s.popup = Some(PopupState::Open(PopupKind::Loot));
+    expect_refused(
+        "arrival (loot)",
+        &s,
+        Step::CollectLoot,
+        Unresolved::MissingInput("arrival"),
+    );
+}
+
+/// The snapshot just before the embark press of a driven visit.
+fn before_embark() -> TownSnapshot {
+    let mut game = Game::after_expedition();
+    game.popups.clear();
+    game.screen = Screen::Town;
+    let start = game.snapshot();
+    let cell = std::cell::RefCell::new(game);
+    let mut last = None;
+    let log = drive_visit(
+        &cfg(),
+        start,
+        legal_union,
+        |op, snap| {
+            if op.kind == ActionKind::Embark {
+                last = Some(snap.clone());
+            }
+            let mut g = cell.borrow_mut();
+            g.apply(op);
+            *snap = g.snapshot();
+        },
+        64,
+    );
+    assert_eq!(log.end, VisitEnd::Embarked);
+    last.expect("the visit embarked")
+}
+
+#[test]
+fn embark_rechecks_quest_party_and_cart_itself() {
+    let ready = before_embark();
+    assert!(matches!(
+        state_of(&ready, Step::Embark),
+        StepState::Ready(_)
+    ));
+    // Nothing selected at all.
+    let empty = prep_screen();
+    assert!(!matches!(
+        state_of(&empty, Step::Embark),
+        StepState::Ready(_)
+    ));
+    // Each part missing on its own.
+    let mutations: Vec<(&str, Mutate)> = vec![
+        ("quest", |s| {
+            s.prep.selection.as_mut().unwrap().quest = None;
+        }),
+        ("party", |s| {
+            s.prep.selection.as_mut().unwrap().party[0] = None;
+        }),
+        ("cart", |s| {
+            s.prep.selection.as_mut().unwrap().provisions.clear();
+        }),
+    ];
+    for (label, m) in mutations {
+        let mut s = ready.clone();
+        m(&mut s);
+        match state_of(&s, Step::Embark) {
+            StepState::Refused(r) => {
+                assert_eq!(r.step, Step::Embark, "{label}");
+                assert_eq!(r.precondition, "selection_matches_plan", "{label}");
+            }
+            other => panic!("{label}: {other:?}"),
+        }
+    }
+    // The visit never reaches embark on a partial selection.
+    let v = plan_visit(&empty, &cfg(), &legal_union(&empty));
+    assert_ne!(v.current, Step::Embark);
+}
+
+#[test]
+fn unread_policy_or_selection_is_named_in_the_provisions_refusal() {
+    // (These are caught by the prep plan first; the names must not be "shop".)
+    for (label, m, name) in [
+        (
+            "policy",
+            (|s: &mut TownSnapshot| s.prep.policy = None) as Mutate,
+            "policy",
+        ),
+        (
+            "selection",
+            (|s: &mut TownSnapshot| s.prep.selection = None) as Mutate,
+            "selection",
+        ),
+    ] {
+        let mut s = prep_screen();
+        m(&mut s);
+        expect_refused(label, &s, Step::Provisions, Unresolved::MissingInput(name));
+    }
+}
+
+#[test]
+fn the_games_dismiss_confirmation_halts_the_visit() {
+    // allow_dismiss presses a dismissal; the game then asks yes/no, which no
+    // rule answers: the visit halts at step 1 and a human decides.
+    let mut s = hamlet();
+    s.screen = Some(Screen::Popup);
+    s.popup = Some(PopupState::Open(PopupKind::Confirm));
+    let c = TownLoopConfig {
+        allow_dismiss: true,
+        ..cfg()
+    };
+    let v = plan_visit(&s, &c, &legal_union(&s));
+    match v.next() {
+        Next::Halted(r) => {
+            assert_eq!(r.step, Step::DismissPopups);
+            assert_eq!(r.precondition, "popup_kind");
+        }
+        other => panic!("{other:?}"),
+    }
 }

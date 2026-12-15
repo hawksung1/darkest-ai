@@ -44,20 +44,48 @@
 //! Provisions come first: the cost of the committed plan's provisions is
 //! reserved before any treatment or upgrade is ranked (an expedition without
 //! light is worse than unrelieved stress; a policy placeholder, [unverified]),
-//! so steps 3 and 4 can never take the provisions' gold. When the reserve
-//! cannot be computed (the prep inputs are unread) steps 3 and 4 refuse: they
-//! would otherwise spend unknown money. Step 9 additionally keeps the cart
-//! within the wallet itself, because `provision_plan` does not subtract the
-//! units already in the cart from its budget.
+//! so steps 3 and 4 can never take the provisions' gold. Steps 3 and 4 also
+//! keep [`TownLoopConfig::gold_reserve`] and
+//! [`PrepConfig::gold_reserve`](crate::prep::PrepConfig::gold_reserve) (the
+//! provisioning budget is the wallet less the latter, so spending it earlier
+//! would starve step 9). When the reserve cannot be computed (the prep inputs
+//! are unread) steps 3 and 4 refuse: they would otherwise spend unknown money.
+//! Step 9 additionally keeps the cart within the wallet itself, because
+//! `provision_plan` subtracts only the prep reserve from its budget, not the
+//! units already in the cart: step 9 buys at most
+//! `gold - prep reserve - cart cost`. **[unverified]** That formula assumes
+//! the gold read from the game is *gross* (the cart is not yet deducted from
+//! it); if the game shows the wallet net of the cart, the cart cost is
+//! subtracted twice (the loop under-buys, never overspends). See
+//! `docs/design/town-loop.md` section 3 and experiment E-TOWN-1.
 //!
 //! # Confirmation
-//! [`TownOp::needs_hardware_confirm`] is `true` unless the action is in the
-//! reversible auto tier of D-083
-//! ([`Action::reversible_auto_eligible`]): treatments, upgrades, recruits,
+//! [`TownOp::auto_tier_eligible`] is `true` only when the action is in the
+//! reversible auto tier of D-083 ([`Action::reversible_auto_eligible`]):
+//! `choose_quest`, `set_party` and `equip`. Treatments, upgrades, recruits,
 //! dismissals, provisions, embark, every popup choice and the `navigate` to
-//! the prep screen need the hardware confirm; `choose_quest`, `set_party` and
-//! `equip` do not. This module widens nothing: the flag only reports what
+//! the prep screen are never eligible and always need the hardware confirm.
+//! **`true` is only eligibility**: whether an eligible press is made without
+//! the confirm is decided by the dd-ui policy (the user's opt-in) and by the
+//! dd-act gate, never by this module, so a consumer must not read
+//! `auto_tier_eligible == false` as "press without confirm" nor `true` as
+//! "skip the confirm". This module widens nothing: the flag only reports what
 //! `dd-core` already says.
+//!
+//! # Ops are raw actions
+//! A [`TownOp`] carries a raw [`Action`] chosen against the snapshot it was
+//! planned from. It is not a permit: `dd-act` must re-legalize every op
+//! against a fresh observation (`enforce_legal` again, screen and popup
+//! re-read) immediately before pressing, and discard the op when the state
+//! moved. The `enforce_legal` check here is the planner's exit (rule 2), not
+//! the click layer's.
+//!
+//! # Dismissal and the game's confirm popup
+//! With [`TownLoopConfig::allow_dismiss`] the dismissal press opens the game's
+//! own "dismiss?" confirmation. That popup is a yes/no question
+//! ([`PopupKind::Confirm`]), which step 1 refuses by design (no rule answers a
+//! question for the player), so the visit **halts there** and a human decides.
+//! Dismissals stay off by default for the same reason.
 //!
 //! # Percents
 //! Never a calibrated probability. [`PercentKind`] says what a number is:
@@ -85,7 +113,7 @@ use dd_core::{Action, ActionKind, ParamValue, Phase, RankedAction, Screen, enfor
 use crate::party::PARTY_SIZE_MAX;
 use crate::plan_live::LiveInputs;
 use crate::prep::{self, PrepConfig, PrepInput};
-use crate::town::{self, HeroStatus, TownConfig, TownInput, TownOutput, done_action};
+use crate::town::{self, HeroStatus, RecruitOffer, TownConfig, TownInput, TownOutput, done_action};
 use crate::{Resolved, Unresolved, WorldView};
 
 /// Reason keys of the ops.
@@ -242,7 +270,8 @@ pub struct TownLoopConfig {
     pub town: TownConfig,
     /// Ranking configuration of steps 6 to 10.
     pub prep: PrepConfig,
-    /// Gold kept back from steps 3 and 4 on top of the provisions.
+    /// Gold kept back from steps 3 and 4 on top of the provisions and of
+    /// `prep.gold_reserve` (which both steps keep too).
     pub gold_reserve: u64,
     /// Heroes that must be available (idle) before the loop stops recruiting
     /// to fill the party, and the smallest party it will embark.
@@ -252,7 +281,9 @@ pub struct TownLoopConfig {
     pub max_party_stress: Option<u16>,
     /// Whether step 5 may dismiss a hero at all (only as the first half of a
     /// dismiss-then-recruit pair of the best plan). Off by default: dismissing
-    /// is permanent.
+    /// is permanent. The game asks its own yes/no confirmation after the
+    /// dismiss press; step 1 refuses such a popup, so the visit halts there for
+    /// a human (see the module docs).
     pub allow_dismiss: bool,
     /// Continue past a refused optional step (steps 2 to 6). Spends nothing.
     pub skip_refused_optional: bool,
@@ -391,9 +422,12 @@ pub struct TownOp {
     pub percent_kind: PercentKind,
     /// Reason key, see [`reason`].
     pub reason: &'static str,
-    /// The press needs the user's hardware confirm (D-083): everything that
-    /// is not in the reversible auto tier of `dd-core`.
-    pub needs_hardware_confirm: bool,
+    /// The action is in the reversible auto tier of `dd-core` (D-083). This is
+    /// *eligibility only*: `false` means the press always needs the hardware
+    /// confirm; `true` does not skip it, the dd-ui policy (the user's opt-in)
+    /// and the dd-act gate decide that. Never read `false` as "press without
+    /// confirm".
+    pub auto_tier_eligible: bool,
     /// The screen the op is performed on.
     pub requires_screen: Screen,
 }
@@ -550,6 +584,16 @@ enum Scope {
     Roster,
 }
 
+/// The recruit offers the party-fill rule and the heal guard may count: a
+/// legal `recruit` action with a read, finite class need. One definition, so
+/// the two never disagree about how many heroes a recruit could add.
+struct FillOffers<'o> {
+    /// `(class need, offer id)` of the usable offers.
+    ranked: Vec<(f64, &'o str)>,
+    /// A legal offer whose class need is not read (it cannot be ranked).
+    unread: bool,
+}
+
 struct Eval<'a> {
     snap: &'a TownSnapshot,
     cfg: &'a TownLoopConfig,
@@ -586,7 +630,7 @@ impl<'a> Eval<'a> {
             step,
             kind,
             target: target_of(&action),
-            needs_hardware_confirm: !action.reversible_auto_eligible(Phase::Town),
+            auto_tier_eligible: action.reversible_auto_eligible(Phase::Town),
             action,
             percent,
             percent_kind,
@@ -792,6 +836,22 @@ impl<'a> Eval<'a> {
     fn collect_loot(&self) -> StepState {
         let step = Step::CollectLoot;
         if self.snap.popup == Some(PopupState::Open(PopupKind::Loot)) {
+            // Take everything only after a cleared quest. A loot window after
+            // any other ending (or on a new game) is unexpected: no rule
+            // presses it for the player.
+            match self.snap.arrival {
+                Some(Arrival::AfterExpedition(ExpeditionEnd::Cleared)) => {}
+                None => return refuse(step, Unresolved::MissingInput("arrival"), "arrival"),
+                Some(_) => {
+                    return refuse(
+                        step,
+                        Unresolved::Unsupported(
+                            "a loot window is taken only after a cleared expedition",
+                        ),
+                        "arrival",
+                    );
+                }
+            }
             return self.emit(
                 step,
                 Action::new(ActionKind::DialogChoice.name()).with("button", "take_all"),
@@ -877,8 +937,29 @@ impl<'a> Eval<'a> {
         let mut legal = scoped;
         legal.push(done_action());
         let mut cfg = self.cfg.town;
-        cfg.gold_reserve = self.cfg.gold_reserve.saturating_add(reserve);
+        cfg.gold_reserve = self
+            .cfg
+            .gold_reserve
+            .saturating_add(self.cfg.prep.gold_reserve)
+            .saturating_add(reserve);
         town::plan(&self.snap.world, &input, &cfg, &legal)
+    }
+
+    fn fill_offers<'o>(&self, offers: &'o [RecruitOffer]) -> FillOffers<'o> {
+        let mut out = FillOffers {
+            ranked: Vec::new(),
+            unread: false,
+        };
+        for o in offers {
+            if !is_legal(&town::recruit_action(&o.id), self.legal) {
+                continue;
+            }
+            match o.class_need {
+                Some(n) if n.is_finite() => out.ranked.push((n, o.id.as_str())),
+                _ => out.unread = true,
+            }
+        }
+        out
     }
 
     fn legal_of(&self, kinds: &[ActionKind]) -> Vec<Action> {
@@ -906,15 +987,13 @@ impl<'a> Eval<'a> {
             return StepState::Complete(none_text);
         }
         if top.task.action.typed_kind() == Some(ActionKind::DismissHero) {
-            let paired = out.plans.iter().any(|p| {
-                p.tasks.first() == Some(&top.task.action)
-                    && p.tasks
-                        .iter()
-                        .any(|t| t.typed_kind() == Some(ActionKind::Recruit))
-            });
-            if !paired {
-                return StepState::Complete("a dismissal without a recruit is not allowed");
-            }
+            // `town::plan` only ever starts a plan with a dismissal as the
+            // first half of a dismiss-then-recruit pair whose every task is
+            // legal (a dismissal is never a fill item and a pair is dropped
+            // unless its recruit is legal; its own tests pin that). The loop
+            // relies on that guarantee instead of re-deriving it, and its
+            // test `a_dismissal_is_never_pressed_when_its_recruit_is_not_legal`
+            // fails if it ever breaks.
             return self.emit(
                 step,
                 top.task.action.clone(),
@@ -960,9 +1039,15 @@ impl<'a> Eval<'a> {
                 Some(_) => {}
             }
         }
+        // Only recruits the party-fill rule could actually take count: legal
+        // and with a read class need, up to the roster cap.
         let recruitable = match (t.offers.as_ref(), t.roster_cap) {
-            (Some(o), Some(cap)) => o.len().min((cap as usize).saturating_sub(t.heroes.len())),
-            // Tables unread: `scoped_input` below names them.
+            (Some(o), Some(cap)) => self
+                .fill_offers(o)
+                .ranked
+                .len()
+                .min((cap as usize).saturating_sub(t.heroes.len())),
+            // Tables unread: `scoped_input` above names them.
             _ => 0,
         };
         if idle.saturating_sub(1) + recruitable < self.cfg.min_party_size {
@@ -1053,34 +1138,33 @@ impl<'a> Eval<'a> {
         let room = (t.heroes.len() as u64) < u64::from(cap);
         if idle < self.cfg.min_party_size && room && !offers.is_empty() {
             // Too few heroes to field a party: take the best offered class.
+            let fill = self.fill_offers(offers);
+            // A legal offer that cannot be ranked could be the best one:
+            // choosing among the others would be a guess (rule 3).
+            if fill.unread {
+                return refuse(
+                    step,
+                    Unresolved::MissingInput("offer.class_need"),
+                    "offer.class_need",
+                );
+            }
             let mut best: Option<(f64, &str)> = None;
-            let mut unread = false;
-            for o in offers {
-                if !is_legal(&town::recruit_action(&o.id), self.legal) {
-                    continue;
-                }
-                match o.class_need {
-                    Some(n) if n.is_finite() => {
-                        if best.is_none_or(|(b, _)| n > b) {
-                            best = Some((n, o.id.as_str()));
-                        }
-                    }
-                    _ => unread = true,
+            for (n, id) in fill.ranked {
+                if best.is_none_or(|(b, _)| n > b) {
+                    best = Some((n, id));
                 }
             }
             return match best {
+                // Filling the party is needed, but *which* class is a rule
+                // ranking by the class need, not a sequencing fact: the
+                // percent is an uncalibrated rule number, never a probability.
                 Some((_, id)) => self.emit(
                     step,
                     town::recruit_action(id),
                     100,
-                    PercentKind::Forced,
+                    PercentKind::RuleUncalibrated,
                     reason::FILL_PARTY,
                     Screen::Town,
-                ),
-                None if unread => refuse(
-                    step,
-                    Unresolved::MissingInput("offer.class_need"),
-                    "offer.class_need",
                 ),
                 None => refuse(step, Unresolved::NoLegalAction, "action_legal"),
             };
@@ -1268,10 +1352,14 @@ impl<'a> Eval<'a> {
             Err(e) => return refuse(step, *e, "prep_plan"),
         };
         let p = &self.snap.prep;
-        let (Some(shop), Some(policy), Some(sel)) =
-            (p.shop.as_ref(), p.policy.as_ref(), p.selection.as_ref())
-        else {
+        let Some(shop) = p.shop.as_ref() else {
             return refuse(step, Unresolved::MissingInput("shop"), "shop");
+        };
+        let Some(policy) = p.policy.as_ref() else {
+            return refuse(step, Unresolved::MissingInput("policy"), "policy");
+        };
+        let Some(sel) = p.selection.as_ref() else {
+            return refuse(step, Unresolved::MissingInput("selection"), "selection");
         };
         let Some(gold) = self.snap.world.gold else {
             return refuse(step, Unresolved::MissingInput("gold"), "gold");
@@ -1291,7 +1379,12 @@ impl<'a> Eval<'a> {
                 "cart_cost",
             );
         }
-        let avail = gold - cart_cost;
+        // The provision plan budgets `gold - prep reserve` and does not know
+        // the cart; this step takes both off. [unverified] gross-wallet
+        // assumption: see the module docs and E-TOWN-1.
+        let avail = gold
+            .saturating_sub(self.cfg.prep.gold_reserve)
+            .saturating_sub(cart_cost);
         for l in &c.plan.provision.lines {
             let Some(price) = l.unit_price.filter(|p| *p > 0) else {
                 continue;
@@ -1335,6 +1428,21 @@ impl<'a> Eval<'a> {
             Ok(c) => c,
             Err(e) => return refuse(step, *e, "prep_plan"),
         };
+        // Embark never trusts that the earlier steps ran: it re-checks the
+        // quest, the party and the cart against the plan itself.
+        for earlier in [self.choose_quest(), self.choose_party(), self.provisions()] {
+            match earlier {
+                StepState::Complete(_) => {}
+                StepState::Refused(r) => return refuse(step, r.reason, r.precondition),
+                _ => {
+                    return refuse(
+                        step,
+                        Unresolved::Pending("the selection does not match the plan yet"),
+                        "selection_matches_plan",
+                    );
+                }
+            }
+        }
         self.emit(
             step,
             Action::new(ActionKind::Embark.name()),
