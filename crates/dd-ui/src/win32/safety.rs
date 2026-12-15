@@ -26,15 +26,16 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
+use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{
@@ -56,9 +57,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
     WNDCLASSEXW,
 };
+use windows_sys::core::BOOL;
 
 use crate::control::{
-    EmergencyStop, Env, GAME_PROCESS_NAMES, GestureFilter, HotkeyService, RawKeyEvent,
+    EmergencyStop, Env, GAME_PROCESS_NAMES, Gate, GestureFilter, HotkeyService, RawKeyEvent,
     RawMouseEvent, StartKeyEvent, StartKeyFilter, UserGesture, UserMouseWatch, is_relevant_vk,
 };
 use crate::hotkeys::{DEFAULT_HOTKEYS, HotkeyAction};
@@ -849,5 +851,45 @@ impl Drop for SafetyService {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Console close (review A4 of PR #86).
+
+/// The gate whose input a console event must release.
+static CONSOLE_GATE: OnceLock<Arc<Gate>> = OnceLock::new();
+
+/// How long the console handler waits for a click in flight to finish and
+/// its held button to come up. The watchdog releases within milliseconds of
+/// the stop; Windows gives a console handler about five seconds on a close.
+pub const CONSOLE_RELEASE_WAIT: Duration = Duration::from_millis(1500);
+
+/// Runs on a thread the OS creates for Ctrl+C, Ctrl+Break, console close,
+/// logoff and shutdown. Latches the stop and waits for the release; then
+/// returns FALSE so the default handler still ends the process (the user
+/// wanted it to end). Sends no input.
+unsafe extern "system" fn console_ctrl(_ctrl_type: u32) -> BOOL {
+    if let Some(gate) = CONSOLE_GATE.get() {
+        let _ = gate.stop_and_wait_released(CONSOLE_RELEASE_WAIT);
+    }
+    0
+}
+
+/// Installs the console control handler: from now on Ctrl+C, closing the
+/// console window, logoff and shutdown latch the emergency stop and release
+/// any held button or in-flight click before the process ends (a button
+/// still down when the process dies would stay down in the game). Live
+/// `--act` only; idempotent. Unverified on the PC until the first run
+/// (`docs/phase0-recon.md`, act wiring W-steps).
+pub fn install_console_stop(gate: Arc<Gate>) -> std::io::Result<()> {
+    let _ = CONSOLE_GATE.set(gate);
+    // SAFETY: registers a plain function pointer for the process lifetime;
+    // `console_ctrl` touches only a `OnceLock` and the gate's atomics.
+    let ok = unsafe { SetConsoleCtrlHandler(Some(console_ctrl), 1) };
+    if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
     }
 }

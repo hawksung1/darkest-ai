@@ -1,7 +1,7 @@
 //! The ConfirmGate: owns the assist mode, the mode generation, the
 //! confirmation requests and the permits.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -256,6 +256,9 @@ pub struct Gate {
     pub(crate) backend: Arc<dyn Backend>,
     /// Mirror of `GateInner::generation` for lock-free checks per event.
     generation: AtomicU64,
+    /// Executions between `begin` and the release of their held input
+    /// (the console-close stop waits for this to reach zero).
+    in_flight: AtomicUsize,
     /// Separate from `inner`: written while `inner` may be held.
     last_safety_stop: Mutex<Option<Message>>,
     inner: Mutex<GateInner>,
@@ -315,6 +318,7 @@ impl Gate {
             clock,
             backend,
             generation: AtomicU64::new(0),
+            in_flight: AtomicUsize::new(0),
             last_safety_stop: Mutex::new(None),
             inner: Mutex::new(GateInner {
                 mode: AssistMode::Advice,
@@ -390,6 +394,38 @@ impl Gate {
 
     pub(crate) fn current_generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
+    }
+
+    /// An execution is running (a click in flight, a button possibly held).
+    pub fn input_in_flight(&self) -> bool {
+        self.in_flight.load(Ordering::SeqCst) > 0
+    }
+
+    pub(crate) fn execution_started(&self) {
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn execution_over(&self) {
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// The process is being closed (Ctrl+C, console close, logoff,
+    /// shutdown; review A4 of PR #86): latches the emergency stop, whose
+    /// watchdog releases every held key and button within a few
+    /// milliseconds, and waits (at most `max_wait`) until no execution is
+    /// in flight any more. Returns whether the gate was idle when it
+    /// returned. Safe from any thread, any number of times; never sends
+    /// input itself.
+    pub fn stop_and_wait_released(&self, max_wait: Duration) -> bool {
+        self.stop.trigger();
+        let end = Instant::now() + max_wait;
+        while self.input_in_flight() {
+            if Instant::now() >= end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
     }
 
     pub fn mode(&self) -> AssistMode {

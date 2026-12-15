@@ -52,8 +52,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dd_act::plan::try_build;
 use dd_act::{
     Actuator, BadgeProof, BadgeSource, ClickRequest, Config, Deps, HardPress, Host, Lookups,
-    PlanContext, Preview, Refusal, ScreenProbe, ScreenRead as ActScreenRead, SkillInfo, SkillSide,
-    StartConsent, StopFile, StopSignal, SubScreen, TargetId,
+    PlanContext, Preview, Refusal, ScreenProbe, SkillInfo, SkillSide, StartConsent, StopFile,
+    StopSignal, SubScreen, TargetId,
 };
 use dd_core::{
     Action, ActionKind, LegalAction, Observation, Phase, RankedAction, Screen, StateClock,
@@ -164,16 +164,16 @@ fn sub_of(screen: Screen, button: Option<PopupButton>) -> Option<SubScreen> {
 
 /// The latest screen read, as the Actuator's [`ScreenProbe`].
 #[derive(Debug, Default)]
-pub struct ScreenFeed(Mutex<Option<ActScreenRead>>);
+pub struct ScreenFeed(Mutex<Option<dd_act::ScreenRead>>);
 
 impl ScreenFeed {
-    fn set(&self, read: Option<ActScreenRead>) {
+    fn set(&self, read: Option<dd_act::ScreenRead>) {
         *lock(&self.0) = read;
     }
 }
 
 impl ScreenProbe for ScreenFeed {
-    fn current(&self) -> Option<ActScreenRead> {
+    fn current(&self) -> Option<dd_act::ScreenRead> {
         *lock(&self.0)
     }
 }
@@ -764,6 +764,12 @@ impl std::fmt::Debug for LiveParts {
 /// Designates the spare slot `profile_<profile>` inside the save folder
 /// `remote` to the gate's slot guard (`profile_0` is refused there, with no
 /// opt-in). Live mode only; dry-run never arms anything.
+///
+/// The guard learns what the game wrote only through
+/// [`crate::slot_quiet::GuardLister`]: entry names and modification times of
+/// the profile folders (never sizes or contents), refused from the D-064
+/// expiry on (security review B2 of PR #86), so after 2026-12-26 arming
+/// fails and a live run cannot start unless D-064 is renewed.
 pub fn arm_spare_slot(slot: &SlotControl, remote: &Path, profile: u8) -> Result<(), String> {
     if profile == 0 {
         return Err("profile_0 is never played: the watched slot must be a spare slot".into());
@@ -772,8 +778,12 @@ pub fn arm_spare_slot(slot: &SlotControl, remote: &Path, profile: u8) -> Result<
         remote_dir: Some(remote.to_path_buf()),
         ..dd_save::steam::SteamConfig::default()
     };
-    slot.arm(&cfg, dd_save::ProfileId(profile))
-        .map_err(|e| format!("spare slot: {e}"))
+    slot.arm(
+        &cfg,
+        dd_save::ProfileId(profile),
+        std::sync::Arc::new(crate::slot_quiet::GuardLister),
+    )
+    .map_err(|e| format!("spare slot: {e}"))
 }
 
 /// The pieces a hook thread owns: given to the Windows safety service by
@@ -877,6 +887,13 @@ pub struct ActController {
     auto_asked: bool,
     retries: u32,
     retry_at: Option<Instant>,
+    /// A soft retry may only run on a screen read captured after this
+    /// instant (the soft refusal's time): review A2 of PR #86, an old
+    /// decision is never re-stamped without fresh evidence.
+    retry_floor: Option<Instant>,
+    /// The latest valid screen reading the reader delivered (its capture
+    /// time included), or none.
+    last_read: Option<(Screen, Option<SubScreen>, Instant)>,
     last_logged: Option<String>,
     clicks: u32,
     /// The run facts of the latest tick (re-checked when a gesture arrives).
@@ -952,6 +969,8 @@ impl ActController {
             auto_asked: false,
             retries: 0,
             retry_at: None,
+            retry_floor: None,
+            last_read: None,
             last_logged: None,
             clicks: 0,
             last_run: RunGate::default(),
@@ -1003,12 +1022,14 @@ impl ActController {
     pub fn note_screen(&mut self, read: Option<(Context, Option<PopupButton>, Instant)>) {
         match read.and_then(|(c, b, at)| screen_of(c).map(|s| (s, sub_of(s, b), at))) {
             Some((screen, sub, at)) => {
-                self.feed.set(Some(ActScreenRead { screen, sub, at }));
+                self.feed.set(Some(dd_act::ScreenRead { screen, sub, at }));
                 self.reporter.recognized(phase_of(screen));
+                self.last_read = Some((screen, sub, at));
             }
             None => {
                 self.feed.set(None);
                 self.reporter.unknown();
+                self.last_read = None;
             }
         }
     }
@@ -1091,6 +1112,7 @@ impl ActController {
         self.last_input = Some(input.clone());
         self.retries = 0;
         self.retry_at = None;
+        self.retry_floor = None;
         self.make_offer(input);
     }
 
@@ -1270,10 +1292,24 @@ impl ActController {
             return;
         }
         // soft-refusal retry with a fresh observation
+        // (review A2 of PR #86): only after a NEW screen read, captured after
+        // the soft refusal, that still shows the offer's screen (and
+        // sub-screen); without one the old decision waits and is not
+        // re-stamped with a fresh observation. A new advice record comes
+        // through `offer` instead and resets all of this.
         if let Some(t) = self.retry_at
             && now >= t
         {
+            let fresh = self.last_read.is_some_and(|(screen, sub, at)| {
+                self.retry_floor.is_some_and(|floor| at > floor)
+                    && screen == offer.screen
+                    && sub == offer.ctx.sub
+            });
+            if !fresh {
+                return;
+            }
             self.retry_at = None;
+            self.retry_floor = None;
             self.drop_stage();
             self.refresh();
             return;
@@ -1642,6 +1678,7 @@ impl ActController {
                 if soft && self.retries < MAX_SOFT_RETRIES {
                     self.retries += 1;
                     self.retry_at = Some(Instant::now() + RETRY_AFTER);
+                    self.retry_floor = Some(Instant::now());
                 }
             }
         }

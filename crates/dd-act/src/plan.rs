@@ -1492,7 +1492,7 @@ mod tests {
                     // With the opt-in reversible tier ON the same holds: a
                     // plan with a commit click, an irreversible kind, a
                     // boss walk or a bottom-centre click is never auto-ok.
-                    let on = dd_ui::control::KindPolicy::default().with_reversible_auto(true);
+                    let on = crate::plan_tier2_tests::policy_on();
                     let class = on.classify(l.action(), ph);
                     if class == dd_ui::control::KindClass::AutoOk && ph == l.phase() {
                         assert!(!commits && !kind.is_irreversible(), "{kind:?}");

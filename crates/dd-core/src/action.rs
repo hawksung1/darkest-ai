@@ -370,7 +370,7 @@ impl ActionKind {
     /// The second, **opt-in** tier of auto-eligibility (D-083, investor
     /// approval 2026-12-14): the reversible out-of-combat kinds that may run
     /// without a per-action confirm **only when the user's off-by-default
-    /// setting is on** (`dd_ui::control::KindPolicy::with_reversible_auto`),
+    /// setting is on** (the reversible-auto switch of `dd_ui::control::KindPolicy`),
     /// in Auto mode on the spare slot. A necessary condition, not a
     /// sufficient one: see [`Action::reversible_auto_eligible`], which adds
     /// the parameter checks. Exactly: `walk` in the dungeon, `navigate` in

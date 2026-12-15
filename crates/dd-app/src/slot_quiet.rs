@@ -1,14 +1,28 @@
 //! D-064: are the other save slots quiet?
 //!
 //! The ONLY place in the project that lists folders of save slots other than
-//! the watched spare slot (CI keeps `read_dir` in dd-app to this file). It
-//! reads directory entry names and modification times only, never file
-//! contents, and opens nothing for reading. Used by dd-advisor's first-click
-//! gate: the game must not have written any other slot (`profile_0`, the
-//! user's real campaign, or any other campaign) since the advisor started.
+//! the watched spare slot (CI keeps `read_dir` in dd-app and dd-ui to this
+//! file, plus dd-ui's test-only lister). It reads directory entry names and
+//! modification times only, never sizes or file contents, and opens nothing
+//! for reading. Used by dd-advisor's first-click gate: the game must not
+//! have written any other slot (`profile_0`, the user's real campaign, or
+//! any other campaign) since the advisor started.
+//!
+//! [`GuardLister`] is the same listing handed to the Actuator's test-slot
+//! guard (`dd_ui::control::SlotLister`, security review B2 of PR #86): it
+//! is the only way that guard learns what the game wrote, it lists names
+//! and modification times only, and it refuses at or after the D-064
+//! expiry ([`D064_EXPIRES_MS`], the same instant as the gates of
+//! `main.rs`; a test pins the equality), so the guard denies from then on
+//! unless D-064 is renewed and this constant moved.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// D-064 listing exception expiry: 2026-12-26 00:00 KST (unix ms). The
+/// same value as `FIRST_CLICK_EXPIRES_MS` in `main.rs`.
+pub const D064_EXPIRES_MS: u128 = 1_798_210_800_000;
 
 fn mtime_ms(t: std::io::Result<SystemTime>) -> Option<u128> {
     t.ok()?
@@ -108,6 +122,58 @@ pub fn other_slots_quiet(remote_dir: &Path, watched: &str, since_ms: u128) -> bo
         }
     }
     saw_zero
+}
+
+/// Entry names and modification times of every `profile_*` folder
+/// directly inside `remote_dir` (the folder's own time under the entry
+/// name `"."`), for the test-slot guard. Never sizes, never contents; no
+/// file is opened. Refused (`Err`) at or after [`D064_EXPIRES_MS`] and on
+/// any listing or metadata error (fail closed). `profile_0` is listed
+/// exactly as [`other_slots_quiet`] lists it (names and times), nothing
+/// more.
+#[allow(clippy::disallowed_methods)] // the one allowed listing (D-064)
+pub fn guard_stamps(
+    remote_dir: &Path,
+    now_ms: u128,
+) -> std::io::Result<BTreeMap<(String, String), Option<SystemTime>>> {
+    if now_ms >= D064_EXPIRES_MS {
+        return Err(std::io::Error::other(
+            "the D-064 slot listing exception has expired",
+        ));
+    }
+    let mut out = BTreeMap::new();
+    for entry in std::fs::read_dir(remote_dir)? {
+        let entry = entry?;
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        if !dir_name.to_ascii_lowercase().starts_with("profile_") || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        out.insert(
+            (dir_name.clone(), ".".to_string()),
+            std::fs::metadata(entry.path())?.modified().ok(),
+        );
+        for file in std::fs::read_dir(entry.path())? {
+            let file = file?;
+            out.insert(
+                (
+                    dir_name.clone(),
+                    file.file_name().to_string_lossy().into_owned(),
+                ),
+                file.metadata()?.modified().ok(),
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// The test-slot guard's lister: [`guard_stamps`] with the system clock.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct GuardLister;
+
+impl dd_ui::control::SlotLister for GuardLister {
+    fn list(&self, remote: &Path) -> std::io::Result<dd_ui::control::SlotStamps> {
+        guard_stamps(remote, mtime_ms(Ok(SystemTime::now())).unwrap_or(u128::MAX))
+    }
 }
 
 #[cfg(test)]
@@ -258,6 +324,55 @@ mod tests {
         let file = root.join("a_file");
         fs::write(&file, b"x").unwrap();
         assert!(!other_slots_quiet(&file, "profile_1", later));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Security review B2 (PR #86): the guard's listing is names and
+    /// modification times only, covers every profile folder like the
+    /// quiet check, and is refused at the D-064 expiry (no listing at all).
+    #[test]
+    fn the_guard_listing_is_names_and_times_and_stops_at_the_d064_expiry() {
+        let root = tree("g");
+        let before = D064_EXPIRES_MS - 1;
+        let stamps = guard_stamps(&root, before).unwrap();
+        for p in ["profile_0", "profile_1", "profile_9"] {
+            assert!(
+                stamps.contains_key(&(p.to_string(), ".".to_string())),
+                "{p}"
+            );
+            assert!(
+                stamps.contains_key(&(p.to_string(), "persist.game.json".to_string())),
+                "{p}"
+            );
+        }
+        assert_eq!(stamps.len(), 6);
+        // At and after the expiry: nothing is listed, whatever the folder.
+        assert!(guard_stamps(&root, D064_EXPIRES_MS).is_err());
+        assert!(guard_stamps(&root, D064_EXPIRES_MS + 86_400_000).is_err());
+        assert!(guard_stamps(&root.join("missing"), before).is_err());
+        // A rewrite of an entry changes its time only (not read, no size).
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(root.join("profile_0").join("persist.game.json"), b"y").unwrap();
+        let after = guard_stamps(&root, before).unwrap();
+        let k = ("profile_0".to_string(), "persist.game.json".to_string());
+        assert_ne!(stamps[&k], after[&k]);
+        // The expiry is the one of the gates in main.rs.
+        assert_eq!(D064_EXPIRES_MS, 1_798_210_800_000);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_guard_lister_uses_the_clock_and_the_expiry() {
+        use dd_ui::control::SlotLister;
+        let root = tree("h");
+        // Today (before the expiry on this clock only while the trial runs):
+        // the lister agrees with guard_stamps for the current time.
+        let now = mtime_ms(Ok(SystemTime::now())).unwrap();
+        assert_eq!(
+            GuardLister.list(&root).is_ok(),
+            now < D064_EXPIRES_MS,
+            "the lister is open exactly before the expiry"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

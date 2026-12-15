@@ -516,7 +516,25 @@ fn first_party_matches(
 /// written without one (see `Session::flush_unrendered`).
 const PENDING_MAX: Duration = Duration::from_millis(500);
 
+/// Whether a presented frame drew the Actuator's confirm text. The small
+/// adapter between the renderer's report (`Scene::note_keys`, the keys of the
+/// notes it drew) and the controller's `confirm_visible`; when the renderer
+/// gets a richer presented-frame report this is the one place to change.
+fn presented_confirm_text(drawn_note_keys: &[String]) -> bool {
+    drawn_note_keys
+        .iter()
+        .any(|k| matches!(k.as_str(), "act-confirm" | "act-confirm-auto"))
+}
+
 /// One `heartbeat` line (see `Session::heartbeat`).
+///
+/// `act_live` (security review B1 of PR #86): while the Actuator wiring is
+/// live (`--act`) it is the only clicker. The line then says
+/// `"act_live":true` and publishes `slot_live:false` and `agree:false`
+/// (the real values stay inside this process), so no helper can take its
+/// ordinary D-061 path either: the helpers also refuse on `act_live`
+/// itself before any path (`Test-ActLive` in `firstclick.ps1`).
+#[allow(clippy::too_many_arguments)]
 fn heartbeat_line(
     unix_ms: u128,
     profile: Option<u8>,
@@ -525,9 +543,12 @@ fn heartbeat_line(
     agree: Option<(bool, u128)>,
     raid_mtime_ms: Option<u128>,
     panel_visible: bool,
+    act_live: bool,
 ) -> String {
+    let slot_live = slot_live && !act_live;
+    let agree = agree.filter(|_| !act_live);
     format!(
-        "{{\"kind\":\"heartbeat\",\"unix_ms\":{unix_ms},\"profile\":{},\"screen\":\"{screen}\",\"slot_live\":{slot_live},\"agree\":{},\"agree_age_ms\":{},\"raid_mtime_ms\":{},\"panel_visible\":{panel_visible},\"pid\":{}}}",
+        "{{\"kind\":\"heartbeat\",\"unix_ms\":{unix_ms},\"act_live\":{act_live},\"profile\":{},\"screen\":\"{screen}\",\"slot_live\":{slot_live},\"agree\":{},\"agree_age_ms\":{},\"raid_mtime_ms\":{},\"panel_visible\":{panel_visible},\"pid\":{}}}",
         profile.map_or("null".into(), |p| p.to_string()),
         agree.is_some_and(|(a, _)| a),
         agree.map_or("null".into(), |(_, age)| age.to_string()),
@@ -1323,6 +1344,7 @@ impl Session {
             agree,
             raid_mtime,
             self.visible,
+            act_live,
         );
         // D-064 fields appended to the same line, then D-066's.
         let line = format!(
@@ -1987,7 +2009,7 @@ impl Session {
         let anchors = AnchorSet::dd1_for_client(w, h);
         // M3: what the frame handed to the overlay really shows decides the
         // popup badge clock, not what the model asked for.
-        match dd_ui::render_hud_scene(
+        match dd_ui::render_hud_presented(
             &mut self.renderer,
             &self.model,
             &self.cat,
@@ -1996,13 +2018,12 @@ impl Session {
             h,
             &layout,
         ) {
-            Some((pm, badges)) => {
+            Some((pm, badges, note_keys)) => {
                 self.presented_badges = badges;
-                let confirm_visible = self
-                    .model
-                    .notes
-                    .iter()
-                    .any(|m| matches!(m.key.as_ref(), "act-confirm" | "act-confirm-auto"));
+                // Review A3 of PR #86: the confirm text counts as shown only
+                // if the renderer really drew it in this frame (a note the
+                // layout dropped, or a hidden panel, is not shown).
+                let confirm_visible = presented_confirm_text(&note_keys);
                 let drawn = self.presented_badges.clone();
                 if let Some(act) = self.act.as_mut() {
                     act.on_frame(&self.model, &drawn, confirm_visible);
@@ -2347,6 +2368,13 @@ fn build_act(
         actwire::arm_spare_slot(&root.slot, &remote, profile)?;
     }
     let (parts, hooks) = actwire::split_root(root);
+    if flags.mode == ActMode::Live {
+        // Ctrl+C / console close / logoff / shutdown latch the stop and
+        // release a held button or an in-flight click before the process
+        // ends (review A4 of PR #86). Fatal if it cannot be installed.
+        dd_ui::win32::safety::install_console_stop(parts.gate.clone())
+            .map_err(|e| format!("the console-close stop could not be installed: {e}"))?;
+    }
     let service =
         dd_ui::win32::safety::SafetyService::start(hooks.stop, hooks.hotkeys, hooks.gestures)
             .map_err(|e| format!("the safety hooks could not start: {e}"))?;
@@ -2920,8 +2948,10 @@ mod tests {
             Some((true, 120)),
             Some(1_796_999_999_000),
             true,
+            false,
         );
         let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["act_live"], false);
         assert_eq!(v["kind"], "heartbeat");
         assert_eq!(v["profile"], 1);
         assert_eq!(v["screen"], "combat");
@@ -2931,12 +2961,48 @@ mod tests {
         assert_eq!(v["raid_mtime_ms"], 1_796_999_999_000u64);
         assert_eq!(v["panel_visible"], true);
         assert!(v["pid"].as_u64().is_some());
-        let v: serde_json::Value =
-            serde_json::from_str(&heartbeat_line(1, None, "none", false, None, None, false))
-                .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&heartbeat_line(
+            1, None, "none", false, None, None, false, false,
+        ))
+        .unwrap();
         assert!(v["profile"].is_null());
         assert_eq!(v["agree"], false);
         assert!(v["agree_age_ms"].is_null());
+    }
+
+    /// Review A3 of PR #86: the confirm text counts only when the frame drew it.
+    #[test]
+    fn the_confirm_text_counts_only_when_the_frame_drew_it() {
+        let keys = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(presented_confirm_text(&keys(&["x", "act-confirm"])));
+        assert!(presented_confirm_text(&keys(&["act-confirm-auto"])));
+        assert!(!presented_confirm_text(&keys(&["act-would-click", "x"])));
+        // a panel that was not drawn, or notes the layout dropped: no keys
+        assert!(!presented_confirm_text(&[]));
+    }
+
+    /// Security review B1 (PR #86): while the Actuator is live the line
+    /// says `act_live:true` and publishes `slot_live:false` and
+    /// `agree:false` even when the real values are true, so the helpers'
+    /// ordinary D-061 path cannot open either.
+    #[test]
+    fn a_live_actuator_publishes_slot_live_and_agree_false() {
+        let l = heartbeat_line(
+            1_797_000_000_000,
+            Some(1),
+            "combat",
+            true,
+            Some((true, 120)),
+            Some(1_796_999_999_000),
+            true,
+            true,
+        );
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["act_live"], true);
+        assert_eq!(v["slot_live"], false, "{l}");
+        assert_eq!(v["agree"], false, "{l}");
+        assert!(v["agree_age_ms"].is_null(), "{l}");
+        assert_eq!(v["screen"], "combat");
     }
 
     /// Review P15-B3 (third round): the user plays profile_0 with the same
@@ -3373,6 +3439,42 @@ mod tests {
         cleanup(&dir, &w);
     }
 
+    /// Security review B1 (PR #86): with the Actuator live the published
+    /// heartbeat has `act_live:true`, `slot_live:false` and `agree:false`
+    /// although the session itself holds both true; without the Actuator
+    /// (and in dry run) the same world publishes true.
+    #[test]
+    fn slot_live_and_agree_are_published_false_while_the_actuator_is_live() {
+        use dd_app::actwire::{ActMode, testing};
+        let open_world = |tag: &str| {
+            let (mut s, dir, w) = combat_world(tag);
+            // a raid write after the battle appeared on screen
+            s.save.as_mut().unwrap().raid_mtime_ms = Some(unix_ms() + 10);
+            s.agree = Some((true, Instant::now()));
+            (s, dir, w)
+        };
+        for (tag, mode, live) in [
+            ("b1off", None, false),
+            ("b1dry", Some(ActMode::DryRun), false),
+            ("b1live", Some(ActMode::Live), true),
+        ] {
+            let (mut s, dir, w) = open_world(tag);
+            if let Some(m) = mode {
+                s.set_act(testing::build(m, false).ctl);
+            }
+            let hb = combat_beat(&mut s, &dir, &w, true);
+            assert_eq!(hb["screen"], "combat", "{hb}");
+            assert_eq!(hb["act_live"], live, "{tag}: {hb}");
+            assert_eq!(hb["slot_live"], !live, "{tag}: {hb}");
+            assert_eq!(hb["agree"], !live, "{tag}: {hb}");
+            assert_eq!(hb["agree_age_ms"].is_null(), live, "{tag}: {hb}");
+            // the session's own gates keep the real values
+            assert!(s.slot_live(true), "{tag}");
+            assert!(s.agree.is_some_and(|(a, _)| a), "{tag}");
+            cleanup(&dir, &w);
+        }
+    }
+
     #[test]
     fn a_dry_run_actuator_leaves_the_helpers_gates_alone() {
         use dd_app::actwire::{ActMode, testing};
@@ -3683,6 +3785,7 @@ mod tests {
         ));
         // One expiry for all trial rules.
         assert_eq!(FIRST_CLICK_EXPIRES_MS, dd_app::start::F10_EXPIRES_MS);
+        assert_eq!(FIRST_CLICK_EXPIRES_MS, dd_app::slot_quiet::D064_EXPIRES_MS);
         assert_eq!(FIRST_CLICK_EXPIRES_MS, dd_app::popup::POPUP_EXPIRES_MS);
         cleanup(&dir, &w);
     }

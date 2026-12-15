@@ -715,23 +715,23 @@ fn every_act_message_exists_in_the_english_and_korean_catalogs() {
 
 #[test]
 fn every_refusal_has_a_name_that_is_a_listed_key() {
-    use dd_act::Refusal as R;
+    use dd_act::Refusal;
     let all = [
-        R::UnknownTarget,
-        R::TargetUnverified("x".into()),
-        R::EmptyPlan,
-        R::Stopped,
-        R::StopFile,
-        R::NoConsent,
-        R::NoSlot,
-        R::ProfileZero,
-        R::StaleObservation,
-        R::UserActive,
-        R::NoBadge,
-        R::BadgeDwell,
-        R::NoAdviceNumber,
-        R::RateLimited,
-        R::InFlight,
+        Refusal::UnknownTarget,
+        Refusal::TargetUnverified("x".into()),
+        Refusal::EmptyPlan,
+        Refusal::Stopped,
+        Refusal::StopFile,
+        Refusal::NoConsent,
+        Refusal::NoSlot,
+        Refusal::ProfileZero,
+        Refusal::StaleObservation,
+        Refusal::UserActive,
+        Refusal::NoBadge,
+        Refusal::BadgeDwell,
+        Refusal::NoAdviceNumber,
+        Refusal::RateLimited,
+        Refusal::InFlight,
     ];
     for r in all {
         assert!(REFUSAL_KEYS.contains(&refusal_name(&r)), "{r:?}");
@@ -799,6 +799,181 @@ fn a_foreground_process_that_is_not_the_followed_game_blocks() {
     r.t.ctl.offer(skill_input(55));
     r.pump(900);
     assert!(!r.t.ctl.confirm_pending());
+    no_input(&r);
+    // The run gate itself says so (not only the Actuator's own checks,
+    // which would also refuse): review A8 of PR #86.
+    assert!(
+        r.notes().contains(&"act-refused-run-gate".to_string()),
+        "{:?}",
+        r.notes()
+    );
+}
+
+/// Review A8: after the first click the same process is enough, but only
+/// while it is the one in front; a window of another process in front
+/// closes the run gate (the followed id still matches).
+#[test]
+fn later_clicks_need_the_followed_process_in_front() {
+    let mut r = rig(ActMode::Live, false);
+    r.reach_confirm();
+    r.live_gesture_pump();
+    assert_eq!(r.t.ctl.clicks(), 1);
+    let sent = r.events().len();
+    r.run.first_click_ok = false;
+    std::thread::sleep(Duration::from_millis(700));
+    r.model = model_with(AnchorId::PassButton, 30);
+    r.drawn = AnchorId::PassButton;
+    // another process's window is in front; the followed id is unchanged
+    let mut other = window();
+    other.pid = PID + 5;
+    *r.t.host.window.lock().unwrap() = Ok(other);
+    r.t.ctl.offer(pass_input(30));
+    r.pump(900);
+    assert!(!r.t.ctl.confirm_pending());
+    assert!(
+        r.notes().contains(&"act-refused-run-gate".to_string()),
+        "{:?}",
+        r.notes()
+    );
+    assert_eq!(r.events().len(), sent);
+}
+
+/// Review A8: the run gate is checked again after the user's F9, not only
+/// when the request was made. The tick does not look at the run gate while
+/// a confirmation waits, so only that second check stops the click.
+#[test]
+fn the_run_gate_is_checked_again_after_the_confirm_key() {
+    let mut r = rig(ActMode::Live, false);
+    r.reach_confirm();
+    // the first-click verdict goes away while the request is on screen
+    r.run.first_click_ok = false;
+    r.t.ctl.tick(&r.run);
+    assert!(
+        r.notes().contains(&"act-confirm".to_string()),
+        "the request still waits: {:?}",
+        r.notes()
+    );
+    r.live_gesture_pump();
+    no_input(&r);
+    assert_eq!(r.t.ctl.clicks(), 0);
+    assert!(
+        r.notes().contains(&"act-refused-run-gate".to_string()),
+        "{:?}",
+        r.notes()
+    );
+    // and the foreground leaving between request and key does the same
+    let mut r = rig(ActMode::Live, false);
+    r.reach_confirm();
+    let mut other = window();
+    other.pid = PID + 5;
+    *r.t.host.window.lock().unwrap() = Ok(other);
+    r.live_gesture_pump();
+    no_input(&r);
+}
+
+/// Review A8: once the gate was in single step and fell back to advice
+/// (a precondition lost, a mode cycle), the controller never moves it again
+/// by itself.
+#[test]
+fn the_gate_is_never_moved_back_into_single_step_after_it_fell_back() {
+    let mut r = rig(ActMode::Live, false);
+    r.reach_confirm();
+    assert_eq!(r.t.gate.mode(), AssistMode::SingleStep);
+    // fall back to advice (as a lost precondition or a hotkey would do)
+    r.t.gate.set_advice();
+    assert_eq!(r.t.gate.mode(), AssistMode::Advice);
+    r.t.ctl.offer(skill_input(55));
+    r.pump(900);
+    assert_eq!(
+        r.t.gate.mode(),
+        AssistMode::Advice,
+        "the controller re-entered single step by itself"
+    );
+    assert!(!r.t.ctl.confirm_pending());
+    assert!(
+        r.notes().contains(&"act-refused-stopped".to_string()),
+        "{:?}",
+        r.notes()
+    );
+    no_input(&r);
+}
+
+/// Review A8: the badge dwell restarts when the number, the observation or
+/// the badge itself changes; only an identical badge keeps its clock.
+#[test]
+fn the_badge_dwell_restarts_on_a_new_number_observation_or_after_a_gap() {
+    use dd_core::StateClock;
+    let badges = PresentedBadges::default();
+    let clock = StateClock::new();
+    let v1 = clock.observe();
+    let t0 = Instant::now();
+    let key = ("ui.pass".to_string(), 55u8);
+    let shown = |pct: u8| vec![("ui.pass".to_string(), pct)];
+    badges.present(v1, std::slice::from_ref(&key), t0);
+    let later = t0 + Duration::from_millis(900);
+    badges.present(v1, &shown(55), later);
+    let b = badges.badge("ui.pass").unwrap();
+    assert_eq!(b.shown_since, t0, "an identical badge keeps its clock");
+    assert_eq!(b.presented_at, later);
+    // the percent changes: the dwell starts again
+    let t2 = later + Duration::from_millis(50);
+    badges.present(v1, &shown(56), t2);
+    assert_eq!(badges.badge("ui.pass").unwrap().shown_since, t2);
+    // a new observation with the same number: again
+    let v2 = clock.observe();
+    let t3 = t2 + Duration::from_millis(50);
+    badges.present(v2, &shown(56), t3);
+    assert_eq!(badges.badge("ui.pass").unwrap().shown_since, t3);
+    // a frame without the badge, then with it: again
+    let t4 = t3 + Duration::from_millis(50);
+    badges.present(v2, &[], t4);
+    assert!(badges.badge("ui.pass").is_none());
+    let t5 = t4 + Duration::from_millis(50);
+    badges.present(v2, &shown(56), t5);
+    assert_eq!(badges.badge("ui.pass").unwrap().shown_since, t5);
+    badges.hide();
+    assert!(badges.badge("ui.pass").is_none());
+}
+
+/// Review A2: a soft refusal retries only after a NEW screen read that still
+/// shows the offer's screen; otherwise the old decision keeps its
+/// observation (it is not re-stamped as fresh). A new advice record always
+/// comes through `offer`.
+#[test]
+fn a_soft_retry_never_restamps_an_old_decision_without_a_new_screen_read() {
+    let version_of = |r: &Rig| r.t.ctl.offered().map(|(l, _)| l.version());
+    let mut r = rig(ActMode::Live, false);
+    r.reach_confirm();
+    let v0 = version_of(&r).expect("an offer");
+    // the user's mouse moves: the click is refused softly after the F9
+    r.t.mouse.user_moved_for_test();
+    r.live_gesture_pump();
+    no_input(&r);
+    assert!(r.notes().contains(&"act-refused-user-active".to_string()));
+    // time passes with NO new screen read: the old offer is not re-stamped
+    let end = Instant::now() + Duration::from_millis(1900);
+    while Instant::now() < end {
+        r.t.remote.beat();
+        r.t.ctl.tick(&r.run);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(version_of(&r), Some(v0), "re-stamped without a screen read");
+    // a new read of ANOTHER screen does not count either
+    r.t.ctl.note_screen(Some((
+        Context::Popup,
+        Some(PopupButton::Close),
+        Instant::now(),
+    )));
+    r.t.remote.beat();
+    r.t.ctl.tick(&r.run);
+    assert_eq!(version_of(&r), Some(v0), "re-stamped on another screen");
+    // a new read of the offer's screen: now it is offered again, afresh
+    r.t.ctl
+        .note_screen(Some((Context::Combat, None, Instant::now())));
+    r.t.remote.beat();
+    r.t.ctl.tick(&r.run);
+    let v1 = version_of(&r).expect("re-offered");
+    assert_ne!(v1, v0, "no retry after a fresh screen read");
     no_input(&r);
 }
 

@@ -1,0 +1,9 @@
+# dd-ui only (clippy reads the crate's own clippy.toml before the workspace
+# one, so the workspace settings are repeated here).
+msrv = "1.97"
+# D-064 / CLAUDE.md rule 1 (security review B2 of PR #86): dd-ui lists no
+# directory. The test-slot guard gets its listing from the entry point
+# (`dd_app::slot_quiet`); the one test-only lister allows this locally.
+disallowed-methods = [
+    { path = "std::fs::read_dir", reason = "only dd_app::slot_quiet may list slot folders (D-064, CLAUDE.md rule 1); dd-ui lists nothing" },
+]

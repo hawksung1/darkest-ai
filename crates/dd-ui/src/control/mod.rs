@@ -59,10 +59,14 @@ mod policy;
 mod slot;
 mod start_key;
 mod stop;
+#[cfg(test)]
+mod test_lister;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tier2_tests;
 mod user_mouse;
 
 pub use dd_core::{LegalAction, StateVersion};
@@ -79,7 +83,7 @@ pub use gate::{
 };
 pub use gesture::{GESTURE_MAX_AGE, GestureFilter, GestureKind, OUR_EXTRA_INFO_TAG, UserGesture};
 pub use policy::{KindClass, KindPolicy};
-pub use slot::{SlotControl, SlotError};
+pub use slot::{SlotControl, SlotError, SlotLister, SlotStamps};
 pub use start_key::{START_PRESS_MAX_AGE, StartKeyEvent, StartPress};
 pub use stop::{
     AlreadyInstalled, EmergencyStop, RESET_MIN_DELAY, ResetError, ResetTicket, SafetyRoot,

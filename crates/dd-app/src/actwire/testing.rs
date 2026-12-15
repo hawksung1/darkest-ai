@@ -69,6 +69,8 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 #[derive(Debug)]
 pub struct TestRig {
     pub ctl: ActController,
+    /// The fake host: set its window to move the foreground elsewhere.
+    pub host: Arc<FakeHost>,
     pub remote: Remote,
     pub backend: Arc<RecordingBackend>,
     pub stop: EmergencyStop,
@@ -109,7 +111,7 @@ pub fn build(mode: ActMode, auto: bool) -> TestRig {
     let ctl = ActController::new(
         ActFlags { mode, auto },
         ActEnv {
-            host,
+            host: host.clone(),
             mouse: mouse.clone(),
             stop_file: StopFile::new(stop_file.clone()),
             log_dir: dir.join("logs"),
@@ -129,6 +131,7 @@ pub fn build(mode: ActMode, auto: bool) -> TestRig {
     let _ = ScreenRect::contains;
     TestRig {
         ctl,
+        host,
         remote: det.remote,
         backend,
         stop,

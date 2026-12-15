@@ -67,6 +67,23 @@ pub fn render_hud_scene(
     Some((pm, scene.badge_anchors))
 }
 
+/// Like [`render_hud_scene`], plus the keys of the notes the frame really
+/// draws (`Scene::note_keys`): what the Actuator's confirm text needs to know
+/// before a request counts as shown (review A3 of PR #86).
+pub fn render_hud_presented(
+    renderer: &mut Renderer,
+    model: &HudModel,
+    cat: &Catalog,
+    anchors: &AnchorSet,
+    width: u32,
+    height: u32,
+    opts: &LayoutOptions,
+) -> Option<(tiny_skia::Pixmap, Vec<AnchorId>, Vec<String>)> {
+    let scene = layout(model, cat, renderer.fonts(), anchors, width, height, opts);
+    let pm = renderer.render(&scene)?;
+    Some((pm, scene.badge_anchors, scene.note_keys))
+}
+
 pub use tiny_skia::Pixmap;
 
 /// A pixmap size (re-exported so callers need no tiny-skia dependency).

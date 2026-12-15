@@ -65,6 +65,11 @@ pub struct Scene {
     /// Anchors whose badge was drawn in this scene (M3: what a presented
     /// frame actually showed).
     pub badge_anchors: Vec<AnchorId>,
+    /// Keys of the notes this scene really draws, in order: the notes the
+    /// layout kept after fitting the panel, and none when the panel is not
+    /// shown (review A3 of PR #86: what a presented frame showed, not what
+    /// the model asked for).
+    pub note_keys: Vec<String>,
     /// UI scale used (1.0 = 1080 px tall client).
     pub scale: f32,
     /// Painter's order.
@@ -778,7 +783,12 @@ pub fn layout(
             b.rect(track, 0.0, Some(palette::BAR_BG), None);
             if p > 0.0 {
                 b.rect(
-                    PxRect::new(track.x, track.y, (track.w * p).clamp(1.0, track.w), bh),
+                    PxRect::new(
+                        track.x,
+                        track.y,
+                        (track.w * p).clamp(1.0, track.w.max(1.0)),
+                        bh,
+                    ),
                     0.0,
                     Some(palette::ACTION_BAR),
                     None,
@@ -891,12 +901,23 @@ pub fn layout(
     if !opts.show_panel {
         b.items.truncate(panel_start);
     }
+    let note_keys: Vec<String> = if opts.show_panel {
+        model
+            .notes
+            .iter()
+            .take(notes)
+            .map(|n| n.key.to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
     Scene {
         width,
         height,
         panel,
         highlights,
         badge_anchors,
+        note_keys,
         scale: s,
         items: b.items,
     }
@@ -1142,6 +1163,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Review A3 of PR #86: `Scene::note_keys` lists the notes the scene
+    /// really draws: a note the fitting dropped is absent, and a hidden panel
+    /// draws none, whatever the model holds.
+    #[test]
+    fn note_keys_are_what_the_scene_draws() {
+        let fonts = FontSet::embedded();
+        let cat = Catalog::english();
+        let mut m = HudModel::sample();
+        m.notes = (0..60).map(|_| "note-demo".into()).collect();
+        m.notes.push("act-confirm".into());
+        let sc = layout(
+            &m,
+            &cat,
+            &fonts,
+            &AnchorSet::none(),
+            1280,
+            720,
+            &LayoutOptions::default(),
+        );
+        // 61 notes cannot fit at 720p: the last one (the confirm text) is dropped.
+        assert!(
+            !sc.note_keys.is_empty() && sc.note_keys.len() < 61,
+            "{}",
+            sc.note_keys.len()
+        );
+        assert!(
+            !sc.note_keys.iter().any(|k| k == "act-confirm"),
+            "dropped note listed"
+        );
+        // With room it is listed, in order.
+        let mut few = HudModel::sample();
+        few.notes = vec!["note-demo".into(), "act-confirm".into()];
+        let sc = layout(
+            &few,
+            &cat,
+            &fonts,
+            &AnchorSet::none(),
+            1920,
+            1080,
+            &LayoutOptions::default(),
+        );
+        assert_eq!(
+            sc.note_keys,
+            vec!["note-demo".to_string(), "act-confirm".to_string()]
+        );
+        // A hidden panel draws no note at all.
+        let opts = LayoutOptions {
+            show_panel: false,
+            ..Default::default()
+        };
+        let sc = layout(&few, &cat, &fonts, &AnchorSet::none(), 1920, 1080, &opts);
+        assert!(sc.note_keys.is_empty());
     }
 
     /// Review m-7: bad options and too many notes keep everything on screen.

@@ -46,6 +46,8 @@ pub mod geometry;
 pub mod host;
 pub mod limits;
 pub mod plan;
+#[cfg(test)]
+mod plan_tier2_tests;
 pub mod target;
 #[cfg(any(windows, feature = "win32-typecheck"))]
 pub mod win;
