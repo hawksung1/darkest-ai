@@ -159,5 +159,85 @@ fn the_console_handler_is_held_for_the_whole_script() {
         .expect("sends through the core");
     assert!(i < j);
     assert!(p.contains("StopGuarded {"));
-    assert!(p.contains("console_handler_not_installed"));
+    assert!(p.contains("console_refusal(guard.installed)"));
+    assert!(prod(BGMSG).contains("console_handler_not_installed"));
+}
+
+/// The code of a file: no comment lines, no blank lines, every line trimmed.
+/// (The CI guard computes the same with `sed`/`grep`.)
+fn code_lines(s: &str) -> Vec<String> {
+    norm(s)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_code_of_bgpost_has_only_the_known_shape() {
+    // Security review (B1, shadowing): a local type whose `code()` returns
+    // another number, a `let m = ...` or a `let h = GetForegroundWindow()` in
+    // front of the one call would leave the token guards green. The exact
+    // text of the file is pinned by hash (dd-app's `bgprobe_pins`, and the
+    // CI guard); this test states what the pinned text must look like, so
+    // that nobody pins a weakened file: the one call, the handler order
+    // (install, send, drop: L31), the installed check (L32), and the only
+    // `let`, type and impl lines there are.
+    let want_owned = code_lines(BGPOST).join("\n");
+    let want = want_owned.as_str();
+    assert_eq!(want.matches(&format!("{}W(", post_name())).count(), 1);
+    let handler = want.find("let guard = CtrlGuard::install();").unwrap();
+    let send = want.find("let result = crate::bgmsg::send(").unwrap();
+    let dropped = want.find("drop(guard);").unwrap();
+    assert!(handler < send && send < dropped);
+    assert!(want.contains("if let Some(why) = console_refusal(guard.installed) {"));
+    assert!(
+        want.contains(
+            "let installed = unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), 1) } != 0;"
+        )
+    );
+    assert!(!want.contains("let _ ="));
+    assert!(!want.contains("GetForegroundWindow"));
+    // The only structure, enum, trait, type alias and impl blocks are known.
+    let items: Vec<&str> = want
+        .lines()
+        .filter(|l| {
+            let l = l.trim_start_matches("pub ");
+            [
+                "struct ",
+                "enum ",
+                "trait ",
+                "type ",
+                "union ",
+                "impl",
+                "macro_rules",
+            ]
+            .iter()
+            .any(|k| l.starts_with(k))
+        })
+        .collect();
+    assert_eq!(
+        items,
+        vec![
+            "struct Win32Poster(());",
+            "impl sealed::Sealed for Win32Poster {}",
+            "impl Poster for Win32Poster {",
+            "struct CtrlGuard {",
+            "impl CtrlGuard {",
+            "impl Drop for CtrlGuard {",
+        ]
+    );
+    let lets: Vec<&str> = want.lines().filter(|l| l.starts_with("let ")).collect();
+    assert_eq!(
+        lets,
+        vec![
+            "let h: HWND = std::ptr::without_provenance_mut(window.hwnd.cast_unsigned());",
+            "let mut pid = 0u32;",
+            "let installed = unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), 1) } != 0;",
+            "let guard = CtrlGuard::install();",
+            "let mut guarded = StopGuarded {",
+            "let result = crate::bgmsg::send(permit, &mut Win32Poster(()), &mut guarded);",
+        ]
+    );
 }

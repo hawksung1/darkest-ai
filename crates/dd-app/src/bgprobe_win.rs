@@ -35,10 +35,10 @@ use dd_ui::win32::{self, GameWindow};
 use dd_ui::{Catalog, Message};
 
 use crate::bgprobe::{
-    Args, BG_PROBE_EXPIRES_MS, CLIENT, Facts, JsonLine, Metrics, WitnessFacts, blockers,
-    click_verdict, client_point, diff_frames, plan_point, point_in_region, prior_hover_ok,
-    region_around, registry_entry, sanitize_class, sha256_hex, spare_slot_ok, verdict,
-    witness_decision,
+    Args, BG_PROBE_EXPIRES_MS, CLIENT, CursorRead, Facts, JsonLine, Metrics, WitnessFacts,
+    blockers, click_verdict, client_point, diff_frames, plan_point, point_in_region,
+    prior_hover_ok, region_around, registry_entry, sanitize_class, sha256_hex, spare_slot_ok,
+    verdict, witness_decision,
 };
 use crate::screen::{self, Context, Frame, PixelOrder, PopupButton};
 
@@ -164,11 +164,18 @@ impl Witness for Live<'_> {
             dpi: g.map_or(0, |g| g.dpi),
             foreground_known: win32::foreground_window_present(),
             foreground_is_game: g.is_none_or(|g| g.state.foreground_is_game),
-            // Unreadable counts as over the game.
-            cursor_over_game: self.gw.cursor_facts().is_none_or(|c| c.over_game()),
+            cursor: cursor_read(self.gw.cursor_facts()),
         };
         witness_decision(&facts)
     }
+}
+
+/// The window layer's cursor facts as the pure reading (`None` = unreadable).
+fn cursor_read(c: Option<win32::CursorFacts>) -> CursorRead {
+    c.map_or(CursorRead::Unreadable, |c| CursorRead::At {
+        in_client: c.in_client,
+        over_game_process: c.over_game_process,
+    })
 }
 
 fn append_log(out_dir: &Path, line: &str) -> std::io::Result<()> {
@@ -382,14 +389,14 @@ pub fn run(args: &Args, game_dir: &Path, slot_root: Option<&Path>, cat: &Catalog
             .process_image()
             .is_some_and(|img| dd_save::steam::is_dd1_image(&img, &game_dir_s)),
         capture_ok: b1.is_some() && b2.is_some(),
-        cursor_over_game: cursor.is_none_or(|c| c.over_game()),
+        cursor: cursor_read(cursor),
         screen: read_before.map(|r| r.context),
         popup_button: read_before.and_then(|r| r.popup_button),
         screen_at_press: at_press.0,
         popup_button_at_press: at_press.1,
         prior_hover_ok: prior_hover_ok(&log_text, pid, start_ms, target_name, now_ms()),
     };
-    line.bool("cursor_over_game", facts.cursor_over_game)
+    line.bool("cursor_over_game", facts.cursor.over_game())
         .bool(
             "cursor_in_region",
             cursor.is_some_and(|c| point_in_region(c.client, region)),

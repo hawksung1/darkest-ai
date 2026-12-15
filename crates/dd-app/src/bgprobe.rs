@@ -395,6 +395,41 @@ pub fn click_verdict(
     base
 }
 
+/// What the read-only look at the real cursor returned. Only a successful
+/// reading that is away from the game lets a message go out; the failure
+/// case counts as "over the game" (fail closed, review B3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorRead {
+    /// The position could not be read (or the window is gone).
+    Unreadable,
+    /// The position was read.
+    At {
+        /// Inside the game's client rectangle.
+        in_client: bool,
+        /// The window under the cursor belongs to the game's process.
+        over_game_process: bool,
+    },
+}
+
+impl CursorRead {
+    /// A reading with the cursor away from the game.
+    pub const AWAY: CursorRead = CursorRead::At {
+        in_client: false,
+        over_game_process: false,
+    };
+
+    /// Whether the cursor counts as over the game.
+    pub fn over_game(self) -> bool {
+        match self {
+            CursorRead::Unreadable => true,
+            CursorRead::At {
+                in_client,
+                over_game_process,
+            } => in_client || over_game_process,
+        }
+    }
+}
+
 /// Reasons the probe refuses to send (empty = go).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Facts {
@@ -416,8 +451,8 @@ pub struct Facts {
     pub identity_ok: bool,
     pub image_ok: bool,
     pub capture_ok: bool,
-    /// The real cursor is over the game window (unreadable counts as over).
-    pub cursor_over_game: bool,
+    /// Where the real cursor is (unreadable counts as over the game).
+    pub cursor: CursorRead,
     /// The screen reader's context on the "before" capture.
     pub screen: Option<Context>,
     pub popup_button: Option<PopupButton>,
@@ -452,7 +487,7 @@ pub fn blockers(step: ProbeStep, target: Option<&Target>, f: &Facts) -> Vec<&'st
     need(f.identity_ok, "process_identity");
     need(f.image_ok, "image_mismatch");
     need(f.capture_ok, "capture_failed");
-    need(!f.cursor_over_game, "cursor_over_game");
+    need(!f.cursor.over_game(), "cursor_over_game");
     // What the user saw when pressing F10 (game in front) must be what is
     // there when the probe sends (game behind).
     need(
@@ -489,8 +524,8 @@ pub struct WitnessFacts {
     pub dpi: u32,
     pub foreground_known: bool,
     pub foreground_is_game: bool,
-    /// The real cursor is over the game window (unreadable counts as over).
-    pub cursor_over_game: bool,
+    /// Where the real cursor is (unreadable counts as over the game).
+    pub cursor: CursorRead,
 }
 
 /// The decision made before every Move and Down (review A2: pure, so it is
@@ -521,7 +556,7 @@ pub fn witness_decision(f: &WitnessFacts) -> Result<(), Refusal> {
     if f.foreground_is_game {
         return Err(Refusal::GameInFront);
     }
-    if f.cursor_over_game {
+    if f.cursor.over_game() {
         return Err(Refusal::CursorOverGame);
     }
     Ok(())
@@ -574,9 +609,9 @@ pub fn sha256_hex(data: &[u8]) -> String {
         msg.push(0);
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (i, b) in chunk.chunks_exact(4).enumerate() {
+        for (i, b) in chunk.as_chunks::<4>().0.iter().enumerate() {
             w[i] = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
         }
         for i in 16..64 {
@@ -739,7 +774,7 @@ mod tests {
             identity_ok: true,
             image_ok: true,
             capture_ok: true,
-            cursor_over_game: false,
+            cursor: CursorRead::AWAY,
             screen: Some(Context::Popup),
             popup_button: Some(PopupButton::Close),
             screen_at_press: Some(Context::Popup),
@@ -1072,7 +1107,10 @@ mod tests {
                 "foreground_unknown",
                 Box::new(|f| f.foreground_known = false),
             ),
-            ("cursor_over_game", Box::new(|f| f.cursor_over_game = true)),
+            (
+                "cursor_over_game",
+                Box::new(|f| f.cursor = CursorRead::Unreadable),
+            ),
             (
                 "screen_changed_since_press",
                 Box::new(|f| f.screen_at_press = Some(Context::Combat)),
@@ -1277,7 +1315,7 @@ mod tests {
             dpi: DPI_100,
             foreground_known: true,
             foreground_is_game: false,
-            cursor_over_game: false,
+            cursor: CursorRead::AWAY,
         }
     }
 
@@ -1319,7 +1357,25 @@ mod tests {
             ),
             (
                 Refusal::CursorOverGame,
-                Box::new(|f| f.cursor_over_game = true),
+                Box::new(|f| f.cursor = CursorRead::Unreadable),
+            ),
+            (
+                Refusal::CursorOverGame,
+                Box::new(|f| {
+                    f.cursor = CursorRead::At {
+                        in_client: true,
+                        over_game_process: false,
+                    }
+                }),
+            ),
+            (
+                Refusal::CursorOverGame,
+                Box::new(|f| {
+                    f.cursor = CursorRead::At {
+                        in_client: false,
+                        over_game_process: true,
+                    }
+                }),
             ),
         ];
         for (want, m) in cases {
@@ -1332,6 +1388,44 @@ mod tests {
         f.stop_file = true;
         f.foreground_is_game = true;
         assert_eq!(witness_decision(&f), Err(Refusal::StopRequested));
+    }
+
+    #[test]
+    fn an_unreadable_cursor_counts_as_over_the_game() {
+        // Review L38: the fail-closed polarity lives in pure code.
+        assert!(CursorRead::Unreadable.over_game());
+        assert!(!CursorRead::AWAY.over_game());
+        for (a, b) in [(true, false), (false, true), (true, true)] {
+            assert!(
+                CursorRead::At {
+                    in_client: a,
+                    over_game_process: b
+                }
+                .over_game()
+            );
+        }
+        // Both the click gate and the per-message witness block on it.
+        let mut f = facts_ok();
+        f.cursor = CursorRead::Unreadable;
+        assert!(blockers(ProbeStep::Hover, None, &f).contains(&"cursor_over_game"));
+        let mut w = wf();
+        w.cursor = CursorRead::Unreadable;
+        assert_eq!(witness_decision(&w), Err(Refusal::CursorOverGame));
+    }
+
+    #[test]
+    fn two_unread_screens_do_not_count_as_unchanged() {
+        // Review L20: None == None must not pass as "same screen".
+        let mut f = facts_ok();
+        f.screen = None;
+        f.screen_at_press = None;
+        f.popup_button = None;
+        f.popup_button_at_press = None;
+        assert!(blockers(ProbeStep::Hover, None, &f).contains(&"screen_changed_since_press"));
+        // Read at the press, unreadable now: also blocked.
+        let mut f = facts_ok();
+        f.screen = None;
+        assert!(blockers(ProbeStep::Hover, None, &f).contains(&"screen_changed_since_press"));
     }
 
     #[test]

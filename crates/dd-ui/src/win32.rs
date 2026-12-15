@@ -370,13 +370,6 @@ pub struct CursorFacts {
     pub over_game_process: bool,
 }
 
-impl CursorFacts {
-    /// Over the game by either test.
-    pub fn over_game(&self) -> bool {
-        self.in_client || self.over_game_process
-    }
-}
-
 impl GameWindow {
     /// The real cursor relative to this window; `None` when it cannot be
     /// read (callers treat that as "over the game", fail closed).

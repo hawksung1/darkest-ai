@@ -143,3 +143,36 @@ fn every_probe_message_is_a_catalog_key_in_both_languages_and_none_is_unused() {
     assert!(!p.contains("eprintln!(\"bg-probe"));
     assert_eq!(p.matches("eprintln!").count(), 1, "only `say` prints");
 }
+
+/// SHA-256 of the code of `bgpost.rs` (every line outside comments, blank
+/// lines dropped, each line trimmed, each followed by a newline) as reviewed
+/// by security. Any change of that file changes this value, here and in
+/// `.github/workflows/ci.yml` (the guard computes the same with `sed`,
+/// `grep` and `sha256sum`).
+const BGPOST_CODE_SHA256: &str = "f7c9dbb2254772fd02ebb5087a1d121ed889f26ba7cbeda1f50469c55ed1edc4";
+const BGPOST: &str = include_str!("../../dd-ui/src/win32/bgpost.rs");
+
+#[test]
+fn the_exact_code_of_the_poster_file_is_pinned() {
+    // Security review (B1, shadowing): the token guards cannot see a local
+    // type with its own `code()`, a `let m = ...` or any other statement in
+    // front of the one call; the whole code is pinned instead.
+    let mut text = String::new();
+    for l in norm(BGPOST).lines() {
+        let l = l.trim();
+        if !l.is_empty() && !l.starts_with("//") {
+            text.push_str(l);
+            text.push('\n');
+        }
+    }
+    let got = dd_app::bgprobe::sha256_hex(text.as_bytes());
+    assert_eq!(
+        got, BGPOST_CODE_SHA256,
+        "bgpost.rs changed: it needs a new security review; then update the hash here and in ci.yml"
+    );
+    // The CI guard pins the same value.
+    assert!(
+        norm(CI).contains(BGPOST_CODE_SHA256),
+        "ci.yml must pin the same hash"
+    );
+}

@@ -451,6 +451,17 @@ impl CtrlEvent {
 /// after a few seconds anyway).
 pub(crate) const CTRL_CLOSE_WAIT: Duration = Duration::from_secs(1);
 
+/// The refusal for a script whose console control handler could not be
+/// installed (review L32: pure, so the polarity is tested on every OS). A
+/// script without it could not be stopped by Ctrl+C or a closing console.
+pub(crate) fn console_refusal(handler_installed: bool) -> Option<Refusal> {
+    if handler_installed {
+        None
+    } else {
+        Some(Refusal::Other("console_handler_not_installed"))
+    }
+}
+
 /// Stop flag set from the console handler thread while a script runs, and the
 /// "script finished" flag the handler waits for (design review B2: Ctrl+C,
 /// Ctrl+Break or closing the console must not leave a button down).
@@ -896,6 +907,12 @@ mod tests {
     #[test]
     fn console_events_map_and_decide() {
         assert_eq!(CTRL_CLOSE_WAIT, Duration::from_secs(1));
+        // Review L32: only an installed handler lets a script go on.
+        assert_eq!(console_refusal(true), None);
+        assert_eq!(
+            console_refusal(false),
+            Some(Refusal::Other("console_handler_not_installed"))
+        );
         assert_eq!(CtrlEvent::from_code(0), CtrlEvent::CtrlC);
         assert_eq!(CtrlEvent::from_code(1), CtrlEvent::CtrlBreak);
         assert_eq!(CtrlEvent::from_code(2), CtrlEvent::Close);

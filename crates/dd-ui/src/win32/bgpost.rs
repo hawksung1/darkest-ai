@@ -29,7 +29,7 @@ use windows_sys::core::BOOL;
 
 use crate::bgmsg::{
     BgPermit, BgWindow, CTRL_CLOSE_WAIT, CtrlEvent, CtrlStop, PostError, Poster, ProbeMessage,
-    Refusal, SendError, SendReport, StopGuarded, Witness, sealed,
+    SendError, SendReport, StopGuarded, Witness, console_refusal, sealed,
 };
 
 /// Error code reported when the handle is gone or belongs to another process.
@@ -112,10 +112,10 @@ pub fn send_with_permit(
     witness: &mut impl Witness,
 ) -> Result<SendReport, SendError> {
     let guard = CtrlGuard::install();
-    if !guard.installed {
+    if let Some(why) = console_refusal(guard.installed) {
         return Err(SendError::Refused {
             at: 0,
-            why: Refusal::Other("console_handler_not_installed"),
+            why,
             posted: Vec::new(),
         });
     }
@@ -123,5 +123,8 @@ pub fn send_with_permit(
         inner: witness,
         stop: &CTRL,
     };
-    crate::bgmsg::send(permit, &mut Win32Poster(()), &mut guarded)
+    // The guard outlives the send: handler installed, send, handler removed.
+    let result = crate::bgmsg::send(permit, &mut Win32Poster(()), &mut guarded);
+    drop(guard);
+    result
 }
