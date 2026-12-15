@@ -27,7 +27,7 @@ use dd_ui::i18n::Message;
 use dd_ui::model::{Highlight, HudAction};
 use dd_ui::{AnchorId, Presented, ScoreKind};
 
-use crate::hudbox::BoxClock;
+use crate::hudbox::{BoxClock, TargetBadgeClock};
 use crate::walk_plan::{self, NoWalk, Objective, WalkPlan};
 
 /// Whether the map-to-screen transform (which pixel a map icon is drawn at)
@@ -117,6 +117,9 @@ pub struct WalkState {
     read_error: bool,
     /// How long the walk box's number has been on presented frames.
     clock: BoxClock,
+    /// How long the badge on the click target's own anchor has been
+    /// presented (D-070). The corner box does not feed it.
+    target_badge: TargetBadgeClock,
     /// When `slot_live` (a battle played in the watched slot) last held.
     last_slot_live_ms: Option<u128>,
     /// The overlay currently shows the walk model.
@@ -136,6 +139,7 @@ impl WalkState {
             plan: None,
             read_error: false,
             clock: BoxClock::default(),
+            target_badge: TargetBadgeClock::default(),
             last_slot_live_ms: None,
             view: false,
         }
@@ -191,11 +195,24 @@ impl WalkState {
         self.last_read = Some(Instant::now());
     }
 
+    /// How long the corner box has been presented (informational).
+    pub fn box_ms(&self) -> Option<u128> {
+        self.clock.ms()
+    }
+
+    /// Tests only: pretend both clocks have been running for `ms`.
+    #[cfg(feature = "test-support")]
+    pub fn backdate_clocks(&mut self, ms: u64) {
+        self.clock.backdate(ms);
+        self.target_badge.backdate(ms);
+    }
+
     /// Forget the plan (the dungeon screen is gone).
     pub fn clear(&mut self) {
         self.plan = None;
         self.view = false;
         self.clock.on_hidden();
+        self.target_badge.on_hidden();
     }
 
     pub fn plan(&self) -> Option<&Result<WalkPlan, NoWalk>> {
@@ -211,14 +228,25 @@ impl WalkState {
         self.save_mtime_ms
     }
 
-    /// How long the walk box's number has been drawn (`None`: not drawn).
+    /// How long the badge on the click target's anchor has been presented
+    /// (`None`: not presented; the corner box never counts).
     pub fn badge_ms(&self) -> Option<u128> {
-        self.clock.ms()
+        self.target_badge.ms()
     }
 
-    /// The whole percent the renderer drew on the box's top row.
+    /// The whole percent the renderer drew on that badge.
     pub fn badge_pct(&self) -> Option<u32> {
-        self.clock.pct()
+        self.target_badge.pct()
+    }
+
+    /// The anchor the click on the best candidate would use: the badge of
+    /// the plan's rank-1 row sits on `WalkMapTarget(1)`.
+    fn target_anchor(&self) -> Option<AnchorId> {
+        self.plan
+            .as_ref()
+            .and_then(|p| p.as_ref().ok())
+            .filter(|p| !p.candidates.is_empty())
+            .map(|_| AnchorId::WalkMapTarget(1))
     }
 
     /// The dungeon screen is showing: refresh the plan. [`WalkFrame::Show`]
@@ -243,14 +271,22 @@ impl WalkState {
         }
     }
 
-    /// The frame pipeline reports what it presented: the walk box's rows, or
-    /// `None` when the walk view is not what the frame shows (hidden
-    /// overlay, render failure, another view). Only this feeds the badge
-    /// clock and number.
+    /// The frame pipeline reports what it presented, or `None` when the walk
+    /// view is not what the frame shows (hidden overlay, render failure,
+    /// another view). Only this feeds the clocks: the box clock from the
+    /// corner box, the target-badge clock (the one the gate uses) from the
+    /// badge drawn on the click target's anchor.
     pub fn note_presented(&mut self, p: Option<&Presented>) {
         match p {
-            Some(p) if self.view => self.clock.on_presented(p),
-            _ => self.clock.on_hidden(),
+            Some(p) if self.view => {
+                self.clock.on_presented(p);
+                let anchor = self.target_anchor();
+                self.target_badge.on_presented(p, anchor);
+            }
+            _ => {
+                self.clock.on_hidden();
+                self.target_badge.on_hidden();
+            }
         }
     }
 
@@ -261,8 +297,13 @@ impl WalkState {
             .as_ref()
             .and_then(|p| p.as_ref().ok())
             .and_then(|p| p.candidates.first());
+        // The click target of the best candidate (rank 1): the registry entry
+        // of its own anchor, never just the first entry of the table.
         let reg = dd_ui::clickables::walk_targets();
-        let target = best.and_then(|_| reg.first());
+        let target = best.and_then(|_| {
+            let id = self.target_anchor()?;
+            reg.iter().find(|k| k.id == id)
+        });
         let plan_pct = self
             .plan
             .as_ref()
@@ -282,11 +323,17 @@ impl WalkState {
             last_slot_live_ms: self.last_slot_live_ms,
             slot_root_detected: c.slot_root_detected,
             other_slots_quiet: c.other_slots_quiet,
+            best_area: best.map(|b| b.name.clone()),
+            badge_area: self
+                .target_badge
+                .area()
+                .map(str::to_owned)
+                .filter(|_| self.view && c.screen_is_dungeon),
             badge_shown_ms: badge_ms.filter(|_| self.view && c.screen_is_dungeon),
             plan_pct,
-            // The number the renderer drew on the box's top row (never the
-            // plan's own number copied over): a box that shows another
-            // number than the plan, or none, is a mismatch.
+            // The number the renderer drew on the click target's badge
+            // (never the plan's own number copied over, never the corner
+            // box's): another number than the plan, or none, is a mismatch.
             badge_pct: self
                 .badge_pct()
                 .filter(|_| self.view && c.screen_is_dungeon),
@@ -300,6 +347,7 @@ impl WalkState {
                     ms: badge_ms,
                     pct: self.badge_pct(),
                     sum: self.clock.sum(),
+                    area: self.target_badge.area().map(str::to_owned),
                 }
             } else {
                 DrawnBox::default()
@@ -505,7 +553,13 @@ pub struct WalkGate {
     pub last_slot_live_ms: Option<u128>,
     pub slot_root_detected: bool,
     pub other_slots_quiet: bool,
-    /// How long the best candidate's badge has been drawn (`None`: not shown).
+    /// The best candidate's area key, and the area key of the top row of the
+    /// frame that carried the click target's badge (must be the same).
+    pub best_area: Option<String>,
+    pub badge_area: Option<String>,
+    /// How long the badge on the click target's own anchor
+    /// (`WalkMapTarget(1)` for the best candidate) has been presented
+    /// (`None`: not presented). The corner box does not count (D-070).
     pub badge_shown_ms: Option<u128>,
     /// Percent of the best candidate in the plan, and the percent on the
     /// badge that was drawn (D-070: the number must be the logged advice).
@@ -541,26 +595,35 @@ pub fn walk_step_blockers(g: &WalkGate) -> Vec<&'static str> {
     );
     need(g.slot_root_detected, "save_folder_not_detected");
     need(g.other_slots_quiet, "other_slots_not_quiet");
+    // D-070: the number must be on the click target's own anchor, drawn by
+    // the renderer, before the click. A number in the corner box is not it.
+    need(g.badge_shown_ms.is_some(), "target_badge_not_presented");
     need(
         g.badge_shown_ms.is_some_and(|m| m >= WALK_BADGE_MIN_MS),
         "badge_not_shown",
     );
     need(
-        g.plan_pct.is_some() && g.plan_pct == g.badge_pct,
+        g.plan_pct.is_some()
+            && g.plan_pct == g.badge_pct
+            && g.best_area.is_some()
+            && g.best_area == g.badge_area,
         "badge_number_mismatch",
     );
     out
 }
 
 /// What the renderer really drew of the walk box (all `None`: nothing).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DrawnBox {
-    /// How long the top number has been on presented frames.
+    /// How long the badge on the click target's anchor has been presented.
     pub ms: Option<u128>,
-    /// The whole percent drawn on the top row.
+    /// The whole percent drawn on that badge.
     pub pct: Option<u32>,
-    /// Sum of every percent drawn in the box.
+    /// Sum of every percent drawn in the corner box (informational).
     pub sum: Option<u32>,
+    /// The walk area named by the top row of the frame that carried the
+    /// badge (must equal `walk_best`).
+    pub area: Option<String>,
 }
 
 /// The heartbeat fields (appended to the heartbeat line, leading comma).
@@ -579,10 +642,15 @@ pub fn heartbeat_fields(
         ms: badge_ms,
         pct: badge_pct,
         sum: box_sum,
+        area: badge_area,
     } = drawn;
     let opt = |v: Option<u128>| v.map_or("null".to_owned(), |v| v.to_string());
+    // Area keys (`rooB`) are game identifiers; quote only plain ones.
+    let area_json = best_area
+        .filter(|a| a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .map_or("null".to_owned(), |a| format!("\"{a}\""));
     format!(
-        ",\"walk_step_ok\":{},\"walk_blockers\":[{}],\"walk_streak\":{},\"walk_since_ms\":{},\"walk_badge_ms\":{},\"walk_plan_pct\":{},\"walk_badge_pct\":{},\"walk_box_sum\":{},\"walk_best\":{},\"walk_save_mtime_ms\":{},\"walk_target\":{}",
+        ",\"walk_step_ok\":{},\"walk_blockers\":[{}],\"walk_streak\":{},\"walk_since_ms\":{},\"walk_badge_ms\":{},\"walk_plan_pct\":{},\"walk_badge_pct\":{},\"walk_badge_area\":{},\"walk_box_sum\":{},\"walk_best\":{},\"walk_save_mtime_ms\":{},\"walk_target\":{}",
         blockers.is_empty(),
         blockers
             .iter()
@@ -594,14 +662,15 @@ pub fn heartbeat_fields(
         opt(badge_ms),
         plan_pct.map_or("null".to_owned(), |v| v.to_string()),
         badge_pct.map_or("null".to_owned(), |v| v.to_string()),
-        box_sum.map_or("null".to_owned(), |v| v.to_string()),
-        // Area keys (`rooB`) are game identifiers; quote only plain ones.
-        best_area
+        badge_area
+            .as_deref()
             .filter(|a| a.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
             .map_or("null".to_owned(), |a| format!("\"{a}\"")),
+        box_sum.map_or("null".to_owned(), |v| v.to_string()),
+        area_json,
         opt(state.save_mtime_ms()),
         target.map_or("null".to_owned(), |(n, x, y, v)| format!(
-            "{{\"name\":\"{n}\",\"x\":{x},\"y\":{y},\"verified\":{v}}}"
+            "{{\"name\":\"{n}\",\"x\":{x},\"y\":{y},\"verified\":{v},\"area\":{area_json}}}"
         )),
     )
 }
@@ -644,6 +713,8 @@ mod tests {
             last_slot_live_ms: Some(1_000_000_000_000 - 60_000),
             slot_root_detected: true,
             other_slots_quiet: true,
+            best_area: Some("coBF".into()),
+            badge_area: Some("coBF".into()),
             badge_shown_ms: Some(1_000),
             plan_pct: Some(100),
             badge_pct: Some(100),
@@ -699,6 +770,16 @@ mod tests {
                 Box::new(|g| g.other_slots_quiet = false),
             ),
             ("badge_not_shown", Box::new(|g| g.badge_shown_ms = None)),
+            (
+                "target_badge_not_presented",
+                Box::new(|g| g.badge_shown_ms = None),
+            ),
+            (
+                "badge_number_mismatch",
+                Box::new(|g| g.badge_area = Some("rooB".into())),
+            ),
+            ("badge_number_mismatch", Box::new(|g| g.badge_area = None)),
+            ("badge_number_mismatch", Box::new(|g| g.best_area = None)),
             (
                 "badge_not_shown",
                 Box::new(|g| g.badge_shown_ms = Some(999)),
@@ -844,6 +925,7 @@ mod tests {
                 ms: None,
                 pct: Some(100),
                 sum: Some(100),
+                area: Some("coBF".into()),
             },
             Some(100),
             Some("coBF"),
@@ -855,6 +937,8 @@ mod tests {
         assert_eq!(v["walk_best"], "coBF");
         assert!(v["walk_badge_ms"].is_null());
         assert_eq!(v["walk_badge_pct"], 100);
+        assert_eq!(v["walk_badge_area"], "coBF");
+        assert_eq!(v["walk_target"]["area"], "coBF");
         assert_eq!(v["walk_box_sum"], 100);
         // An area key with quotes or spaces is not copied into the line.
         let f = heartbeat_fields(
@@ -912,9 +996,191 @@ mod tests {
         assert!(b.contains(&"target_unverified"), "{b:?}");
         assert!(b.contains(&"map_transform_uncalibrated"), "{b:?}");
         assert!(b.contains(&"badge_not_shown"), "{b:?}");
+        assert!(b.contains(&"target_badge_not_presented"), "{b:?}");
         assert!(v["walk_badge_ms"].is_null() && v["walk_badge_pct"].is_null());
         assert_eq!(v["walk_plan_pct"], 100);
         assert_eq!(v["walk_target"]["verified"], false);
+        // The target follows the best candidate's own anchor and area.
+        assert_eq!(v["walk_target"]["name"], "walk_target_1");
+        assert_eq!(v["walk_target"]["area"], "coBF");
+    }
+
+    /// A `Presented` as the renderer would report it: a corner box with the
+    /// given rows and, optionally, badges on clickables.
+    fn presented(rows: &[(&str, u8)], badges: &[(AnchorId, u8)]) -> Presented {
+        Presented {
+            badge_anchors: badges.iter().map(|b| b.0).collect(),
+            badges: badges
+                .iter()
+                .map(|(a, p)| dd_ui::layout::DrawnBadge {
+                    anchor: *a,
+                    pct: Some(*p),
+                })
+                .collect(),
+            rows: rows
+                .iter()
+                .enumerate()
+                .map(|(i, (area, pct))| dd_ui::layout::DrawnRow {
+                    rank: i as u8 + 1,
+                    label: format!("Walk to {area}"),
+                    label_key: "walk-to".into(),
+                    label_args: vec![("area".into(), (*area).into())],
+                    pct: Some(*pct),
+                    confirm: false,
+                    reason: None,
+                })
+                .collect(),
+            other_pct: 0,
+            na_reason: None,
+        }
+    }
+
+    fn live_state() -> WalkState {
+        let mut s = WalkState::new(None);
+        s.plan = Some(Ok(plan(&[("corE", 0.5), ("rooB", 0.5)])));
+        s.read_at_ms = Some(1_000_000_000_000 - 500);
+        s.view = true;
+        s
+    }
+
+    fn beat_of(s: &WalkState, screen_is_dungeon: bool) -> serde_json::Value {
+        let f = s.heartbeat_json(&WalkCtx {
+            now_ms: 1_000_000_000_000,
+            uptime_ms: 120_000,
+            profile: Some(1),
+            screen_is_dungeon,
+            slot_root_detected: true,
+            other_slots_quiet: true,
+        });
+        serde_json::from_str(&format!("{{\"x\":0{f}}}")).unwrap()
+    }
+
+    /// D-070: a number in the corner box is not the badge of a click. With
+    /// no badge on the target's anchor the box alone leaves the badge fields
+    /// empty and the gate reports it.
+    #[test]
+    fn the_corner_box_alone_never_counts_as_the_walk_badge() {
+        let mut s = live_state();
+        s.note_presented(Some(&presented(&[("corE", 50), ("rooB", 50)], &[])));
+        s.backdate_clocks(5_000);
+        s.note_presented(Some(&presented(&[("corE", 50), ("rooB", 50)], &[])));
+        assert!(s.box_ms().unwrap() >= 5_000, "the box itself is timed");
+        assert_eq!((s.badge_ms(), s.badge_pct()), (None, None));
+        let v = beat_of(&s, true);
+        assert!(v["walk_badge_ms"].is_null() && v["walk_badge_pct"].is_null());
+        assert_eq!(v["walk_box_sum"], 100);
+        let b = v["walk_blockers"].to_string();
+        assert!(b.contains("target_badge_not_presented"), "{b}");
+        assert!(b.contains("badge_not_shown"), "{b}");
+        // A badge on another walk rank, or on the map panel, is not it either.
+        for a in [AnchorId::WalkMapTarget(2), AnchorId::MapPanel] {
+            s.note_presented(Some(&presented(&[("corE", 50)], &[(a, 50)])));
+            assert_eq!(s.badge_ms(), None, "{a:?}");
+        }
+    }
+
+    #[test]
+    fn a_presented_target_badge_with_the_plans_number_and_area_clears_only_its_own_blockers() {
+        let mut s = live_state();
+        let p = presented(
+            &[("corE", 50), ("rooB", 50)],
+            &[(AnchorId::WalkMapTarget(1), 50)],
+        );
+        s.note_presented(Some(&p));
+        s.backdate_clocks(2_000);
+        s.note_presented(Some(&p));
+        let v = beat_of(&s, true);
+        assert_eq!(v["walk_badge_pct"], 50);
+        assert_eq!(v["walk_badge_area"], "corE");
+        assert_eq!(v["walk_best"], "corE");
+        assert!(v["walk_badge_ms"].as_u64().unwrap() >= 2_000);
+        let b = v["walk_blockers"].to_string();
+        for gone in [
+            "target_badge_not_presented",
+            "badge_not_shown",
+            "badge_number_mismatch",
+        ] {
+            assert!(!b.contains(gone), "{gone} in {b}");
+        }
+        // Still closed by the unmeasured target.
+        assert!(b.contains("target_unverified") && b.contains("map_transform_uncalibrated"));
+        // The same number on a badge whose frame names another best row is a
+        // mismatch (the badge is for another click).
+        let p = presented(
+            &[("rooB", 50), ("corE", 50)],
+            &[(AnchorId::WalkMapTarget(1), 50)],
+        );
+        s.note_presented(Some(&p));
+        let v = beat_of(&s, true);
+        assert_eq!(v["walk_badge_area"], "rooB");
+        assert!(
+            v["walk_blockers"]
+                .to_string()
+                .contains("badge_number_mismatch")
+        );
+        assert!(
+            v["walk_badge_ms"].as_u64().unwrap() < 1_000,
+            "best changed: dwell restarts"
+        );
+    }
+
+    // Mutant killers for the presented-frame plumbing.
+
+    #[test]
+    fn a_frame_noted_while_the_walk_view_is_not_showing_feeds_no_clock() {
+        let mut s = live_state();
+        s.view = false;
+        s.note_presented(Some(&presented(
+            &[("corE", 50)],
+            &[(AnchorId::WalkMapTarget(1), 50)],
+        )));
+        assert_eq!(
+            (s.box_ms(), s.badge_ms(), s.badge_pct()),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn clear_and_a_hidden_overlay_reset_both_clocks() {
+        let p = presented(&[("corE", 50)], &[(AnchorId::WalkMapTarget(1), 50)]);
+        for how in ["clear", "none"] {
+            let mut s = live_state();
+            s.note_presented(Some(&p));
+            assert!(s.box_ms().is_some() && s.badge_ms().is_some());
+            if how == "clear" {
+                s.clear();
+            } else {
+                s.note_presented(None);
+            }
+            assert_eq!(
+                (s.box_ms(), s.badge_ms(), s.badge_pct()),
+                (None, None, None),
+                "{how}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_badge_fields_are_empty_off_the_dungeon_screen() {
+        let mut s = live_state();
+        s.note_presented(Some(&presented(
+            &[("corE", 50)],
+            &[(AnchorId::WalkMapTarget(1), 50)],
+        )));
+        assert!(beat_of(&s, true)["walk_badge_pct"].is_number());
+        let v = beat_of(&s, false);
+        for k in [
+            "walk_badge_ms",
+            "walk_badge_pct",
+            "walk_badge_area",
+            "walk_box_sum",
+        ] {
+            assert!(v[k].is_null(), "{k}: {v}");
+        }
+        // The same when the walk view is off (the model was replaced).
+        s.view = false;
+        let v = beat_of(&s, true);
+        assert!(v["walk_badge_pct"].is_null() && v["walk_badge_area"].is_null());
     }
 
     #[test]

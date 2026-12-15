@@ -65,6 +65,11 @@ pub struct Scene {
     /// Anchors whose badge was drawn in this scene (M3: what a presented
     /// frame actually showed).
     pub badge_anchors: Vec<AnchorId>,
+    /// The badges drawn, with the whole percent each one shows
+    /// ([`ScoreKind::BestPress`] with a readable number; `None` = rank only
+    /// or another score kind). A badge on a clickable is what D-070 asks for
+    /// before a click; the corner box is not.
+    pub badges_drawn: Vec<DrawnBadge>,
     /// The ranked rows the panel drew, in order (empty when the panel is
     /// off). This is what a presented frame really showed: the heartbeat's
     /// badge number and dwell clock come from it, never from the model.
@@ -80,6 +85,14 @@ pub struct Scene {
     pub items: Vec<Item>,
 }
 
+/// One badge as drawn on a clickable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DrawnBadge {
+    pub anchor: AnchorId,
+    /// The whole percent drawn on it (`None`: no percent shown).
+    pub pct: Option<u8>,
+}
+
 /// One ranked row as drawn in the panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DrawnRow {
@@ -87,6 +100,10 @@ pub struct DrawnRow {
     pub rank: u8,
     /// The translated label that was drawn.
     pub label: String,
+    /// Locale-independent identity of the row: the label's message key and
+    /// arguments (`walk-to` with `area` = the area key for a walk row).
+    pub label_key: String,
+    pub label_args: Vec<(String, String)>,
     /// The whole percent drawn ([`ScoreKind::BestPress`] rows with a
     /// readable value; `None` = "n/a" or another score kind).
     pub pct: Option<u8>,
@@ -536,6 +553,7 @@ pub fn layout(
     // Highlights first (under the panel).
     let mut highlights = Vec::new();
     let mut badge_anchors = Vec::new();
+    let mut badges_drawn: Vec<DrawnBadge> = Vec::new();
     if anchors.trusted || opts.draw_untrusted_anchors {
         let t = FrameTransform::for_client(wf, hf, anchors.aspect);
         let hl = model
@@ -600,6 +618,16 @@ pub fn layout(
                 bh,
             );
             badge_anchors.push(h.anchor);
+            badges_drawn.push(DrawnBadge {
+                anchor: h.anchor,
+                pct: match (model.score_kind, h.prob.and_then(sane_unit)) {
+                    (ScoreKind::BestPress, _) => h
+                        .pct
+                        .filter(|_| best_press_message(h.prob, h.pct).is_some())
+                        .map(|v| v.min(100)),
+                    _ => None,
+                },
+            });
             b.rect(badge, bh / 2.0, Some(color), None);
             b.text(
                 &label,
@@ -624,6 +652,7 @@ pub fn layout(
             panel,
             highlights,
             badge_anchors,
+            badges_drawn,
             rows: Vec::new(),
             other_drawn: 0,
             na_drawn: None,
@@ -930,6 +959,13 @@ pub fn layout(
         drawn_rows.push(DrawnRow {
             rank: u8::try_from(i + 1).unwrap_or(u8::MAX),
             label,
+            label_key: a.label.key.to_string(),
+            label_args: a
+                .label
+                .args
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .collect(),
             pct: match (model.score_kind, prob) {
                 (ScoreKind::BestPress, Some(_)) => a.pct.map(|v| v.min(100)),
                 _ => None,
@@ -1014,6 +1050,7 @@ pub fn layout(
         panel,
         highlights,
         badge_anchors,
+        badges_drawn,
         rows: drawn_rows,
         other_drawn: other,
         na_drawn,
@@ -1516,5 +1553,51 @@ mod tests {
         // No hidden mass: no "other" line.
         let t = scene_with(&HudModel::sample(), &LayoutOptions::default());
         assert!(t.iter().all(|s| !s.starts_with("other")));
+    }
+
+    /// What a presented frame reports as drawn percent: only BestPress rows
+    /// and badges carry one; other score kinds draw other numbers and report
+    /// none, and a row with no readable number reports none.
+    #[test]
+    fn presented_percents_exist_only_for_best_press() {
+        let anchors = AnchorSet::dd1_16x9();
+        let draw = |m: &HudModel| {
+            layout(
+                m,
+                &Catalog::english(),
+                &FontSet::embedded(),
+                &anchors,
+                1280,
+                720,
+                &LayoutOptions::default(),
+            )
+        };
+        let mut m = HudModel::sample();
+        m.badges = Some(vec![crate::model::Highlight {
+            anchor: AnchorId::EnemyRank(1),
+            rank: 1,
+            prob: Some(0.46),
+            pct: Some(46),
+            badge: true,
+        }]);
+        let sc = draw(&m);
+        assert_eq!(sc.rows.first().and_then(|r| r.pct), Some(46));
+        assert_eq!(sc.badges_drawn.first().and_then(|b| b.pct), Some(46));
+        assert_eq!(sc.rows[0].label_key, "action-skill-enemy");
+        for kind in [
+            ScoreKind::Probability,
+            ScoreKind::RuleScore,
+            ScoreKind::RankOnly,
+        ] {
+            m.score_kind = kind;
+            let sc = draw(&m);
+            assert!(!sc.rows.is_empty() && !sc.badges_drawn.is_empty());
+            assert!(sc.rows.iter().all(|r| r.pct.is_none()), "{kind:?}");
+            assert!(sc.badges_drawn.iter().all(|b| b.pct.is_none()), "{kind:?}");
+        }
+        // BestPress with an unreadable probability: no number drawn.
+        m.score_kind = ScoreKind::BestPress;
+        m.actions[0].prob = Some(f32::NAN);
+        assert_eq!(draw(&m).rows[0].pct, None);
     }
 }

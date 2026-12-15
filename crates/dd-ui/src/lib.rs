@@ -58,6 +58,8 @@ pub fn render_hud(
 pub struct Presented {
     /// Anchors whose badge is drawn in the bitmap.
     pub badge_anchors: Vec<AnchorId>,
+    /// The badges drawn on clickables with their drawn percent.
+    pub badges: Vec<layout::DrawnBadge>,
     /// The ranked rows the panel drew (empty when the panel is off).
     pub rows: Vec<layout::DrawnRow>,
     /// The "other: x%" mass drawn under the rows.
@@ -101,6 +103,7 @@ pub fn render_hud_frame(
         pm,
         Presented {
             badge_anchors: scene.badge_anchors,
+            badges: scene.badges_drawn,
             rows: scene.rows,
             other_pct: scene.other_drawn,
             na_reason: scene.na_drawn,

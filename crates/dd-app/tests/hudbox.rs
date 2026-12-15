@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use dd_app::hudbox::{View, layout_for, not_recognised_model};
 use dd_app::walk::{WalkCtx, WalkFrame, WalkState, walk_model, walk_unavailable_model};
 use dd_app::walk_plan::{NoWalk, Objective, WalkCandidate, WalkPlan};
-use dd_ui::{AnchorSet, Catalog, FontSet, HudModel, LayoutOptions, Renderer};
+use dd_ui::{AnchorSet, Catalog, FontSet, HudAction, HudModel, LayoutOptions, Renderer};
 
 fn plan(objective: Objective, probs: &[f32]) -> WalkPlan {
     WalkPlan {
@@ -36,13 +36,31 @@ fn plan(objective: Objective, probs: &[f32]) -> WalkPlan {
 /// Lays out and renders one view like the overlay does; returns the scene
 /// snapshot (for the goldens) and what the rendered frame presented.
 fn show(model: &HudModel, view: View, w: u32, h: u32) -> (String, dd_ui::Presented) {
+    show_with(model, view, w, h, &AnchorSet::dd1_for_client(w, h))
+}
+
+/// The real registry never draws a walk badge (the map icon is unmeasured).
+/// This set pretends the walk anchors were measured, to prove what the gate
+/// would do once they are.
+fn measured_walk_anchors() -> AnchorSet {
+    let mut a = AnchorSet::dd1_for_client(1280, 720);
+    a.unverified.clear();
+    a
+}
+
+fn show_with(
+    model: &HudModel,
+    view: View,
+    w: u32,
+    h: u32,
+    anchors: &AnchorSet,
+) -> (String, dd_ui::Presented) {
     let opts = layout_for(view, &LayoutOptions::default(), 96);
     let cat = Catalog::english();
-    let anchors = AnchorSet::dd1_for_client(w, h);
-    let scene = dd_ui::layout(model, &cat, &FontSet::embedded(), &anchors, w, h, &opts);
+    let scene = dd_ui::layout(model, &cat, &FontSet::embedded(), anchors, w, h, &opts);
     let mut r = Renderer::new(FontSet::embedded());
     let (pm, presented) =
-        dd_ui::render_hud_frame(&mut r, model, &cat, &anchors, w, h, &opts).expect("frame");
+        dd_ui::render_hud_frame(&mut r, model, &cat, anchors, w, h, &opts).expect("frame");
     // The panel really has pixels in it.
     assert!(
         pm.pixels().iter().any(|p| p.alpha() > 0),
@@ -227,64 +245,162 @@ fn beat(s: &WalkState) -> serde_json::Value {
     serde_json::from_str(&format!("{{\"x\":0{}}}", s.heartbeat_json(&ctx()))).unwrap()
 }
 
-#[test]
-fn the_heartbeat_badge_number_is_the_number_that_was_drawn() {
+fn blockers(v: &serde_json::Value) -> Vec<String> {
+    v["walk_blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn state_with(probs: &[f32]) -> (WalkState, HudModel) {
     let mut s = WalkState::new(None);
     s.install_plan(
-        Ok(plan(Objective::ExploreFrontier, &[0.4, 0.35, 0.25])),
+        Ok(plan(Objective::ExploreFrontier, probs)),
         dd_app::walk::WALK_EXPIRES_MS - 1_500,
     );
     let WalkFrame::Show(b) = s.on_dungeon_frame(1_000) else {
         panic!("the first dungeon frame shows the box");
     };
-    let (model, _log) = *b;
-    // Nothing presented yet: the badge fields are empty and the gate says so.
+    (s, b.0)
+}
+
+/// Production anchors: the box is drawn and timed, but no badge sits on the
+/// click target's anchor (unmeasured), so the badge fields stay empty and the
+/// gate says so, whatever the corner box shows.
+#[test]
+fn the_corner_box_never_satisfies_the_walk_badge() {
+    let (mut s, model) = state_with(&[0.4, 0.35, 0.25]);
     let v = beat(&s);
     assert!(v["walk_badge_ms"].is_null() && v["walk_badge_pct"].is_null());
-    let blockers = |v: &serde_json::Value| -> Vec<String> {
-        v["walk_blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|b| b.as_str().unwrap().to_owned())
-            .collect()
-    };
     assert!(blockers(&v).contains(&"badge_not_shown".to_owned()));
-    // A frame is rendered through the overlay's pipeline and reported back.
     let (_, presented) = show(&model, View::Walk, 1280, 720);
-    let drawn = presented.top_pct().expect("a number was drawn");
+    let drawn = presented.top_pct().expect("a number was drawn in the box");
+    assert_eq!(drawn, 40);
+    s.note_presented(Some(&presented));
+    s.backdate_clocks(5_000);
     s.note_presented(Some(&presented));
     let v = beat(&s);
-    assert_eq!(v["walk_badge_pct"], drawn);
-    assert_eq!(v["walk_plan_pct"], drawn, "plan number = drawn number");
+    assert_eq!(v["walk_plan_pct"], drawn, "the box shows the plan's number");
     assert_eq!(v["walk_box_sum"], 100);
-    assert!(v["walk_badge_ms"].is_u64());
+    assert!(v["walk_badge_ms"].is_null() && v["walk_badge_pct"].is_null());
+    assert!(v["walk_badge_area"].is_null());
     let b = blockers(&v);
-    assert!(!b.contains(&"badge_number_mismatch".to_owned()), "{b:?}");
-    // The gate itself stays closed: the click target is unmeasured.
-    assert_eq!(v["walk_step_ok"], false);
+    assert!(
+        b.contains(&"target_badge_not_presented".to_owned()),
+        "{b:?}"
+    );
+    assert!(b.contains(&"badge_not_shown".to_owned()), "{b:?}");
     assert!(b.contains(&"target_unverified".to_owned()), "{b:?}");
     assert!(
         b.contains(&"map_transform_uncalibrated".to_owned()),
         "{b:?}"
     );
-    // A hidden overlay (nothing presented) empties the fields again.
+    assert_eq!(v["walk_step_ok"], false);
+    // A hidden overlay empties everything again.
     s.note_presented(None);
+    assert!(beat(&s)["walk_box_sum"].is_null());
+}
+
+/// If the walk anchors were measured: the badge on the target's anchor is
+/// presented through the real renderer, its number is the heartbeat's badge
+/// number and equals the plan's, and only the target and transform blockers
+/// stay.
+#[test]
+fn the_heartbeat_badge_number_is_the_number_drawn_on_the_target() {
+    let (mut s, model) = state_with(&[0.4, 0.35, 0.25]);
+    let anchors = measured_walk_anchors();
+    let (_, presented) = show_with(&model, View::Walk, 1280, 720, &anchors);
+    assert!(
+        presented
+            .badges
+            .iter()
+            .any(|b| b.anchor == dd_ui::AnchorId::WalkMapTarget(1) && b.pct == Some(40))
+    );
+    s.note_presented(Some(&presented));
+    s.backdate_clocks(2_000);
+    s.note_presented(Some(&presented));
     let v = beat(&s);
-    assert!(v["walk_badge_ms"].is_null() && v["walk_badge_pct"].is_null());
-    assert!(blockers(&v).contains(&"badge_not_shown".to_owned()));
-    // A box that drew another number than the plan is a mismatch.
-    let other = dd_app::hudbox::popup_row(true);
-    let mut wrong = model.clone();
-    wrong.actions = vec![dd_ui::HudAction {
-        pct: Some(77),
-        ..other
-    }];
-    let (_, p) = show(&wrong, View::Walk, 1280, 720);
+    assert_eq!(v["walk_badge_pct"], 40);
+    assert_eq!(v["walk_plan_pct"], 40);
+    assert_eq!(v["walk_badge_area"], "corE");
+    assert_eq!(v["walk_best"], "corE");
+    assert_eq!(v["walk_target"]["name"], "walk_target_1");
+    assert_eq!(v["walk_target"]["area"], "corE");
+    assert!(v["walk_badge_ms"].as_u64().unwrap() >= 2_000);
+    // The badge conditions are all met; the unmeasured target and transform
+    // still close the step (the streak and battle proof need a live session).
+    let b = blockers(&v);
+    for gone in [
+        "target_badge_not_presented",
+        "badge_not_shown",
+        "badge_number_mismatch",
+    ] {
+        assert!(!b.contains(&gone.to_owned()), "{gone} in {b:?}");
+    }
+    assert!(b.contains(&"target_unverified".to_owned()), "{b:?}");
+    assert!(
+        b.contains(&"map_transform_uncalibrated".to_owned()),
+        "{b:?}"
+    );
+    assert_eq!(v["walk_step_ok"], false);
+    // The best candidate changes at the same percent: the dwell restarts.
+    let mut other = plan(Objective::ExploreFrontier, &[0.4, 0.35, 0.25]);
+    other.candidates[0].name = "rooQ".into();
+    s.install_plan(Ok(other), dd_app::walk::WALK_EXPIRES_MS - 1_400);
+    s.view = false; // as after a real re-read that changed the plan
+    let WalkFrame::Show(b) = s.on_dungeon_frame(2_000) else {
+        panic!("plan changed")
+    };
+    let (_, p2) = show_with(&b.0, View::Walk, 1280, 720, &anchors);
+    s.note_presented(Some(&p2));
+    let v = beat(&s);
+    assert!(v["walk_badge_ms"].as_u64().unwrap() < 1_000, "{v}");
+    assert_eq!(v["walk_badge_area"], "rooQ");
+}
+
+/// The reviewer's probe (D-070): the corner box's top row is "Close the
+/// popup" at 50 % while the best walk candidate corE is also 50 %. With the
+/// production anchors no target badge is presented; with measured anchors the
+/// badge carries 50 % but its frame names no walk area, so it is a mismatch.
+#[test]
+fn a_box_whose_top_row_is_another_action_at_the_same_percent_is_not_the_badge() {
+    let (mut s, model) = state_with(&[0.5, 0.5]);
+    let mut probe = model.clone();
+    probe.actions[0] = HudAction {
+        prob: Some(0.5),
+        pct: Some(50),
+        ..dd_app::hudbox::popup_row(true)
+    };
+    // Production anchors.
+    let (_, p) = show(&probe, View::Walk, 1280, 720);
+    assert_eq!(p.top_pct(), Some(50));
+    assert_eq!(p.rows[0].label, "Close the popup");
+    s.note_presented(Some(&p));
+    s.backdate_clocks(5_000);
     s.note_presented(Some(&p));
     let v = beat(&s);
-    assert_eq!(v["walk_badge_pct"], 77);
-    assert!(blockers(&v).contains(&"badge_number_mismatch".to_owned()));
+    assert_eq!(v["walk_plan_pct"], 50);
+    assert!(v["walk_badge_pct"].is_null(), "{v}");
+    let b = blockers(&v);
+    assert!(
+        b.contains(&"target_badge_not_presented".to_owned()),
+        "{b:?}"
+    );
+    // Measured anchors: the badge is presented with 50 %, same as the plan,
+    // but the top row of that frame is not the best walk area.
+    let (_, p) = show_with(&probe, View::Walk, 1280, 720, &measured_walk_anchors());
+    s.note_presented(Some(&p));
+    s.backdate_clocks(5_000);
+    s.note_presented(Some(&p));
+    let v = beat(&s);
+    assert_eq!(v["walk_badge_pct"], 50);
+    assert!(v["walk_badge_area"].is_null());
+    assert_eq!(v["walk_best"], "corE");
+    let b = blockers(&v);
+    assert!(b.contains(&"badge_number_mismatch".to_owned()), "{b:?}");
+    assert_eq!(v["walk_step_ok"], false);
 }
 
 /// The real save read (dd-save's upstream fixture: a raid in a battle) gives

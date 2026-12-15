@@ -14,9 +14,14 @@
 #    proven to be played in the watched slot within 10 min, other slots
 #    quiet, a fresh plan, the target verified in the registry, the map
 #    transform calibrated, the badge drawn);
-#  * the HUD has shown the walk badge for >= 1 s (walk_badge_ms) and its
-#    number equals the logged plan (walk_plan_pct): every click is badged
-#    before it is sent (D-070);
+#  * the HUD has shown the walk badge ON THE CLICK TARGET'S OWN ANCHOR for
+#    >= 1 s (walk_badge_ms) and its number (walk_badge_pct) equals the logged
+#    plan (walk_plan_pct), and the frame that carried it names the best
+#    candidate (walk_badge_area = walk_best = walk_target.area): every click
+#    is badged before it is sent (D-070). The number in the corner box
+#    (box_*, walk_box_sum) is NOT this badge and never satisfies the gate; the
+#    advisor reports it separately, and this file re-compares the numbers
+#    itself instead of trusting walk_step_ok alone;
 #  * the click point comes from this file's own table, never from the caller
 #    or the heartbeat;
 #  * one click per map write (walk_save_mtime_ms): after a click, the watched
@@ -54,6 +59,11 @@ function Test-WalkStepGate([string[]]$lines, $hb, [int64]$now, [int64]$ownCallMs
   if ($null -eq $hb.walk_streak -or [int]$hb.walk_streak -lt $WalkMinStreak) { return "fewer than $WalkMinStreak dungeon heartbeats in a row" }
   if ($null -eq $hb.walk_badge_ms -or [int64]$hb.walk_badge_ms -lt 1000) { return "the walk badge has not been shown for 1 s (every click is badged before it is sent)" }
   if ($null -eq $hb.walk_plan_pct -or [int]$hb.walk_plan_pct -lt 1 -or [int]$hb.walk_plan_pct -gt 100) { return "no logged plan percent for the walk badge" }
+  # D-070, re-checked here: the badge number on the target is the plan's number
+  # and both name the best candidate (a corner-box number is not a badge).
+  if ($null -eq $hb.walk_badge_pct -or [int]$hb.walk_badge_pct -ne [int]$hb.walk_plan_pct) { return "the number on the click target's badge is not the logged plan percent" }
+  $best = [string]$hb.walk_best
+  if ([string]::IsNullOrEmpty($best) -or [string]$hb.walk_badge_area -ne $best -or ($null -ne $hb.walk_target -and [string]$hb.walk_target.area -ne $best)) { return "the badge or the click target does not name the best candidate" }
   if ($null -eq $hb.walk_save_mtime_ms) { return "no walk save time" }
   if ($null -eq (Get-WalkPoint $hb)) { return "no verified walk target point" }
   $mtime = [int64]$hb.walk_save_mtime_ms

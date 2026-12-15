@@ -1871,6 +1871,17 @@ impl Session {
         }
     }
 
+    /// Whether a screen-area copy (which contains our overlay) may be read:
+    /// not while the overlay shows the popup or the not-recognised box.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn screen_copy_allowed(&self) -> bool {
+        !(self.visible
+            && matches!(
+                self.current_view(),
+                dd_app::hudbox::View::Popup | dd_app::hudbox::View::NotRecognised
+            ))
+    }
+
     fn frame_inner(&mut self, w: u32, h: u32, dpi: u32) -> Vec<u8> {
         if !self.visible {
             // An empty frame hides the overlay (run_until).
@@ -2353,7 +2364,15 @@ fn overlay(
             // Still busy with an earlier frame (the game's window did not
             // answer in time): skip this poll, never block the HUD.
             None => return Some(dirty),
-            Some(Err(_)) if in_front && win32::window_is_unobstructed(gw, g.client) => {
+            // A screen-area copy contains our own overlay, so while the popup
+            // or the not-recognised box is up it is not read (the popup
+            // probes would see the box; `dd-hud.md` 5.3). The box also sits
+            // in the one corner the probes do not use.
+            Some(Err(_))
+                if in_front
+                    && tick_session.borrow().screen_copy_allowed()
+                    && win32::window_is_unobstructed(gw, g.client) =>
+            {
                 own_window = false;
                 match win32::capture_screen_rect(g.client) {
                     Ok(px) => px,
@@ -3089,11 +3108,20 @@ mod tests {
             assert_eq!(hb["box_sum"], 100);
             assert_eq!(hb["box_rows"], 3);
             assert!(hb["box_ms"].is_u64(), "{hb}");
-            assert!(hb["walk_badge_ms"].is_u64(), "{hb}");
-            assert_eq!(hb["walk_badge_pct"], hb["walk_plan_pct"]);
-            assert_eq!(hb["walk_badge_pct"], 50);
+            assert_eq!(hb["walk_plan_pct"], 50);
+            assert_eq!(hb["walk_box_sum"], 100);
+            // D-070: the corner box is not the badge of a click. The walk
+            // anchors are unverified, so no badge sits on the target and the
+            // badge fields stay empty while the box is up.
+            assert!(hb["walk_badge_ms"].is_null(), "{hb}");
+            assert!(hb["walk_badge_pct"].is_null(), "{hb}");
             let blockers = hb["walk_blockers"].to_string();
-            assert!(!blockers.contains("badge_number_mismatch"), "{blockers}");
+            assert!(
+                blockers.contains("target_badge_not_presented"),
+                "{blockers}"
+            );
+            assert!(blockers.contains("badge_not_shown"), "{blockers}");
+            assert_eq!(hb["walk_target"]["area"], "corE");
             // The step itself stays closed (the click target is unmeasured).
             assert_eq!(hb["walk_step_ok"], false);
             assert!(blockers.contains("target_unverified"), "{blockers}");
@@ -3167,6 +3195,107 @@ mod tests {
         // A recognised screen takes over.
         s.on_screen(popup_read(), Instant::now(), Vec::new());
         assert!(!s.na_view && s.popup_view);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session on the dungeon screen with the walk box presented once.
+    fn walk_session(tag: &str) -> (Session, PathBuf) {
+        let (mut s, dir) = scratch_session(tag);
+        s.walk
+            .install_plan(Ok(walk_plan_3()), unix_ms().saturating_sub(500));
+        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+        assert!(!s.frame(1280, 720, 96).is_empty());
+        assert!(s.walk.box_ms().is_some());
+        (s, dir)
+    }
+
+    /// Mutant killers for the presented-frame plumbing (security review A3).
+    #[test]
+    fn a_hidden_overlay_resets_the_walk_clock_even_when_nothing_else_does() {
+        let (mut s, dir) = walk_session("mh");
+        s.walk.backdate_clocks(5_000);
+        // The overlay is hidden (game minimized, not in front ...): the
+        // empty frame must clear the clock without `walk.clear()` running.
+        s.visible = false;
+        assert!(s.frame(1280, 720, 96).is_empty());
+        assert_eq!(
+            s.walk.box_ms(),
+            None,
+            "note_overlay_hidden clears the walk clock"
+        );
+        assert!(s.box_drawn.is_none());
+        // Hidden -> popup frame -> dungeon frame: the dwell starts again.
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        assert!(!s.frame(1280, 720, 96).is_empty());
+        assert_eq!(s.walk.box_ms(), None, "a popup frame feeds no walk clock");
+        // (leaving the dungeon forgot the plan; a real read brings it back)
+        s.walk
+            .install_plan(Ok(walk_plan_3()), unix_ms().saturating_sub(500));
+        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+        assert!(!s.frame(1280, 720, 96).is_empty());
+        assert!(s.walk.box_ms().unwrap() < 1_000, "{:?}", s.walk.box_ms());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_frame_of_the_walk_view_feeds_the_walk_clock() {
+        let (mut s, dir) = walk_session("mv");
+        s.walk.backdate_clocks(5_000);
+        // The walk model is still current for the walk state, but the
+        // session now shows another view: that frame is not a walk frame.
+        for other in ["popup", "na"] {
+            s.walk.backdate_clocks(5_000);
+            s.popup_view = other == "popup";
+            s.na_view = other == "na";
+            assert!(!s.frame(1280, 720, 96).is_empty());
+            assert_eq!(s.walk.box_ms(), None, "{other} frame");
+            assert!(s.box_view.is_some_and(|v| v != dd_app::hudbox::View::Walk));
+            // Back on the walk view the clock runs again from zero.
+            s.popup_view = false;
+            s.na_view = false;
+            assert!(!s.frame(1280, 720, 96).is_empty());
+            assert!(s.walk.box_ms().unwrap() < 1_000);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn leaving_the_na_box_hides_the_overlay_unless_the_new_screen_shows_something() {
+        let (mut s, dir) = scratch_session("ml");
+        s.unknown_since = Instant::now().checked_sub(Duration::from_secs(3));
+        s.on_screen(unknown_read(), Instant::now(), Vec::new());
+        assert!(s.visible && s.na_view);
+        // A battle reading with no save to advise from: nothing to show, so
+        // the n/a box must not linger over the game.
+        s.on_screen(combat_read(), Instant::now(), Vec::new());
+        assert!(!s.na_view);
+        assert!(
+            !s.visible,
+            "the n/a box must not stay up on a battle screen"
+        );
+        // Back to unknown and steady, then the dungeon: the walk box owns it.
+        s.unknown_since = Instant::now().checked_sub(Duration::from_secs(3));
+        s.on_screen(unknown_read(), Instant::now(), Vec::new());
+        assert!(s.visible && s.na_view);
+        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+        assert!(!s.na_view && s.visible && s.walk.view);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_popup_and_na_boxes_stop_screen_copy_reads() {
+        let (mut s, dir) = scratch_session("mc");
+        assert!(s.screen_copy_allowed());
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        assert!(!s.screen_copy_allowed(), "popup box up");
+        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+        assert!(
+            s.screen_copy_allowed(),
+            "walk box sits top-right, off the probes"
+        );
+        s.unknown_since = Instant::now().checked_sub(Duration::from_secs(3));
+        s.on_screen(unknown_read(), Instant::now(), Vec::new());
+        assert!(!s.screen_copy_allowed(), "n/a box up");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
