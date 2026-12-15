@@ -820,8 +820,8 @@ pub fn combat_model_ordered<B: Brain + ?Sized>(
     (model, details)
 }
 
-/// The HUD while a modal popup covers the game (D-073, proposed): no combat
-/// panel, one badge on the popup's single known dismiss button. The number
+/// The HUD while a modal popup covers the game (D-073, proposed): a small
+/// box with the one row, and one badge on the popup's single known dismiss button. The number
 /// has the same meaning as everywhere: the probability that this is the
 /// button to press now. A popup with one button is 100 %; a popup with
 /// several real choices would split it (not built: only single-button
@@ -830,6 +830,16 @@ pub fn popup_model(button: Option<crate::screen::PopupButton>) -> dd_ui::HudMode
     use crate::screen::PopupButton;
     let mut m = dd_ui::HudModel::empty();
     m.score_kind = dd_ui::ScoreKind::BestPress;
+    // The box: the one dismiss button as a ranked row (100 %), or the named
+    // reason when the button is not identified. The badge on the button
+    // itself is drawn only where the position is verified.
+    m.row_detail = true;
+    match button {
+        Some(b) => m
+            .actions
+            .push(crate::hudbox::popup_row(b == PopupButton::Close)),
+        None => m.na_reason = Some("popup-na-no-button".into()),
+    }
     m.badges = Some(
         button
             .map(|b| {
@@ -898,6 +908,7 @@ mod tests {
             reason: None,
             highlights: vec![SkillSlot(slot), EnemyRank(enemy)],
             pct: Some((p * 100.0) as u8),
+            confirm: false,
         };
         let d = RowDetails {
             all_rows: vec![row(1, 1, 1.0), row(2, 1, 0.0), row(2, 2, 0.0)],

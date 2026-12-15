@@ -192,6 +192,18 @@ jobs:
           if git grep -nE "profile_" -- crates/dd-app ':!crates/dd-app/src/slot_quiet.rs' | grep -E "File::open|fs::read|fs::metadata|symlink_metadata|canonicalize|OpenOptions"; then
             echo "::error::file access with a profile_ path in dd-app outside src/slot_quiet.rs"; bad=1
           fi
+          # D-070 plumbing (docs/design/dd-hud.md 5.7): what the overlay
+          # presented reaches the badge clocks and the heartbeat only through
+          # WalkState::note_presented, called by the session's frame function
+          # (main.rs) and the HUD tests; only dd-ui builds a `Presented` from
+          # a rendered scene (test fixtures in hudbox.rs/walk.rs build their
+          # own). Name grep (partial; backed by review).
+          if git grep -nE "\bnote_presented\b|\bon_presented\(" -- crates ':!crates/dd-app/src/walk.rs' ':!crates/dd-app/src/hudbox.rs' ':!crates/dd-app/src/main.rs' ':!crates/dd-app/tests/hudbox.rs' ':!crates/dd-app/src/popup.rs'; then
+            echo "::error::presented-frame feed outside walk.rs/hudbox.rs/main.rs"; bad=1
+          fi
+          if git grep -nE "\bPresented[[:space:]]*\{" -- crates ':!crates/dd-ui/src/lib.rs' ':!crates/dd-app/src/hudbox.rs' ':!crates/dd-app/src/walk.rs' ':!crates/dd-app/tests/hudbox.rs'; then
+            echo "::error::Presented built outside dd-ui (or the HUD test fixtures)"; bad=1
+          fi
           # Dungeon-walk gate skeleton: names live only in walk.ps1 and its
           # test until the action is wired into act2.ps1 by a reviewed change
           # (docs/design/dungeon-walk.md 7). No click exists for it.

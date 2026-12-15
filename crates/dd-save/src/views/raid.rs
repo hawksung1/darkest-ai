@@ -205,6 +205,7 @@ impl<'a> RaidView<'a> {
         "in_doorway",
         "party",
         "camp",
+        "loot",
         "inbattle",
         "has_mash_data",
         "mash",
@@ -217,13 +218,12 @@ impl<'a> RaidView<'a> {
 
     /// Top-level fields that have been **seen** in saves and are deliberately not
     /// modelled: they stay reachable through [`RaidView::raw`]. `stat_database`
-    /// (per-run statistics with event parameters), `loot` (pending loot queue and
-    /// owned items), `combat_start_turn_act_out_counts` (empty in every sample)
-    /// and `wave_logic` (wave dungeons only) have no consumer yet and their
-    /// semantics are unverified.
+    /// (per-run statistics with event parameters), `combat_start_turn_act_out_counts`
+    /// (empty in every sample) and `wave_logic` (wave dungeons only) have no
+    /// consumer yet and their semantics are unverified. (`loot` moved to the
+    /// modelled list with [`RaidView::loot`].)
     pub const UNMODELLED_TOP_LEVEL_FIELDS: &'static [&'static str] = &[
         "stat_database",
-        "loot",
         "combat_start_turn_act_out_counts",
         "wave_logic",
     ];
@@ -259,25 +259,20 @@ impl<'a> RaidView<'a> {
             .object("party")
             .and_then(|p| p.object("inventory"))
             .and_then(|i| i.object("items"))?;
-        Some(
-            items
-                .indexed()
-                .map(|(slot, v)| match v.as_object() {
-                    Some(o) => InventoryItem {
-                        slot,
-                        id: o.str("id"),
-                        kind: o.str("type"),
-                        amount: o.i32("amount"),
-                    },
-                    None => InventoryItem {
-                        slot,
-                        id: None,
-                        kind: None,
-                        amount: None,
-                    },
-                })
-                .collect(),
-        )
+        Some(inventory_items_of(items))
+    }
+
+    /// The `loot` block: the pending loot window and the items already owned
+    /// by the run. `None` when the block is missing.
+    ///
+    /// **Shape is inferred, not seen**: in every fixture save (6 raids, builds
+    /// 21142 to 28385) both lists are empty, so the entry layout is assumed to
+    /// match `party.inventory.items` (`id`, `type`, `amount`) and the queue's
+    /// own entry layout is unknown (only its length is read). Experiment
+    /// E-ECO-1 must record a non-empty loot block before any consumer relies
+    /// on this.
+    pub fn loot(&self) -> Option<LootView<'a>> {
+        self.root.object("loot").map(|raw| LootView { raw })
     }
 
     /// The `battle` block, present whenever the game wrote one. Check
@@ -329,6 +324,100 @@ impl<'a> CampView<'a> {
     pub fn camp_finish_flashback_class_id(&self) -> Option<i32> {
         self.raw.i32("camp_finish_flashback_class_id")
     }
+
+    /// `skill_log`: the camping skills used so far in this run, one entry per
+    /// (hero, skill, level). `None` when the block is missing. Seen in three
+    /// fixtures with 3 or 4 entries; whether an entry is added when the skill
+    /// is used or when the camp ends, and whether the log is cleared when a
+    /// camp ends, is **unverified** (E-CAMP).
+    pub fn skill_log(&self) -> Option<Vec<CampSkillUse>> {
+        let log = self.raw.object("skill_log")?;
+        Some(
+            indexed_objects(log)
+                .map(|(_, o)| CampSkillUse {
+                    roster_id: o.i32("roster_id"),
+                    skill_hash: o.i32("skill_id"),
+                    level: o.i32("level"),
+                    count: o.i32("count"),
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether `party_skill_log` exists. Its entries are **never non-empty in
+    /// any fixture**, so their layout is unknown and not decoded.
+    pub fn has_party_skill_log(&self) -> bool {
+        self.raw.object("party_skill_log").is_some()
+    }
+}
+
+/// One entry of `camp.skill_log`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CampSkillUse {
+    /// `roster_id`: roster guid of the hero who used the skill.
+    pub roster_id: Option<i32>,
+    /// `skill_id`: the **name hash** of the camping skill id (resolves through
+    /// [`crate::NameTable`]: `way_of_scales`, `tactics`, `weapons_practice`, ...
+    /// in the fixtures).
+    pub skill_hash: Option<i32>,
+    /// `level`: the skill's upgrade level as stored (0 in all fixtures).
+    pub level: Option<i32>,
+    /// `count`: as stored (1 in all fixtures; meaning "uses so far" is
+    /// inferred).
+    pub count: Option<i32>,
+}
+
+/// The `loot` block, see [`RaidView::loot`].
+#[derive(Clone, Copy, Debug)]
+pub struct LootView<'a> {
+    raw: &'a Object,
+}
+
+impl<'a> LootView<'a> {
+    /// The raw block.
+    pub fn raw(&self) -> &'a Object {
+        self.raw
+    }
+
+    /// Number of entries in `queue` (the entry layout is unknown).
+    pub fn queue_len(&self) -> Option<usize> {
+        Some(self.raw.object("queue")?.len())
+    }
+
+    /// `queue_items.items` (layout inferred from the inventory, see
+    /// [`RaidView::loot`]); `None` when the block is missing.
+    pub fn queue_items(&self) -> Option<Vec<InventoryItem<'a>>> {
+        Some(inventory_items_of(
+            self.raw.object("queue_items")?.object("items")?,
+        ))
+    }
+
+    /// `owned_items.items` (layout inferred, see above).
+    pub fn owned_items(&self) -> Option<Vec<InventoryItem<'a>>> {
+        Some(inventory_items_of(
+            self.raw.object("owned_items")?.object("items")?,
+        ))
+    }
+}
+
+fn inventory_items_of(items: &Object) -> Vec<InventoryItem<'_>> {
+    items
+        .indexed()
+        .map(|(slot, v)| match v.as_object() {
+            Some(o) => InventoryItem {
+                slot,
+                id: o.str("id"),
+                kind: o.str("type"),
+                amount: o.i32("amount"),
+            },
+            None => InventoryItem {
+                slot,
+                id: None,
+                kind: None,
+                amount: None,
+            },
+        })
+        .collect()
 }
 
 /// One stack in the party inventory.

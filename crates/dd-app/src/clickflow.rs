@@ -263,6 +263,7 @@ mod tests {
             reason: None,
             highlights: anchors.to_vec(),
             pct: Some(pct),
+            confirm: false,
         }
     }
 

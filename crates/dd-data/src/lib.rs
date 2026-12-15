@@ -15,6 +15,10 @@
 //! - Steam library detection is not here; the caller passes the install path
 //!   (see [`default_install_dir`]: `DD_GAME_DIR`; otherwise callers use Steam detection).
 //!
+//! [`econ`] types the economy tables (curios, traps, loot, upgrades, quests,
+//! provisions) with tolerant, guessed key aliases; see
+//! `docs/research/install-data-economy-schema.md`.
+//!
 //! Format notes and their sources are in `docs/research/darkest-format.md`.
 //! The parsers were written from documented format knowledge and synthetic
 //! fixtures; none of this has been run against the real files yet. Use the
@@ -25,6 +29,7 @@ pub mod buffs;
 pub mod check;
 pub mod darkest;
 pub mod diag;
+pub mod econ;
 pub mod effects;
 pub mod hero;
 pub mod loader;

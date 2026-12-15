@@ -1,6 +1,6 @@
 # Background input: clicking the game while it is not in front (research, design, diagnostic probe)
 
-Status: **proposed**. Branch `feature/bg-input-design`. Nothing here is accepted. The probe described in section 5 sends no input until (a) the investor decision proposed in section 7 is recorded by the CEO and (b) `security-reviewer` (independent, opus/high) signs off; then the user runs it on their own PC (rule 8, procedure E-BG in `docs/phase0-recon.md` 4c). Safety-relevant: never delegated to Codex.
+Status: **proposed**. Branch `feature/bg-input-design`. Nothing here is accepted. The probe described in section 5 sends no input until (a) the investor decision proposed in section 7 is recorded by the CEO and (b) `security-reviewer` (independent, opus/high) signs off; then the user runs it on their own PC (rule 8, procedure E-BG in `docs/phase0-recon.md` 4d). Safety-relevant: never delegated to Codex.
 
 Goal (investor request): the user keeps using the PC while the AI plays or is tested, like an embedded browser that receives clicks without taking focus.
 
@@ -121,7 +121,7 @@ What the probe cannot know: which slot the GAME has loaded (E7 is open); it trus
 
 Tests (Linux, mock poster and witness): the three message numbers; point packing and range; permit range and client checks; hover = one message, click = move/down/up in order with the button flag; expiry (TTL boundary, clock backwards); every refusal posts nothing before the first message; refusal before the down leaves no button; the up is posted although the world changes after the down; failed move/down/up reporting; a panic during the hold and a poster panic on the up both end with a release; single use by construction (permit consumed, `compile_fail` doctest for the constructor); in dd-app: argument validation, `profile_1` only, allowed targets are verified registry entries, point/region mapping, frame diffs (identical, local change, small noise, mismatched frames), verdict cases, every blocker by name, the prior-hover rule (pid, start time, age, step, `sent`), JSON validity. CI guards (`.github/workflows/ci.yml`): the posting API only in `crates/dd-ui/src/win32/bgpost.rs` (and the old `act_msg.ps1`), exactly one call there with the caller's `msg`, no key/char/activation constants in that file, `bgpost`/`Win32Poster`/`bgmsg`/`bgprobe_win` named only in the listed files; every other forbidden API stays forbidden everywhere.
 
-## 6. Unverified, only the user's PC can tell (E-BG, `docs/phase0-recon.md` 4c)
+## 6. Unverified, only the user's PC can tell (E-BG, `docs/phase0-recon.md` 4d)
 
 M-BG-0 class name and engine; M-BG-1 hover at the posted point while the game is covered, on a second monitor, on another virtual desktop; M-BG-2 the real cursor parked elsewhere (does the game use the posted point or the real cursor); M-BG-3 click on the popup close X; M-BG-4 noise floor (does the game keep animating and does PrintWindow return live frames while covered / cloaked / minimized); M-BG-5 the real mouse during the hold (misrouting); M-BG-6 125 %/150 % scaling and borderless/fullscreen (outside this probe's scope today).
 
