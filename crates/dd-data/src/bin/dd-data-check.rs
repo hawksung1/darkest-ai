@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use dd_data::econ::EconTables;
 use dd_data::{
     LoadOptions, ProbeOptions, SummaryOptions, default_install_dir, load_dir_with, probe,
 };
@@ -17,6 +18,7 @@ use dd_data::{
 const USAGE: &str = "\
 usage: dd-data-check [--strict] [--deny-unknown] [--max N] [INSTALL_DIR]
        dd-data-check --probe [--summary-only] [--max N] [INSTALL_DIR]
+       dd-data-check --econ [--max N] [INSTALL_DIR]
 
 Loads the Darkest Dungeon 1 data files under INSTALL_DIR and prints a summary.
 INSTALL_DIR defaults to $DD_GAME_DIR, else the install found by Steam detection.
@@ -29,6 +31,10 @@ INSTALL_DIR defaults to $DD_GAME_DIR, else the install found by Steam detection.
                    parsed values, a PASS/UNKNOWN verdict per guess, then a compact redacted
                    PASTE-BACK SUMMARY (no names, ids or paths) to send back
   --summary-only   with --probe, print only the paste-back summary
+  --econ           census of the economy data (curios, traps, obstacles, loot, upgrades,
+                   quests, provisions, inventory): per file and table the record count and the
+                   key NAMES with counts (never values), the rows the tolerant loader typed,
+                   and the files it could not read. Paste the output back to fix the key aliases
   -h, --help       this text";
 
 fn main() -> ExitCode {
@@ -37,6 +43,7 @@ fn main() -> ExitCode {
     let mut path: Option<PathBuf> = None;
     let mut probe_mode = false;
     let mut summary_only = false;
+    let mut econ_mode = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_string_lossy().as_ref() {
@@ -47,6 +54,7 @@ fn main() -> ExitCode {
             "--strict" => opts.strict = true,
             "--probe" => probe_mode = true,
             "--summary-only" => summary_only = true,
+            "--econ" => econ_mode = true,
             "--deny-unknown" => opts.deny_unknown = true,
             "--max" => match args
                 .next()
@@ -79,6 +87,26 @@ fn main() -> ExitCode {
         eprintln!("Darkest Dungeon was not found: pass INSTALL_DIR or set DD_GAME_DIR\n{USAGE}");
         return ExitCode::from(2);
     };
+    if econ_mode {
+        if probe_mode || summary_only {
+            eprintln!("--econ cannot be combined with --probe or --summary-only\n{USAGE}");
+            return ExitCode::from(2);
+        }
+        let t = EconTables::load(&path);
+        println!(
+            "economy tables: curios {} hazards {} loot {} upgrades {} quest_rules {} provisions {} | issues {} | unreadable files {}",
+            t.curios.len(),
+            t.hazards.len(),
+            t.loot.len(),
+            t.upgrades.len(),
+            t.quest_rules.len(),
+            t.provisions.len(),
+            t.issues.len(),
+            t.census.unreadable.len()
+        );
+        print!("{}", t.census.render(summary.max_items.max(40)));
+        return ExitCode::SUCCESS;
+    }
     if probe_mode {
         return match load_dir_with(&path, &LoadOptions::default()) {
             Ok(data) => {

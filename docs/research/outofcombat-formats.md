@@ -22,3 +22,7 @@ Date: 2026-12-13. Docs only about formats: no game file or game text is in this 
 
 - No typed curio/trap/quest/town structs: they need a measured schema first. Next step: a read-only schema scan on the user's install (format and counts only, like `trinket-format.md`), then typed readers on top of these tables.
 - Not wired into `load_dir` or `dd-data-check`, and no consumer (dd-sim, dd-brain) uses it.
+
+## Update 2026-12-15 (`feature/live-readers`)
+- `.csv` files are now read generically (header row, delimiter `,` `;` or tab, quotes), as one table `rows`: the install holds 16 `.csv` files whose directory was never recorded [guess that they are data tables]. Other extensions stay unreadable.
+- Typed, tolerant tables on top: `dd_data::econ::EconTables` (curios, hazards, loot, upgrades, quest rules, provisions, dungeon files classified by file name). Key names are alias guesses; `dd-data-check --econ` prints a key-name census to settle them. Details and the confirmed-vs-guess split: `install-data-economy-schema.md`.

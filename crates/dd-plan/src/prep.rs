@@ -665,6 +665,18 @@ pub fn plan(
             Some(QuestBlock::Unread(n)) => Some(n),
             _ => None,
         });
+        // No quest field was unread: a hero left out for an unread field
+        // (level, stress, class...) is still the named reason the party
+        // cannot be chosen (rule 3), not an anonymous "no legal action".
+        let unread = unread.or_else(|| {
+            quests_out
+                .iter()
+                .flat_map(|a| &a.excluded)
+                .find_map(|(_, e)| match e {
+                    HeroExclusion::Unread(n) => Some(*n),
+                    _ => None,
+                })
+        });
         return Err(unread.map_or(Unresolved::NoLegalAction, Unresolved::MissingInput));
     }
     // Stable sort: equal means keep enumeration order.
@@ -996,6 +1008,19 @@ mod tests {
         assert_eq!(
             run(&w, &i, &legal_for(&i)).unwrap_err(),
             Unresolved::NoLegalAction
+        );
+    }
+
+    #[test]
+    fn nobody_eligible_because_of_an_unread_field_names_the_field() {
+        let mut i = base_input();
+        for h in &mut i.heroes {
+            h.level = None;
+        }
+        let w = world(2000, 5, &["q1"]);
+        assert_eq!(
+            run(&w, &i, &legal_for(&i)).unwrap_err(),
+            Unresolved::MissingInput("hero.level")
         );
     }
 
