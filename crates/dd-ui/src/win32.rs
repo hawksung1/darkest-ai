@@ -10,7 +10,8 @@
 //!   sends mouse input to the window below), `WM_NCHITTEST` -> `HTTRANSPARENT`;
 //! - no input injection, hooks, hotkeys or cursor changes in this module
 //!   (the safety hook and stop hotkeys live in [`safety`], which sends no
-//!   input either);
+//!   input either; the diagnostic window-message poster lives in [`bgpost`]
+//!   and is reachable only through a hardware-confirmed permit);
 //! - not in the taskbar or Alt+Tab (`WS_EX_TOOLWINDOW`);
 //! - hidden while the followed game is not in the foreground, invisible,
 //!   cloaked or minimized (review M-6), and re-raised to topmost when the
@@ -23,6 +24,7 @@
 //! Unverified on real hardware (no Windows build in the sandbox): runs only
 //! in CI `windows-latest` (compile) and on the user's PC (behaviour).
 
+pub mod bgpost;
 pub mod safety;
 
 use std::ffi::c_void;
@@ -32,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{
-    GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+    GetLastError, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
@@ -42,7 +44,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject,
     GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST,
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow, ReleaseDC, SRCCOPY,
-    SelectObject,
+    ScreenToClient, SelectObject,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
@@ -53,13 +55,14 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, FindWindowW,
-    GWL_STYLE, GetClientRect, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongW,
-    GetWindowRect, GetWindowThreadProcessId, HTTRANSPARENT, HWND_TOPMOST, IsIconic, IsWindow,
-    IsWindowVisible, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity,
+    GWL_STYLE, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowDisplayAffinity,
+    GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, HTTRANSPARENT, HWND_TOPMOST, IsIconic,
+    IsWindow, IsWindowVisible, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity,
     SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow,
     WDA_EXCLUDEFROMCAPTURE, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_QUIT, WNDCLASSEXW, WS_CAPTION,
     WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WindowFromPoint,
 };
 
 use crate::display::{
@@ -217,6 +220,16 @@ impl GameWindow {
         process_image(pid)
     }
 
+    /// The window class name (read-only; e.g. `SDL_app` for an SDL window).
+    /// `None` when it cannot be read.
+    pub fn class_name(self) -> Option<String> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+        let mut buf = [0u16; 256];
+        // SAFETY: the buffer is valid for 256 u16s; the call only reads.
+        let n = unsafe { GetClassNameW(self.hwnd(), buf.as_mut_ptr(), buf.len() as i32) };
+        (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize]))
+    }
+
     /// The window's process identity: its id and creation time (unix ms),
     /// so a restarted game or a reused id is never taken for the same
     /// process. `None` when it cannot be read.
@@ -340,6 +353,103 @@ impl GameWindow {
                 },
             })
         }
+    }
+}
+
+/// Where the real mouse cursor is relative to the game window (read-only;
+/// the cursor is never moved).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CursorFacts {
+    /// Screen position.
+    pub screen: (i32, i32),
+    /// Position in the window's client coordinates.
+    pub client: (i32, i32),
+    /// Inside the client rectangle.
+    pub in_client: bool,
+    /// The window under the cursor belongs to the game's process.
+    pub over_game_process: bool,
+}
+
+impl GameWindow {
+    /// The real cursor relative to this window; `None` when it cannot be
+    /// read (callers treat that as "over the game", fail closed).
+    pub fn cursor_facts(self) -> Option<CursorFacts> {
+        let h = self.hwnd();
+        // SAFETY: read-only queries with valid out-params.
+        unsafe {
+            if IsWindow(h) == 0 {
+                return None;
+            }
+            let mut p: POINT = std::mem::zeroed();
+            if GetCursorPos(&mut p) == 0 {
+                return None;
+            }
+            let mut c = p;
+            if ScreenToClient(h, &mut c) == 0 {
+                return None;
+            }
+            let mut cr: RECT = std::mem::zeroed();
+            if GetClientRect(h, &mut cr) == 0 {
+                return None;
+            }
+            let in_client = c.x >= cr.left && c.x < cr.right && c.y >= cr.top && c.y < cr.bottom;
+            let under = WindowFromPoint(p);
+            let pid = window_pid(h);
+            let over_game_process = !under.is_null() && pid != 0 && window_pid(under) == pid;
+            Some(CursorFacts {
+                screen: (p.x, p.y),
+                client: (c.x, c.y),
+                in_client,
+                over_game_process,
+            })
+        }
+    }
+}
+
+/// Whether the system reports a foreground window at all (it reports none
+/// for a moment while windows switch); callers refuse when it does not.
+pub fn foreground_window_present() -> bool {
+    // SAFETY: read-only query.
+    unsafe { !GetForegroundWindow().is_null() }
+}
+
+/// Name of the session-local mutex that marks a running F10 listener.
+const F10_LISTENER_MUTEX: &str = "Local\\dd-advisor-f10-listener";
+
+/// Held by a process that listens for the user's F10 (dd-advisor's overlay
+/// and `dd-bgprobe`), so that two listeners never run at once: one F10 press
+/// must not mean two things.
+#[derive(Debug)]
+pub struct ListenerMark(HANDLE);
+
+impl ListenerMark {
+    /// Creates the mark. `None` when another process already holds it or it
+    /// cannot be created (callers then run without an F10 listener: fail
+    /// closed). Creating and testing for an existing mark is one call, so two
+    /// processes starting together cannot both get it.
+    pub fn create() -> Option<ListenerMark> {
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        const ERROR_ALREADY_EXISTS: u32 = 183;
+        let n = wide(F10_LISTENER_MUTEX);
+        // SAFETY: NUL-terminated name; the handle is closed in Drop or below.
+        unsafe {
+            let h = CreateMutexW(null(), 0, n.as_ptr());
+            if h.is_null() {
+                return None;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                windows_sys::Win32::Foundation::CloseHandle(h);
+                return None;
+            }
+            Some(ListenerMark(h))
+        }
+    }
+}
+
+impl Drop for ListenerMark {
+    fn drop(&mut self) {
+        // SAFETY: closes the handle created in `create`.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
     }
 }
 

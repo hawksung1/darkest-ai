@@ -5,9 +5,14 @@
 //! shows the bitmap over the game. Design: `docs/design/dd-hud.md`.
 //!
 //! Every user-visible string is a catalog key ([`i18n`]); English is the
-//! source catalog. Nothing in this crate reads the screen or sends input.
+//! source catalog. Nothing in this crate reads the screen or sends input,
+//! with one diagnostic exception: [`bgmsg`] (core) and `win32::bgpost` (the
+//! one OS call) can queue ONE hover or click as window messages for
+//! `dd-advisor bg-probe` (docs/design/background-input.md; hardware-confirmed,
+//! single use, never wired into the gate or dd-act).
 
 pub mod anchors;
+pub mod bgmsg;
 pub mod clickables;
 pub mod control;
 pub mod display;
