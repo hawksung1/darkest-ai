@@ -28,6 +28,19 @@ Short record of the independent review rounds of the dd-app wiring of `dd-act` (
 | A-e | `act_live` derived from the controller's existence | derived from `--act` for the whole process lifetime |
 | G15 | type-alias / function-pointer re-exports of `dd_act` | guard added, mutated red |
 
+## Round 3 (head 8d1fad8): GO-with-fixes
+| ID | Finding | Fix |
+|---|---|---|
+| B-1 | Windows CI red: `CheckLike` is a prefix match, two F1 expectations were middle fragments | expectations changed to the strings' prefixes (`the running dd-advisor is not`, `the heartbeat names no advisor`); every other F1 expectation re-read against `Test-SingleAdvisor` |
+| A1 | mutant M11 (open first-click verdict published open under `--act`) survived | test `an_open_first_click_verdict_is_published_closed_while_act_is_live` |
+| A2 | renamed `dd-act` dependency (`act = { package = "dd-act" }`) hides the crate path from the name greps | CI guard requires `rename == null` for every `dd-act` dependency; probed red |
+| A3 | G15 is a name grep | design 12.2 says so (partial, backed by review) |
+| A4 | no PC step for a second advisor | W6b added (renamed exe evades the name listing; noted) |
+| A5 | `walk.ps1` could be wired standalone | design 12.4: only through the `Heartbeat` of `act2.ps1` |
+| A6 | plan and F10 grant fields published under `act_live` | `walk_best`, `walk_plan_pct`, `walk_target` and the F10 grant/key/press fields null, `f10_enabled:false`; tests; gates unchanged |
+| A7 | doc said the window procedure returns FALSE | design: window procedure returns 1, console handler FALSE |
+| A8 | "every click needs F9" read as true for `--act-auto` | design 12.3 says `--act` only |
+
 ## Still open (decisions, not code)
 - A1 / F2: which run-gate option the CEO records (design 12.8), and the investor's go before any live click.
 - Everything in `docs/phase0-recon.md` W1-W8 (W3a-c, W6) is unverified until run on the user's PC.

@@ -138,6 +138,13 @@ jobs:
           if [ "$deps" != "dd-app" ]; then
             echo "::error::dd-act must be a dependency of dd-app only (found: $deps)"; bad=1
           fi
+          # ... and under its own name: a renamed dependency (`act = { package =
+          # "dd-act" }`) makes the crate path `act::`, which no name grep sees
+          # (re-review A2 of PR #86).
+          renamed=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; m=json.load(sys.stdin); print(" ".join(sorted(p["name"]+":"+str(d.get("rename")) for p in m["packages"] for d in p["dependencies"] if d["name"]=="dd-act" and d.get("rename") is not None)))')
+          if [ -n "$renamed" ]; then
+            echo "::error::dd-act dependency renamed (found: $renamed)"; bad=1
+          fi
           if git grep -nE "^dd-act[[:space:]]*=" -- Cargo.toml; then
             echo "::error::dd-act listed in [workspace.dependencies]"; bad=1
           fi

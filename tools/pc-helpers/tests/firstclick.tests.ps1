@@ -163,8 +163,8 @@ Check "one advisor: the heartbeat's own process" (Test-SingleAdvisor @(4242) 424
 CheckLike "one advisor: none running" (Test-SingleAdvisor @() 4242) "expected exactly one"
 CheckLike "one advisor: a second advisor" (Test-SingleAdvisor @(4242, 5) 4242) "expected exactly one"
 CheckLike "one advisor: a second advisor, even when the first is the heartbeat's" (Test-SingleAdvisor @(5, 4242) 4242) "expected exactly one"
-CheckLike "one advisor: another process than the heartbeat names" (Test-SingleAdvisor @(5) 4242) "not the process the heartbeat names"
-CheckLike "one advisor: no pid in the heartbeat" (Test-SingleAdvisor @(4242) $null) "names no advisor"
+CheckLike "one advisor: another process than the heartbeat names" (Test-SingleAdvisor @(5) 4242) "the running dd-advisor is not"
+CheckLike "one advisor: no pid in the heartbeat" (Test-SingleAdvisor @(4242) $null) "the heartbeat names no advisor"
 CheckLike "one advisor: null ids count as none" (Test-SingleAdvisor @($null) 4242) "expected exactly one"
 # The checks of act2.ps1 and act_msg.ps1 cannot run on CI (game window), so
 # pin by source that each Heartbeat calls Test-ActLive (and fails on it)

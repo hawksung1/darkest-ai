@@ -344,7 +344,11 @@ impl WalkState {
         heartbeat_fields(
             &blockers,
             self,
-            target.map(|k| (k.name, k.cx as i32, k.cy as i32, k.verified)),
+            // Published plan facts a helper could read as a target: null
+            // under act_live (the blockers above were computed with them).
+            target
+                .filter(|_| !c.act_live)
+                .map(|k| (k.name, k.cx as i32, k.cy as i32, k.verified)),
             if self.view && c.screen_is_dungeon && !c.act_live {
                 DrawnBox {
                     ms: badge_ms,
@@ -355,8 +359,8 @@ impl WalkState {
             } else {
                 DrawnBox::default()
             },
-            plan_pct,
-            best.map(|b| b.name.as_str()),
+            plan_pct.filter(|_| !c.act_live),
+            best.filter(|_| !c.act_live).map(|b| b.name.as_str()),
         )
     }
 }
@@ -1120,7 +1124,15 @@ mod tests {
             "the control case shows the badge"
         );
         assert!(off["walk_badge_ms"].as_u64().unwrap() >= 2_000);
+        // the control case publishes the plan (best area, number, target)
+        for k in ["walk_best", "walk_plan_pct", "walk_target"] {
+            assert!(!off[k].is_null(), "{k} missing in the control: {off}");
+        }
         let on = json(ctx(true));
+        // review A6: the published plan facts are null under act_live
+        for k in ["walk_best", "walk_plan_pct", "walk_target"] {
+            assert!(on[k].is_null(), "{k} published under act_live: {on}");
+        }
         assert_eq!(on["walk_step_ok"], false);
         assert!(on["walk_blockers"].to_string().contains("act_live"), "{on}");
         for k in [

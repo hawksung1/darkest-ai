@@ -2329,19 +2329,24 @@ impl Session {
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        let g = self.start.grant();
+        // Under --act (re-review A6 of PR #86) the helpers stand down, and the
+        // published F10 grant, key and press times are null and the listener
+        // reads as off: nothing a helper could mistake for a usable grant.
+        // The advisor's own state (and the Actuator's run gate) is unchanged.
+        let act_live = self.act_live();
+        let g = self.start.grant().filter(|_| !act_live);
         let num = |v: Option<u128>| v.map_or("null".to_string(), |v| v.to_string());
         format!(
             ",\"f10_enabled\":{},\"f10_grant_kind\":{},\"f10_press_ms\":{},\"f10_grant_expires_ms\":{},\"f10_quiet_since_ms\":{},\"f10_last_key_ms\":{},\"f10_last_press_ms\":{},\"f10_stable\":{},\"f10_blockers\":[{}],\"f10_last_refusal\":[{}],\"first_click_needs_f10\":{},\"f10_popup_latched\":{}",
-            self.f10_listening,
+            self.f10_listening && !act_live,
             g.map_or("null".into(), |g| format!("\"{}\"", g.kind.name())),
             num(g.map(|g| g.press_ms)),
             num(g.map(dd_app::start::Grant::expires_ms)),
             // A live grant means every other slot was verified quiet since
             // the game process start at this heartbeat (names and times).
             num(g.and_then(|g| g.identity()).map(|(_, c)| u128::from(c))),
-            num(self.start.last_key_ms()),
-            num(self.start.last_press_ms()),
+            num(self.start.last_key_ms().filter(|_| !act_live)),
+            num(self.start.last_press_ms().filter(|_| !act_live)),
             self.start.stable(),
             list(self.start.blockers()),
             list(self.start.last_refusal()),
@@ -4025,8 +4030,11 @@ mod tests {
         let hb = f10_beat(&mut s, &dir, &w);
         // the gates are open (the controller keeps the real verdict) ...
         assert!(s.popup_verdict.is_some(), "{hb}");
-        assert_eq!(hb["f10_grant_kind"], "popup");
+        assert!(s.start.grant().is_some(), "the internal grant stays: {hb}");
         // ... but the heartbeat the PC helpers read says they must not click
+        // and publishes no grant (review A6 of the PR #86 re-review)
+        assert!(hb["f10_grant_kind"].is_null(), "{hb}");
+        assert!(hb["f10_press_ms"].is_null(), "{hb}");
         assert_eq!(hb["popup_dismiss_ok"], false, "{hb}");
         assert_eq!(hb["first_click_ok"], false, "{hb}");
         assert!(
@@ -4322,6 +4330,48 @@ mod tests {
         assert_eq!(hb["first_click_ok"], true, "{hb}");
         cleanup(&dir, &w);
         cleanup(&dir2, &w2);
+    }
+
+    /// Review A1 of the PR #86 re-review: with every D-064 gate open and the
+    /// F10 press given, the first-click verdict is open for the Actuator's own
+    /// run gate, but the heartbeat the PC helpers read says closed (act_live
+    /// blocker): two clickers never act (kills the unmasked-verdict mutant).
+    #[test]
+    fn an_open_first_click_verdict_is_published_closed_while_act_is_live() {
+        let (mut s, dir, w) = combat_world("f10act");
+        s.act_requested_live = true;
+        let mut hb = serde_json::Value::Null;
+        for _ in 0..6 {
+            hb = combat_beat(&mut s, &dir, &w, true);
+        }
+        s.f10_press(&dd_ui::control::StartPress::for_test(Instant::now()));
+        let hb2 = combat_beat(&mut s, &dir, &w, true);
+        // the Actuator's own gate keeps the real verdict ...
+        assert!(
+            s.first_click_verdict.is_some_and(|(ok, _)| ok),
+            "internal verdict open: {hb2}"
+        );
+        // ... the published one is closed, with the stand-down blocker
+        assert_eq!(hb2["act_live"], true, "{hb2}");
+        assert_eq!(hb2["first_click_ok"], false, "{hb2}");
+        assert!(
+            hb2["first_click_blockers"].to_string().contains("act_live"),
+            "{hb2}"
+        );
+        assert_eq!(hb["first_click_ok"], false);
+        // review A6: no grant a helper could read (the same press gives a
+        // "combat" grant in the test above, without --act)
+        for k in [
+            "f10_grant_kind",
+            "f10_press_ms",
+            "f10_grant_expires_ms",
+            "f10_quiet_since_ms",
+            "f10_last_press_ms",
+        ] {
+            assert!(hb2[k].is_null(), "{k}: {hb2}");
+        }
+        assert_eq!(hb2["f10_enabled"], false, "{hb2}");
+        cleanup(&dir, &w);
     }
 
     #[test]
