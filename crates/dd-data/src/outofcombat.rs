@@ -17,6 +17,14 @@
 //!   (or the first token of that field in `.darkest`); the key used is kept
 //!   in [`OocRecord::id_key`]. A record with none is **unresolved**: it is
 //!   kept with its index and fields, never given a made-up id.
+//! - `*.csv` (**guess**: the install holds 16 `.csv` files whose directory is
+//!   not recorded; see `docs/research/install-data-economy-schema.md`): the
+//!   first non-empty line is the header, the delimiter is the most frequent of
+//!   `,` `;` tab in it, `"` quotes with `""` as an escaped quote, and each row
+//!   becomes an [`OocRecord`] in one table named `rows` whose fields are the
+//!   header names (trimmed) with the cell text as a JSON string. A row whose
+//!   cell count differs from the header's is kept with
+//!   [`OocRecord::problem`] set.
 //! - Files that cannot be read or have an unsupported extension are listed in
 //!   [`OutOfCombat::unreadable`], never silently dropped.
 //!
@@ -268,11 +276,14 @@ pub fn load_out_of_combat(root: impl AsRef<Path>) -> OutOfCombat {
             read_text(&root.join(&rel), &mut diag).map(|t| parse_json_file(&t, &mut diag))
         } else if name.ends_with(".darkest") {
             read_text(&root.join(&rel), &mut diag).map(|t| parse_darkest_file(&t, &mut diag))
+        } else if name.ends_with(".csv") {
+            read_text(&root.join(&rel), &mut diag).map(|t| parse_csv_file(&t, &mut diag))
         } else {
             out.unreadable.push(UnreadableFile {
                 rel,
                 domain,
-                reason: "unsupported file extension (only .json and .darkest are read)".into(),
+                reason: "unsupported file extension (only .json, .darkest and .csv are read)"
+                    .into(),
             });
             continue;
         };
@@ -426,6 +437,117 @@ fn parse_json_file(text: &str, diag: &mut Diagnostics) -> Option<Parsed> {
     }
 }
 
+/// Splits CSV text into rows of cells. Quoted cells may hold the delimiter,
+/// line breaks and `""`. Returns `None` for an unterminated quote.
+fn csv_rows(text: &str, delim: char) -> Option<Vec<Vec<String>>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut cell_started = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if quoted {
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cell.push('"');
+                } else {
+                    quoted = false;
+                }
+            } else {
+                cell.push(c);
+            }
+            continue;
+        }
+        match c {
+            '"' if !cell_started => {
+                quoted = true;
+                cell_started = true;
+            }
+            c if c == delim => {
+                row.push(std::mem::take(&mut cell));
+                cell_started = false;
+            }
+            '\r' => {}
+            '\n' => {
+                row.push(std::mem::take(&mut cell));
+                cell_started = false;
+                rows.push(std::mem::take(&mut row));
+            }
+            c => {
+                cell.push(c);
+                cell_started = true;
+            }
+        }
+    }
+    if quoted {
+        return None;
+    }
+    if cell_started || !cell.is_empty() || !row.is_empty() {
+        row.push(cell);
+        rows.push(row);
+    }
+    Some(rows)
+}
+
+fn parse_csv_file(text: &str, diag: &mut Diagnostics) -> Option<Parsed> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let header_line = text.lines().find(|l| !l.trim().is_empty())?;
+    let delim = [',', ';', '\t']
+        .into_iter()
+        .max_by_key(|d| header_line.matches(*d).count())
+        .filter(|d| header_line.contains(*d))
+        .unwrap_or(',');
+    let Some(rows) = csv_rows(text, delim) else {
+        diag.error(
+            IssueCode::UnterminatedString,
+            None,
+            "a quoted CSV cell is not closed".to_owned(),
+        );
+        return None;
+    };
+    let mut rows = rows
+        .into_iter()
+        .filter(|r| !(r.len() == 1 && r[0].trim().is_empty()));
+    let header: Vec<String> = rows.next()?.iter().map(|h| h.trim().to_owned()).collect();
+    let mut table = OocTable {
+        key: "rows".to_owned(),
+        records: Vec::new(),
+    };
+    for (index, cells) in rows.enumerate() {
+        let mut fields = JsonMap::new();
+        for (h, c) in header.iter().zip(&cells) {
+            if !h.is_empty() {
+                fields.insert(h.clone(), Json::String(c.trim().to_owned()));
+            }
+        }
+        let mut r = OocRecord {
+            index,
+            fields,
+            problem: (cells.len() != header.len()).then(|| {
+                format!(
+                    "row has {} cells, the header has {}",
+                    cells.len(),
+                    header.len()
+                )
+            }),
+            ..OocRecord::default()
+        };
+        for k in ID_KEYS {
+            if let Some(Json::String(v)) = r.fields.get(*k)
+                && !v.is_empty()
+            {
+                r.id = Some(v.clone());
+                r.id_key = Some(k);
+                break;
+            }
+        }
+        table.records.push(r);
+    }
+    Some((vec![table], JsonMap::new()))
+}
+
 fn parse_darkest_file(text: &str, diag: &mut Diagnostics) -> Option<Parsed> {
     let raw = lex(text, diag);
     let mut tables: Vec<OocTable> = Vec::new();
@@ -543,7 +665,7 @@ mod tests {
             r#"[{"id":"t"}]"#,
         );
         put(&root, "loot/l.json", "{ broken");
-        put(&root, "upgrades/u.csv", "a,b");
+        put(&root, "upgrades/u.xml", "<a/>");
         put(
             &root,
             "inventory/i.json",
@@ -570,6 +692,46 @@ mod tests {
         assert!(o.find(OocDomain::Curios, "zzz").is_none());
         assert!(o.report.error_count() >= 1);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn csv_header_delimiter_quotes_and_ragged_rows() {
+        let mut d = Diagnostics::new();
+        let (tables, _) = parse_csv_file(
+            "\u{feff}id;Result Type;chance\r\nsyn_a;\"loot; big\";25%\r\n\r\nsyn_b;x\nsyn_c;\"say \"\"hi\"\"\";1\n",
+            &mut d,
+        )
+        .unwrap();
+        let r = &tables[0].records;
+        assert_eq!(tables[0].key, "rows");
+        assert_eq!(r.len(), 3, "the blank line is skipped");
+        assert_eq!(r[0].id.as_deref(), Some("syn_a"));
+        assert_eq!(r[0].fields["Result Type"], "loot; big");
+        assert_eq!(r[0].fields["chance"], "25%");
+        assert!(r[0].problem.is_none());
+        assert!(r[1].problem.as_deref().unwrap().contains("2 cells"));
+        assert_eq!(r[1].fields["id"], "syn_b");
+        assert_eq!(r[2].fields["Result Type"], "say \"hi\"");
+    }
+
+    #[test]
+    fn csv_tab_and_comma_delimiters_and_garbage() {
+        let mut d = Diagnostics::new();
+        let (t, _) = parse_csv_file("name\tprice\nx\t5\n", &mut d).unwrap();
+        assert_eq!(t[0].records[0].id_key, Some("name"));
+        let (t, _) = parse_csv_file("a,b\n1,2", &mut d).unwrap();
+        assert_eq!(t[0].records[0].fields["b"], "2");
+        // Header only: a readable file with no rows. Empty: not a table.
+        assert!(
+            parse_csv_file("a,b\n", &mut d).unwrap().0[0]
+                .records
+                .is_empty()
+        );
+        assert!(parse_csv_file("\n\n", &mut d).is_none());
+        // Unterminated quote is an error, not a panic or a guessed row.
+        let mut d = Diagnostics::new();
+        assert!(parse_csv_file("a,b\n\"x,2\n", &mut d).is_none());
+        assert_eq!(d.issues.len(), 1);
     }
 
     #[test]
