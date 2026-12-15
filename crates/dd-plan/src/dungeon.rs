@@ -1051,6 +1051,18 @@ fn walk_candidates(
     });
     let need = c.health.as_ref().ok().map(|h| h.need);
     let severe = retreat_trigger(c).is_some();
+    if need.is_none() {
+        skip(
+            skipped,
+            "walk:rest",
+            Unresolved::Pending("rest term omitted: health unread"),
+        );
+    }
+    // The opt-in marker also needs the retreat triggers decidable and clear:
+    // no active trigger, no unread torch stack or pack behind a dark torch,
+    // and torch and food themselves read.
+    let retreat_clear =
+        !severe && light_unknown(c).is_none() && c.world.torch.is_some() && c.world.food.is_some();
     let to_boss = Some(target.id) == final_id;
     for (k, (cost, a)) in cands.iter().enumerate() {
         let mut t = [0.0; N_TERMS];
@@ -1063,7 +1075,10 @@ fn walk_candidates(
             };
         // The rest term is the same for every walk, so leaving it out when
         // the health is unread changes no walk ranking; it is not a guessed
-        // value (no default need is assumed).
+        // value (no default need is assumed). Against the non-walk
+        // candidates an omitted term equals need = 0 (no rest pressure on the
+        // walks); the skipped list says so ("rest term omitted: health
+        // unread").
         if let Some(n) = need {
             t[REST] = -n;
         }
@@ -1072,6 +1087,7 @@ fn walk_candidates(
             t[LIGHT] = -(1.0 - f64::from(torch) / 100.0);
         }
         let regular = c.health.is_ok()
+            && retreat_clear
             && props_clear
             && final_known
             && a.trap_present == Some(false)
