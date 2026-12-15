@@ -467,7 +467,7 @@ fn load_png(path: &Path) -> Result<Shot, String> {
     let pm = dd_ui::Pixmap::decode_png(&bytes)
         .map_err(|_| format!("{}: not a readable PNG", path.display()))?;
     let rgba = pm.data().to_vec();
-    if rgba.chunks_exact(4).any(|p| p[3] != 255) {
+    if rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
         return Err(format!(
             "{}: has transparent pixels; save an opaque screenshot of the client area",
             path.display()

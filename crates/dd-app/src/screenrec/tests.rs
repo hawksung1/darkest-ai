@@ -149,7 +149,7 @@ fn the_same_probes_read_a_scaled_frame() {
 fn bgra_frames_read_like_rgba() {
     let b = built();
     let mut px = synth(1280, 720, 1, 5, 3);
-    for p in px.chunks_exact_mut(4) {
+    for p in px.as_chunks_mut::<4>().0.iter_mut() {
         p.swap(0, 2);
     }
     let f = Frame {
