@@ -20,6 +20,13 @@ path = "src/main.rs"
 name = "dd-hud-demo"
 path = "src/bin/dd-hud-demo.rs"
 
+# D-0xx (proposed): the background-input diagnostic is its OWN executable, not
+# part of dd-advisor.exe and not in the release zip (CI artifact only, like
+# dd-memscan). Windows only; docs/design/background-input.md.
+[[bin]]
+name = "dd-bgprobe"
+path = "src/bin/dd-bgprobe.rs"
+
 [features]
 # Type-check the Windows-only demo path on another OS (check/clippy only;
 # never link with it off Windows). See dd-ui's feature of the same name.

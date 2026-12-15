@@ -18,7 +18,7 @@
 
 use std::path::PathBuf;
 
-use dd_ui::bgmsg::ProbeStep;
+use dd_ui::bgmsg::{ProbeStep, Refusal};
 use dd_ui::clickables::{Clickable, ScreenContext, registry};
 
 use crate::screen::{Context, PopupButton};
@@ -48,61 +48,42 @@ pub const MIN_MEAN_ABS: f64 = 0.5;
 pub const NOISE_MULT: f64 = 4.0;
 pub const NOISE_MAX_FRAC: f64 = 0.25;
 
-/// A harmless clickable the click step may press: registry name and the
-/// screen it is valid on.
+/// A harmless clickable the click step may press: registry name and what the
+/// screen reader must say before anything is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Target {
     pub name: &'static str,
-    /// The registry context to look the position up in.
-    pub registry: RegistryContext,
     /// What the screen reader must say before anything is sent.
     pub screen: Context,
     /// For popups: the single button the reader must see.
     pub popup_button: Option<PopupButton>,
 }
 
-/// Local copy of the registry context choice (the registry type is not
-/// `Eq`-friendly for const tables here).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegistryContext {
-    Popup,
-    Combat,
-}
-
-/// The two targets the probe knows. Both are `ui` effects in
-/// `docs/design/dd-act.md` section 6 (a tutorial popup's close X, and a hero
-/// portrait in combat when no skill is selected). Harmlessness of the second
-/// is [unverified]; the first is the preferred one.
-pub const TARGETS: [Target; 2] = [
-    Target {
-        name: "popup_dismiss_close",
-        registry: RegistryContext::Popup,
-        screen: Context::Popup,
-        popup_button: Some(PopupButton::Close),
-    },
-    Target {
-        name: "hero_1",
-        registry: RegistryContext::Combat,
-        screen: Context::Combat,
-        popup_button: None,
-    },
-];
+/// The one target the probe knows: the close X of the measured tutorial
+/// popup (`ui` effect in `docs/design/dd-act.md` section 6; D-073). Security
+/// review B4 dropped the combat hero portrait: its harmlessness is
+/// unverified.
+pub const TARGETS: [Target; 1] = [Target {
+    name: "popup_dismiss_close",
+    screen: Context::Popup,
+    popup_button: Some(PopupButton::Close),
+}];
 
 /// Looks a target up by name.
 pub fn target(name: &str) -> Option<Target> {
     TARGETS.iter().copied().find(|t| t.name == name)
 }
 
+/// The verified entry called `name` in a registry list (`None` when the
+/// entry is absent or not verified).
+pub fn pick_verified(list: Vec<Clickable>, name: &str) -> Option<Clickable> {
+    list.into_iter().find(|c| c.name == name && c.verified)
+}
+
 /// The verified registry entry of a target (`None` = not verified or gone:
 /// then nothing is sent).
 pub fn registry_entry(t: &Target) -> Option<Clickable> {
-    let ctx = match t.registry {
-        RegistryContext::Popup => ScreenContext::Popup,
-        RegistryContext::Combat => ScreenContext::Combat,
-    };
-    registry(ctx)
-        .into_iter()
-        .find(|c| c.name == t.name && c.verified)
+    pick_verified(registry(ScreenContext::Popup), t.name)
 }
 
 /// Parsed command line of `dd-advisor bg-probe`.
@@ -121,9 +102,9 @@ pub struct Args {
 }
 
 /// The usage text.
-pub const USAGE: &str = "usage: dd-advisor bg-probe --save-dir DIR --step hover|click (--target NAME | --at X,Y) [options]
+pub const USAGE: &str = "usage: dd-bgprobe --save-dir DIR --step hover|click (--target NAME | --at X,Y) [options]
 
-Diagnostic (Windows, default off): sends ONE hover (or, after a hover that
+Diagnostic (Windows only; its own executable, not part of dd-advisor): sends ONE hover (or, after a hover that
 visibly worked, ONE click) to the game window as window messages while the
 game is NOT in front, then compares window captures (numbers only, no image
 is stored). Needs the user's own hardware F10 press for each step, the spare
@@ -134,8 +115,8 @@ procedure E-BG in docs/phase0-recon.md.
   --save-dir DIR   the spare slot folder (profile_1); only its name and its
                    parent are checked, nothing in it is read
   --step S         hover (one mouse move) or click (move, down, up)
-  --target NAME    popup_dismiss_close or hero_1 (registry position; a click
-                   needs one of them); hover may use --at instead
+  --target NAME    popup_dismiss_close (registry position; a click needs it);
+                   hover may use --at instead
   --at X,Y         hover only: normalized client point, 0..1 each
   --note LABEL     scenario label for the log, e.g. occluded, monitor2, vdesktop
                    (letters, digits, - and _, at most 32)
@@ -179,7 +160,7 @@ pub fn parse(
             "--target" => {
                 let n = val("--target")?;
                 tgt = Some(target(&n).ok_or(format!(
-                    "unknown --target {n:?} (allowed: popup_dismiss_close, hero_1)"
+                    "unknown --target {n:?} (allowed: popup_dismiss_close)"
                 ))?);
             }
             "--at" => at = Some(parse_at(&val("--at")?)?),
@@ -211,7 +192,7 @@ pub fn parse(
     match (step, tgt.is_some(), at.is_some()) {
         (_, true, true) => return Err("give --target or --at, not both".into()),
         (ProbeStep::Click, false, _) => {
-            return Err("a click needs --target (popup_dismiss_close or hero_1)".into());
+            return Err("a click needs --target popup_dismiss_close".into());
         }
         (ProbeStep::Hover, false, false) => return Err("a hover needs --target or --at".into()),
         _ => {}
@@ -422,18 +403,27 @@ pub struct Facts {
     pub slot_root_detected: bool,
     pub other_slots_quiet: bool,
     pub stop_file: bool,
+    /// Another F10 listener (a running advisor or a second probe) exists.
+    pub other_listener: bool,
     pub per_monitor_dpi_aware: bool,
     pub dpi: u32,
     pub client: (i32, i32),
     pub visible: bool,
     pub minimized: bool,
+    /// The system reports a foreground window at all.
+    pub foreground_known: bool,
     pub foreground_is_game: bool,
     pub identity_ok: bool,
     pub image_ok: bool,
     pub capture_ok: bool,
+    /// The real cursor is over the game window (unreadable counts as over).
+    pub cursor_over_game: bool,
     /// The screen reader's context on the "before" capture.
     pub screen: Option<Context>,
     pub popup_button: Option<PopupButton>,
+    /// The same reading taken at the F10 press, while the game was in front.
+    pub screen_at_press: Option<Context>,
+    pub popup_button_at_press: Option<PopupButton>,
     pub prior_hover_ok: bool,
 }
 
@@ -451,15 +441,26 @@ pub fn blockers(step: ProbeStep, target: Option<&Target>, f: &Facts) -> Vec<&'st
     need(f.slot_root_detected, "save_folder_not_detected");
     need(f.other_slots_quiet, "other_slots_not_quiet");
     need(!f.stop_file, "stop_file");
+    need(!f.other_listener, "other_f10_listener");
     need(f.per_monitor_dpi_aware, "tool_dpi_unaware");
     need(f.dpi == DPI_100, "display_scaling_not_100");
     need(f.client == CLIENT, "client_not_1280x720");
     need(f.visible, "window_hidden");
     need(!f.minimized, "window_minimized");
+    need(f.foreground_known, "foreground_unknown");
     need(!f.foreground_is_game, "game_in_front");
     need(f.identity_ok, "process_identity");
     need(f.image_ok, "image_mismatch");
     need(f.capture_ok, "capture_failed");
+    need(!f.cursor_over_game, "cursor_over_game");
+    // What the user saw when pressing F10 (game in front) must be what is
+    // there when the probe sends (game behind).
+    need(
+        f.screen_at_press.is_some()
+            && f.screen_at_press == f.screen
+            && f.popup_button_at_press == f.popup_button,
+        "screen_changed_since_press",
+    );
     if let Some(t) = target {
         need(
             f.screen == Some(t.screen) && f.popup_button == t.popup_button,
@@ -472,6 +473,148 @@ pub fn blockers(step: ProbeStep, target: Option<&Target>, f: &Facts) -> Vec<&'st
     out
 }
 
+/// What the witness sees right before one message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WitnessFacts {
+    pub stop_file: bool,
+    pub stop_chord: bool,
+    pub hook_alive: bool,
+    pub hwnd_matches: bool,
+    pub geometry_present: bool,
+    pub identity_ok: bool,
+    pub image_ok: bool,
+    pub visible: bool,
+    pub minimized: bool,
+    pub client: (i32, i32),
+    pub dpi: u32,
+    pub foreground_known: bool,
+    pub foreground_is_game: bool,
+    /// The real cursor is over the game window (unreadable counts as over).
+    pub cursor_over_game: bool,
+}
+
+/// The decision made before every Move and Down (review A2: pure, so it is
+/// tested on every OS).
+pub fn witness_decision(f: &WitnessFacts) -> Result<(), Refusal> {
+    if f.stop_file || f.stop_chord {
+        return Err(Refusal::StopRequested);
+    }
+    // The stop chord is only heard through the hook: a dead hook = stop.
+    if !f.hook_alive {
+        return Err(Refusal::Other("stop_hook_not_running"));
+    }
+    if !f.hwnd_matches || !f.geometry_present || !f.identity_ok || !f.image_ok {
+        return Err(Refusal::WindowChanged);
+    }
+    if !f.visible || f.minimized {
+        return Err(Refusal::WindowNotReady);
+    }
+    // Review A1: the mapping the point was made for must still hold.
+    if f.client != CLIENT || f.dpi != DPI_100 {
+        return Err(Refusal::Other("client_or_scaling_changed"));
+    }
+    // Review A8: no foreground window at all (a window switch in progress)
+    // is not "the game is behind".
+    if !f.foreground_known {
+        return Err(Refusal::Other("foreground_unknown"));
+    }
+    if f.foreground_is_game {
+        return Err(Refusal::GameInFront);
+    }
+    if f.cursor_over_game {
+        return Err(Refusal::CursorOverGame);
+    }
+    Ok(())
+}
+
+/// A window class name that is safe to log: 1..=64 of `[A-Za-z0-9_]`, else a
+/// fixed word (review A8: nothing from the target is logged unfiltered).
+pub fn sanitize_class(raw: Option<&str>) -> String {
+    match raw {
+        None => "unread".to_owned(),
+        Some(c)
+            if (1..=64).contains(&c.len())
+                && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+        {
+            c.to_owned()
+        }
+        Some(_) => "unsafe_name".to_owned(),
+    }
+}
+
+/// Whether the point (client px) lies in the compared region.
+pub fn point_in_region(p: (i32, i32), r: PxRect) -> bool {
+    p.0 >= r.x0 && p.0 < r.x1 && p.1 >= r.y0 && p.1 < r.y1
+}
+
+/// SHA-256 as lower-case hex (the probe logs the hash of its own
+/// executable, so a log line can be matched to a CI-built binary; written
+/// here to avoid a new dependency).
+pub fn sha256_hex(data: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for (i, b) in chunk.chunks_exact(4).enumerate() {
+            w[i] = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        for (x, y) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
+            *x = x.wrapping_add(y);
+        }
+    }
+    h.iter().map(|x| format!("{x:08x}")).collect()
+}
+
 /// Value of `"key":<digits>` in a log line.
 fn field_u128(line: &str, key: &str) -> Option<u128> {
     let pat = format!("\"{key}\":");
@@ -482,13 +625,19 @@ fn field_u128(line: &str, key: &str) -> Option<u128> {
     rest[..end].parse().ok()
 }
 
-/// Whether the log text holds a hover record of THIS game process whose
-/// verdict was `likely_reacted`, at most [`PRIOR_HOVER_MAX_AGE_MS`] old.
-pub fn prior_hover_ok(log: &str, pid: u32, start_ms: u64, now_ms: u128) -> bool {
+/// Whether the log text holds a hover record of THIS game process, on the
+/// SAME target the click will use, whose verdict was `likely_reacted`, sent
+/// with the real cursor NOT over the game, at most
+/// [`PRIOR_HOVER_MAX_AGE_MS`] old. Agents never write this log (design
+/// section 7); a hand-edited log is outside what the code can detect.
+pub fn prior_hover_ok(log: &str, pid: u32, start_ms: u64, target: &str, now_ms: u128) -> bool {
+    let want_target = format!("\"target\":\"{target}\"");
     log.lines().any(|l| {
         l.contains("\"step\":\"hover\"")
+            && l.contains(&want_target)
             && l.contains("\"verdict\":\"likely_reacted\"")
             && l.contains("\"sent\":true")
+            && l.contains("\"cursor_over_game\":false")
             && field_u128(l, "pid") == Some(u128::from(pid))
             && field_u128(l, "start_ms") == Some(u128::from(start_ms))
             && field_u128(l, "ts_ms")
@@ -579,17 +728,22 @@ mod tests {
             slot_root_detected: true,
             other_slots_quiet: true,
             stop_file: false,
+            other_listener: false,
             per_monitor_dpi_aware: true,
             dpi: 96,
             client: (1280, 720),
             visible: true,
             minimized: false,
+            foreground_known: true,
             foreground_is_game: false,
             identity_ok: true,
             image_ok: true,
             capture_ok: true,
+            cursor_over_game: false,
             screen: Some(Context::Popup),
             popup_button: Some(PopupButton::Close),
+            screen_at_press: Some(Context::Popup),
+            popup_button_at_press: Some(PopupButton::Close),
             prior_hover_ok: true,
         }
     }
@@ -629,7 +783,7 @@ mod tests {
                 "--step",
                 "hover",
                 "--target",
-                "hero_1",
+                "popup_dismiss_close",
                 "--at",
                 "0.5,0.5"
             ])
@@ -705,6 +859,29 @@ mod tests {
             "shares Embark's pixel"
         );
         assert!(target("retreat").is_none());
+        assert!(target("hero_1").is_none(), "review B4: popup close only");
+        assert_eq!(TARGETS.len(), 1);
+    }
+
+    #[test]
+    fn only_verified_registry_entries_are_picked() {
+        let c = |name: &'static str, verified: bool| Clickable {
+            id: dd_ui::AnchorId::PopupClose,
+            context: ScreenContext::Popup,
+            cx: 10.0,
+            cy: 10.0,
+            w: 4.0,
+            h: 4.0,
+            verified,
+            name,
+        };
+        assert!(pick_verified(vec![c("a", false)], "a").is_none());
+        assert!(pick_verified(vec![c("a", true)], "b").is_none());
+        assert_eq!(
+            pick_verified(vec![c("a", false), c("a", true)], "a").map(|k| k.verified),
+            Some(true)
+        );
+        assert!(pick_verified(vec![], "a").is_none());
     }
 
     #[test]
@@ -890,6 +1067,24 @@ mod tests {
                 Box::new(|f| f.other_slots_quiet = false),
             ),
             ("stop_file", Box::new(|f| f.stop_file = true)),
+            ("other_f10_listener", Box::new(|f| f.other_listener = true)),
+            (
+                "foreground_unknown",
+                Box::new(|f| f.foreground_known = false),
+            ),
+            ("cursor_over_game", Box::new(|f| f.cursor_over_game = true)),
+            (
+                "screen_changed_since_press",
+                Box::new(|f| f.screen_at_press = Some(Context::Combat)),
+            ),
+            (
+                "screen_changed_since_press",
+                Box::new(|f| f.screen_at_press = None),
+            ),
+            (
+                "screen_changed_since_press",
+                Box::new(|f| f.popup_button_at_press = None),
+            ),
             (
                 "tool_dpi_unaware",
                 Box::new(|f| f.per_monitor_dpi_aware = false),
@@ -922,51 +1117,270 @@ mod tests {
             let b = blockers(ProbeStep::Click, Some(&t), &f);
             assert!(b.contains(&name), "{name} missing from {b:?}");
         }
-        // A hover needs no prior hover and, without a target, no screen.
+        // A hover needs no prior hover and, without a target, no screen
+        // (the press-time reading must still equal the later one).
         let mut f = facts_ok();
         f.prior_hover_ok = false;
-        f.screen = None;
+        f.screen = Some(Context::Combat);
+        f.screen_at_press = Some(Context::Combat);
+        f.popup_button = None;
+        f.popup_button_at_press = None;
         assert!(blockers(ProbeStep::Hover, None, &f).is_empty());
+        // A hover WITH a target checks the screen too (review A9, L16).
+        assert!(blockers(ProbeStep::Hover, Some(&t), &f).contains(&"screen_mismatch"));
+        let mut f = facts_ok();
+        f.screen = Some(Context::DungeonExplore);
+        f.screen_at_press = Some(Context::DungeonExplore);
+        let b = blockers(ProbeStep::Hover, Some(&t), &f);
+        assert_eq!(b, vec!["screen_mismatch"]);
     }
 
     #[test]
-    fn a_click_needs_a_recent_hover_of_this_process_that_reacted() {
-        let line = |ts: u128, pid: u32, start: u64, verdict: &str, step: &str, sent: bool| {
+    fn a_click_needs_a_recent_hover_of_this_process_and_target_that_reacted() {
+        struct L {
+            ts: u128,
+            pid: u32,
+            start: u64,
+            verdict: &'static str,
+            step: &'static str,
+            sent: bool,
+            target: &'static str,
+            cursor_over: bool,
+        }
+        let base = |ts| L {
+            ts,
+            pid: 7,
+            start: 55,
+            verdict: "likely_reacted",
+            step: "hover",
+            sent: true,
+            target: "popup_dismiss_close",
+            cursor_over: false,
+        };
+        let line = |l: &L| {
             let mut j = JsonLine::new();
-            j.uint("ts_ms", ts)
-                .str("step", step)
-                .int("pid", pid)
-                .int("start_ms", start)
-                .bool("sent", sent)
-                .str("verdict", verdict);
+            j.uint("ts_ms", l.ts)
+                .str("step", l.step)
+                .str("target", l.target)
+                .int("pid", l.pid)
+                .int("start_ms", l.start)
+                .bool("sent", l.sent)
+                .bool("cursor_over_game", l.cursor_over)
+                .str("verdict", l.verdict);
             j.build()
         };
         let now = 200_000_000u128;
-        let ok = line(now - 1000, 7, 55, "likely_reacted", "hover", true);
-        assert!(prior_hover_ok(&ok, 7, 55, now));
-        assert!(!prior_hover_ok(&ok, 8, 55, now), "other pid");
-        assert!(!prior_hover_ok(&ok, 7, 56, now), "other start time");
-        assert!(!prior_hover_ok("", 7, 55, now));
-        for bad in [
-            line(now - 1000, 7, 55, "no_visible_reaction", "hover", true),
-            line(now - 1000, 7, 55, "inconclusive", "hover", true),
-            line(now - 1000, 7, 55, "likely_reacted", "click", true),
-            line(now - 1000, 7, 55, "likely_reacted", "hover", false),
-            line(now + 5, 7, 55, "likely_reacted", "hover", true),
-            line(
-                now - PRIOR_HOVER_MAX_AGE_MS - 1,
-                7,
-                55,
-                "likely_reacted",
-                "hover",
-                true,
-            ),
-        ] {
-            assert!(!prior_hover_ok(&bad, 7, 55, now), "{bad}");
+        let t = "popup_dismiss_close";
+        let ok = line(&base(now - 1000));
+        assert!(prior_hover_ok(&ok, 7, 55, t, now));
+        assert!(!prior_hover_ok(&ok, 8, 55, t, now), "other pid");
+        assert!(!prior_hover_ok(&ok, 7, 56, t, now), "other start time");
+        assert!(!prior_hover_ok(&ok, 7, 55, "-", now), "other target");
+        assert!(!prior_hover_ok("", 7, 55, t, now));
+        let bad = [
+            L {
+                verdict: "no_visible_reaction",
+                ..base(now - 1000)
+            },
+            L {
+                verdict: "inconclusive",
+                ..base(now - 1000)
+            },
+            L {
+                step: "click",
+                ..base(now - 1000)
+            },
+            L {
+                sent: false,
+                ..base(now - 1000)
+            },
+            L {
+                target: "-",
+                ..base(now - 1000)
+            },
+            L {
+                cursor_over: true,
+                ..base(now - 1000)
+            },
+            base(now + 5),
+            base(now - PRIOR_HOVER_MAX_AGE_MS - 1),
+        ];
+        for b in &bad {
+            let l = line(b);
+            assert!(!prior_hover_ok(&l, 7, 55, t, now), "{l}");
         }
+        // The age limit is inclusive at the boundary.
+        let edge = line(&base(now - PRIOR_HOVER_MAX_AGE_MS));
+        assert!(prior_hover_ok(&edge, 7, 55, t, now));
         // pid 7 must not match pid 77.
-        let other = line(now - 1000, 77, 55, "likely_reacted", "hover", true);
-        assert!(!prior_hover_ok(&other, 7, 55, now));
+        let other = line(&L {
+            pid: 77,
+            ..base(now - 1000)
+        });
+        assert!(!prior_hover_ok(&other, 7, 55, t, now));
+    }
+
+    #[test]
+    fn the_verdict_thresholds_are_inclusive() {
+        // Review A9 (L19): exactly at the needed change is a reaction.
+        let still = d(0.0, 0.0);
+        let m = Metrics {
+            region_noise: still,
+            region_after: d(MIN_MEAN_ABS, MIN_CHANGED_FRAC),
+            outside_noise: still,
+            outside_after: still,
+        };
+        assert_eq!(verdict(&m).0, Verdict::LikelyReacted);
+        let below = Metrics {
+            region_after: d(MIN_MEAN_ABS, MIN_CHANGED_FRAC * 0.99),
+            ..m
+        };
+        assert_eq!(verdict(&below).0, Verdict::NoVisibleReaction);
+        let below_mean = Metrics {
+            region_after: d(MIN_MEAN_ABS * 0.99, MIN_CHANGED_FRAC),
+            ..m
+        };
+        assert_eq!(verdict(&below_mean).0, Verdict::NoVisibleReaction);
+        // The noise limit itself is still judged, just above it is not.
+        let noisy_edge = Metrics {
+            region_noise: d(0.0, NOISE_MAX_FRAC),
+            region_after: d(50.0, 1.0),
+            outside_noise: still,
+            outside_after: still,
+        };
+        assert_eq!(verdict(&noisy_edge).0, Verdict::LikelyReacted);
+        let noisy = Metrics {
+            region_noise: d(0.0, NOISE_MAX_FRAC + 0.01),
+            ..noisy_edge
+        };
+        assert_eq!(verdict(&noisy).0, Verdict::Inconclusive);
+        // Locality: equal change outside is "whole frame"; less is fine.
+        let eq = Metrics {
+            outside_after: d(50.0, 1.0),
+            ..noisy_edge
+        };
+        assert_eq!(verdict(&eq).0, Verdict::Inconclusive);
+    }
+
+    fn wf() -> WitnessFacts {
+        WitnessFacts {
+            stop_file: false,
+            stop_chord: false,
+            hook_alive: true,
+            hwnd_matches: true,
+            geometry_present: true,
+            identity_ok: true,
+            image_ok: true,
+            visible: true,
+            minimized: false,
+            client: CLIENT,
+            dpi: DPI_100,
+            foreground_known: true,
+            foreground_is_game: false,
+            cursor_over_game: false,
+        }
+    }
+
+    #[test]
+    fn the_witness_allows_only_the_exact_ready_state_and_names_each_refusal() {
+        assert_eq!(witness_decision(&wf()), Ok(()));
+        type Mut = Box<dyn Fn(&mut WitnessFacts)>;
+        let cases: Vec<(Refusal, Mut)> = vec![
+            (Refusal::StopRequested, Box::new(|f| f.stop_file = true)),
+            (Refusal::StopRequested, Box::new(|f| f.stop_chord = true)),
+            (
+                Refusal::Other("stop_hook_not_running"),
+                Box::new(|f| f.hook_alive = false),
+            ),
+            (Refusal::WindowChanged, Box::new(|f| f.hwnd_matches = false)),
+            (
+                Refusal::WindowChanged,
+                Box::new(|f| f.geometry_present = false),
+            ),
+            (Refusal::WindowChanged, Box::new(|f| f.identity_ok = false)),
+            (Refusal::WindowChanged, Box::new(|f| f.image_ok = false)),
+            (Refusal::WindowNotReady, Box::new(|f| f.visible = false)),
+            (Refusal::WindowNotReady, Box::new(|f| f.minimized = true)),
+            (
+                Refusal::Other("client_or_scaling_changed"),
+                Box::new(|f| f.client = (1920, 1080)),
+            ),
+            (
+                Refusal::Other("client_or_scaling_changed"),
+                Box::new(|f| f.dpi = 144),
+            ),
+            (
+                Refusal::Other("foreground_unknown"),
+                Box::new(|f| f.foreground_known = false),
+            ),
+            (
+                Refusal::GameInFront,
+                Box::new(|f| f.foreground_is_game = true),
+            ),
+            (
+                Refusal::CursorOverGame,
+                Box::new(|f| f.cursor_over_game = true),
+            ),
+        ];
+        for (want, m) in cases {
+            let mut f = wf();
+            m(&mut f);
+            assert_eq!(witness_decision(&f), Err(want), "{f:?}");
+        }
+        // A stop beats every other reason.
+        let mut f = wf();
+        f.stop_file = true;
+        f.foreground_is_game = true;
+        assert_eq!(witness_decision(&f), Err(Refusal::StopRequested));
+    }
+
+    #[test]
+    fn class_names_are_logged_only_when_plain() {
+        assert_eq!(sanitize_class(None), "unread");
+        assert_eq!(sanitize_class(Some("SDL_app")), "SDL_app");
+        assert_eq!(sanitize_class(Some("a".repeat(64).as_str())).len(), 64);
+        assert_eq!(sanitize_class(Some("a".repeat(65).as_str())), "unsafe_name");
+        assert_eq!(sanitize_class(Some("")), "unsafe_name");
+        assert_eq!(sanitize_class(Some("a b")), "unsafe_name");
+        assert_eq!(sanitize_class(Some("x\"y")), "unsafe_name");
+        assert_eq!(sanitize_class(Some("a\nb")), "unsafe_name");
+        assert_eq!(sanitize_class(Some("Klasse\u{e4}")), "unsafe_name");
+    }
+
+    #[test]
+    fn the_cursor_region_test_is_half_open() {
+        let r = PxRect {
+            x0: 10,
+            y0: 20,
+            x1: 30,
+            y1: 40,
+        };
+        assert!(point_in_region((10, 20), r));
+        assert!(point_in_region((29, 39), r));
+        assert!(!point_in_region((30, 39), r));
+        assert!(!point_in_region((29, 40), r));
+        assert!(!point_in_region((9, 25), r));
+    }
+
+    #[test]
+    fn sha256_matches_the_standard_vectors() {
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        // Crosses a block boundary (55, 56, 64 bytes of padding cases).
+        assert_eq!(
+            sha256_hex(&[b'a'; 1000]),
+            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
+        );
     }
 
     #[test]

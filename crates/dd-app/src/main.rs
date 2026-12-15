@@ -18,13 +18,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dd_app::advice::AdviceOptions;
 use dd_app::live::{self, AdviceRecord, SaveWatch};
+#[cfg(any(windows, feature = "win32-typecheck"))]
+use dd_app::paths::detection;
+use dd_app::paths::{check_out_dir, default_game_dir, detected_slot_root};
 use dd_app::screen::{self, ScreenRead};
 use dd_brain::RuleBrain;
 use dd_sim::{Content, SimRules};
 use dd_ui::{AnchorSet, Catalog, FontSet, HudModel, LayoutOptions, Renderer, render_hud};
 
 const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [options]
-       dd-advisor bg-probe --save-dir DIR --step hover|click ...   (diagnostic, Windows; see `bg-probe --help`)
 
   --save-dir DIR     spare save slot to watch (read-only; profile_0 is refused)
   --once DIR         advise the save files in DIR once and exit (e.g. a copy)
@@ -101,84 +103,12 @@ struct Args {
     auto_first_click: bool,
 }
 
-/// The game install from `$DD_GAME_DIR`, else Steam detection (registry +
-/// `libraryfolders.vdf`); empty when neither finds it (then `Session::new`
-/// reports it).
-fn default_game_dir() -> PathBuf {
-    std::env::var_os("DD_GAME_DIR")
-        .map(PathBuf::from)
-        .or_else(|| detection().game_dir)
-        .unwrap_or_default()
-}
-
-fn detection() -> dd_save::steam::Detection {
-    dd_save::steam::detect_system(&dd_save::steam::SteamConfig::default())
-}
-
 /// The default output folder: `logs/advice` next to the executable.
 fn default_out_dir() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("logs").join("advice")))
         .unwrap_or_else(|| PathBuf::from("logs").join("advice"))
-}
-
-fn canon_text(p: &Path) -> String {
-    dd_save::steam::canonical_text(p)
-}
-
-/// The nearest ancestor of `p` that holds a `.git` entry.
-fn git_root(p: &Path) -> Option<PathBuf> {
-    p.ancestors()
-        .find(|a| a.join(".git").exists())
-        .map(Path::to_path_buf)
-}
-
-/// Refuses an output folder inside the Steam save tree, any `profile_N`
-/// folder, the save folder being read or the game install (review
-/// 2026-12-12 M-5: rule 1, nothing is written there).
-fn check_out_dir(out: &Path, save_dir: Option<&Path>, game_dir: &Path) -> Result<(), String> {
-    let det = detection();
-    let mut forbidden: Vec<String> = det
-        .accounts
-        .iter()
-        .filter_map(|a| a.remote_dir.as_deref().map(canon_text))
-        .collect();
-    if let Some(s) = save_dir {
-        forbidden.push(canon_text(s));
-        if let Some(remote) = s.parent() {
-            forbidden.push(canon_text(remote));
-        }
-    }
-    if !game_dir.as_os_str().is_empty() {
-        forbidden.push(canon_text(game_dir));
-    }
-    if dd_save::steam::has_parent_dir(out) {
-        return Err(format!("--out-dir {} must not contain '..'", out.display()));
-    }
-    let o = canon_text(out);
-    // Inside a git working tree, output only under a `logs` folder (git-
-    // ignored), so frames and logs cannot end up in a commit.
-    if let Some(root) = git_root(Path::new(&o))
-        && !Path::new(&o)
-            .strip_prefix(&root)
-            .ok()
-            .is_some_and(|rel| rel.components().any(|c| c.as_os_str() == "logs"))
-    {
-        return Err(format!(
-            "--out-dir {} is inside a git working tree but not under a logs folder",
-            out.display()
-        ));
-    }
-    let mentions_save_tree = dd_save::folder::path_mentions_profile_zero(out)
-        || o.to_ascii_lowercase().contains("262060");
-    if mentions_save_tree || dd_save::steam::path_inside_any(&o, &forbidden) {
-        return Err(format!(
-            "--out-dir {} is inside the save or game folders; choose another folder",
-            out.display()
-        ));
-    }
-    Ok(())
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -430,20 +360,6 @@ fn first_click_blockers_with_f10(
 fn other_slots_quiet_before_expiry(root: &Path, since_ms: u128, now_ms: u128) -> bool {
     now_ms < FIRST_CLICK_EXPIRES_MS
         && dd_app::slot_quiet::other_slots_quiet(root, "profile_1", since_ms)
-}
-
-/// D-064: the watched slot's parent folder, if it is the save folder of an
-/// account that Steam detection reports (canonical paths compared).
-/// Anything else (a copy, another folder) keeps the first-click gate shut.
-fn detected_slot_root(save_dir: &Path) -> Option<PathBuf> {
-    let parent = std::fs::canonicalize(save_dir.parent()?).ok()?;
-    let det = dd_save::steam::detect_system(&dd_save::steam::SteamConfig::default());
-    det.accounts
-        .iter()
-        .filter_map(|a| a.remote_dir.as_deref())
-        .filter_map(|d| std::fs::canonicalize(d).ok())
-        .any(|d| d == parent)
-        .then_some(parent)
 }
 
 /// D-065: heartbeats in a row the strict party check passed on an unchanged
@@ -2288,7 +2204,21 @@ fn overlay(
     // D-081: the user's F10 (and any stop chord) through a listen-only
     // low-level hook on this thread, which the overlay loop pumps. Without
     // it no first click of a run can start (fail closed).
-    let mut f10_hook = if args.no_f10 {
+    // The mark of a running F10 listener, taken first: a second listener (a
+    // second advisor or the background-input diagnostic) would make one press mean two things,
+    // so F10 stays off then (fail closed).
+    let f10_mark = if args.no_f10 {
+        None
+    } else {
+        win32::ListenerMark::create()
+    };
+    let f10_busy = !args.no_f10 && f10_mark.is_none();
+    if f10_busy {
+        eprintln!(
+            "warning: another F10 listener (a second advisor or a diagnostic tool) is running; F10 is off"
+        );
+    }
+    let mut f10_hook = if args.no_f10 || f10_busy {
         None
     } else {
         match win32::safety::StartKeyHook::install() {
@@ -2301,6 +2231,8 @@ fn overlay(
             }
         }
     };
+    // `f10_mark` stays held for the life of the overlay.
+    let _f10_mark = f10_mark;
     session
         .borrow_mut()
         .set_f10_listening(f10_hook.as_ref().is_some_and(|h| h.is_alive()));
@@ -2520,50 +2452,11 @@ fn read_png(files: impl Iterator<Item = String>) -> ExitCode {
     code
 }
 
-/// `dd-advisor bg-probe` (diagnostic, default off, Windows only; design
-/// `docs/design/background-input.md`). Sends nothing unless the user presses
-/// F10 for each step; see `dd_app::bgprobe`.
-fn bg_probe(argv: impl Iterator<Item = String>) -> ExitCode {
-    let a = match dd_app::bgprobe::parse(argv, dd_app::bgprobe::default_out_dir()) {
-        Ok(a) => a,
-        Err(e) => {
-            if !e.is_empty() {
-                eprintln!("error: {e}");
-            }
-            eprintln!("{}", dd_app::bgprobe::USAGE);
-            return ExitCode::from(2);
-        }
-    };
-    bg_probe_run(&a)
-}
-
-#[cfg(any(windows, feature = "win32-typecheck"))]
-fn bg_probe_run(a: &dd_app::bgprobe::Args) -> ExitCode {
-    let game_dir = a.game_dir.clone().unwrap_or_else(default_game_dir);
-    if game_dir.as_os_str().is_empty() {
-        eprintln!("error: Darkest Dungeon was not found; pass --game-dir or set DD_GAME_DIR");
-        return ExitCode::FAILURE;
-    }
-    if let Err(e) = check_out_dir(&a.out_dir, Some(&a.save_dir), &game_dir) {
-        eprintln!("error: {e}");
-        return ExitCode::from(2);
-    }
-    let root = detected_slot_root(&a.save_dir);
-    dd_app::bgprobe_win::run(a, &game_dir, root.as_deref())
-}
-
-#[cfg(not(any(windows, feature = "win32-typecheck")))]
-fn bg_probe_run(_a: &dd_app::bgprobe::Args) -> ExitCode {
-    eprintln!("error: bg-probe runs on Windows only");
-    ExitCode::from(2)
-}
-
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1);
     match argv.next().as_deref() {
         Some("advise") => {}
         Some("read-png") => return read_png(argv),
-        Some("bg-probe") => return bg_probe(argv),
         Some("--version") => {
             println!("dd-advisor {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;

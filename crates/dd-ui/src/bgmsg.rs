@@ -27,6 +27,10 @@
 //! Not covered here (the caller's job, `dd_app::bgprobe`): spare-slot proof,
 //! client-size/DPI mapping policy, screen check of the target, logging.
 
+// Without the Win32 poster (non-Windows builds) only the tests use the
+// crate-private send path.
+#![cfg_attr(not(any(windows, test, feature = "win32-typecheck")), allow(dead_code))]
+
 use std::time::{Duration, Instant};
 
 use crate::control::StartPress;
@@ -225,17 +229,18 @@ pub struct PostError {
     pub code: u32,
 }
 
-/// Hands one message to the OS. The only real implementation is
-/// `win32::bgpost::Win32Poster`; tests use mocks.
-pub trait Poster {
+/// Crate-private seal for [`Poster`]: nothing outside dd-ui can implement it.
+pub(crate) mod sealed {
+    pub trait Sealed {}
+}
+
+/// Hands one message to the OS. Sealed and crate-private: the only real
+/// implementation is `win32::bgpost`'s poster, which computes the message
+/// number and flags itself from the [`ProbeMessage`] (so no caller can post
+/// anything else); tests use mocks.
+pub(crate) trait Poster: sealed::Sealed {
     /// Queues one message for `window`. `Ok` only means "queued".
-    fn post(
-        &mut self,
-        window: &BgWindow,
-        msg: u32,
-        wparam: usize,
-        lparam: isize,
-    ) -> Result<(), PostError>;
+    fn post(&mut self, window: &BgWindow, m: ProbeMessage, lparam: isize) -> Result<(), PostError>;
 }
 
 /// Why the witness refuses the next message.
@@ -249,6 +254,9 @@ pub enum Refusal {
     WindowNotReady,
     /// The game came to the front: the user may be using it now.
     GameInFront,
+    /// The real mouse cursor is over the game window: a game that reads the
+    /// real cursor would act on the user's pointer (design T-B1).
+    CursorOverGame,
     /// Any other named reason from the caller.
     Other(&'static str),
 }
@@ -304,8 +312,7 @@ struct Session<'a, P: Poster> {
 
 impl<P: Poster> Session<'_, P> {
     fn post(&mut self, m: ProbeMessage) -> Result<(), PostError> {
-        self.poster
-            .post(&self.window, m.code(), m.wparam(), self.lparam)?;
+        self.poster.post(&self.window, m, self.lparam)?;
         self.posted.push(m);
         match m {
             ProbeMessage::Down => self.down = true,
@@ -324,10 +331,7 @@ impl<P: Poster> Session<'_, P> {
         // One attempt only: never retried, never left pending.
         self.down = false;
         let m = ProbeMessage::Up;
-        match self
-            .poster
-            .post(&self.window, m.code(), m.wparam(), self.lparam)
-        {
+        match self.poster.post(&self.window, m, self.lparam) {
             Ok(()) => {
                 self.posted.push(m);
                 false
@@ -354,7 +358,7 @@ impl<P: Poster> Drop for Session<'_, P> {
 /// Sends the permit's script, consuming the permit. Before every message
 /// except a release the `witness` is asked; a release after a posted down is
 /// always attempted. Stops at the first refusal or OS failure.
-pub fn send(
+pub(crate) fn send(
     permit: BgPermit,
     poster: &mut impl Poster,
     witness: &mut impl Witness,
@@ -418,6 +422,117 @@ pub fn send(
     Ok(SendReport { posted })
 }
 
+/// A console control event (the numbers the console handler receives).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CtrlEvent {
+    CtrlC,
+    CtrlBreak,
+    Close,
+    Logoff,
+    Shutdown,
+    Other,
+}
+
+impl CtrlEvent {
+    pub(crate) fn from_code(code: u32) -> Self {
+        match code {
+            0 => CtrlEvent::CtrlC,
+            1 => CtrlEvent::CtrlBreak,
+            2 => CtrlEvent::Close,
+            5 => CtrlEvent::Logoff,
+            6 => CtrlEvent::Shutdown,
+            _ => CtrlEvent::Other,
+        }
+    }
+}
+
+/// How long the console handler may hold a close/logoff/shutdown event so
+/// that a pending button-up goes out first (the system ends the process
+/// after a few seconds anyway).
+pub(crate) const CTRL_CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+/// Stop flag set from the console handler thread while a script runs, and the
+/// "script finished" flag the handler waits for (design review B2: Ctrl+C,
+/// Ctrl+Break or closing the console must not leave a button down).
+#[derive(Debug)]
+pub(crate) struct CtrlStop {
+    stop: std::sync::atomic::AtomicBool,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl CtrlStop {
+    /// No script running (`done`), no stop requested.
+    pub(crate) const fn new() -> Self {
+        CtrlStop {
+            stop: std::sync::atomic::AtomicBool::new(false),
+            done: std::sync::atomic::AtomicBool::new(true),
+        }
+    }
+
+    /// A script starts.
+    pub(crate) fn begin(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.stop.store(false, SeqCst);
+        self.done.store(false, SeqCst);
+    }
+
+    /// The script is over (its release, if needed, already went out).
+    pub(crate) fn finish(&self) {
+        self.done.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn stop_requested(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The handler's decision. Ctrl+C and Ctrl+Break set the stop flag and are
+    /// reported as handled (the process is not killed in the middle of a
+    /// script). Close, logoff and shutdown set the flag and block up to
+    /// `max_wait` until the script finished, then report handled. Anything
+    /// else is not ours.
+    pub(crate) fn on_event(&self, ev: CtrlEvent, max_wait: Duration) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        match ev {
+            CtrlEvent::CtrlC | CtrlEvent::CtrlBreak => {
+                self.stop.store(true, SeqCst);
+                true
+            }
+            CtrlEvent::Close | CtrlEvent::Logoff | CtrlEvent::Shutdown => {
+                self.stop.store(true, SeqCst);
+                let t = Instant::now();
+                while !self.done.load(SeqCst) && t.elapsed() < max_wait {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                true
+            }
+            CtrlEvent::Other => false,
+        }
+    }
+}
+
+/// A witness that refuses once the console handler asked to stop.
+pub(crate) struct StopGuarded<'a, W: Witness> {
+    pub(crate) inner: &'a mut W,
+    pub(crate) stop: &'a CtrlStop,
+}
+
+impl<W: Witness> Witness for StopGuarded<'_, W> {
+    fn now(&self) -> Instant {
+        self.inner.now()
+    }
+
+    fn sleep(&mut self, d: Duration) {
+        self.inner.sleep(d);
+    }
+
+    fn check(&mut self, window: &BgWindow) -> Result<(), Refusal> {
+        if self.stop.stop_requested() {
+            return Err(Refusal::StopRequested);
+        }
+        self.inner.check(window)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -436,9 +551,11 @@ mod tests {
         fail_up: bool,
         panic_on_up: bool,
     }
+    impl sealed::Sealed for Mock {}
     impl Poster for Mock {
-        fn post(&mut self, w: &BgWindow, msg: u32, wp: usize, lp: isize) -> Result<(), PostError> {
+        fn post(&mut self, w: &BgWindow, m: ProbeMessage, lp: isize) -> Result<(), PostError> {
             assert_eq!(*w, WIN);
+            let (msg, wp) = (m.code(), m.wparam());
             if self.fail_up && msg == MSG_LBUTTON_UP {
                 return Err(PostError { code: 5 });
             }
@@ -774,5 +891,106 @@ mod tests {
         w.t0 = Instant::now();
         let mut p = Mock::default();
         assert!(send(permit, &mut p, &mut w).is_ok());
+    }
+
+    #[test]
+    fn console_events_map_and_decide() {
+        assert_eq!(CTRL_CLOSE_WAIT, Duration::from_secs(1));
+        assert_eq!(CtrlEvent::from_code(0), CtrlEvent::CtrlC);
+        assert_eq!(CtrlEvent::from_code(1), CtrlEvent::CtrlBreak);
+        assert_eq!(CtrlEvent::from_code(2), CtrlEvent::Close);
+        assert_eq!(CtrlEvent::from_code(5), CtrlEvent::Logoff);
+        assert_eq!(CtrlEvent::from_code(6), CtrlEvent::Shutdown);
+        assert_eq!(CtrlEvent::from_code(3), CtrlEvent::Other);
+        let c = CtrlStop::new();
+        assert!(!c.stop_requested());
+        assert!(!c.on_event(CtrlEvent::Other, Duration::ZERO));
+        assert!(!c.stop_requested(), "an unknown event is not a stop");
+        c.begin();
+        assert!(c.on_event(CtrlEvent::CtrlC, Duration::ZERO));
+        assert!(c.stop_requested());
+        c.begin();
+        assert!(!c.stop_requested(), "begin clears the flag");
+        assert!(c.on_event(CtrlEvent::CtrlBreak, Duration::ZERO));
+        assert!(c.stop_requested());
+    }
+
+    #[test]
+    fn close_waits_for_the_script_to_finish_but_only_up_to_the_limit() {
+        let c = CtrlStop::new();
+        c.begin();
+        // Nobody finishes: the wait ends at the limit.
+        let t = Instant::now();
+        assert!(c.on_event(CtrlEvent::Close, Duration::from_millis(40)));
+        assert!(t.elapsed() >= Duration::from_millis(40));
+        assert!(c.stop_requested());
+        // The script finishes while the handler waits: it returns early.
+        let c = std::sync::Arc::new(CtrlStop::new());
+        c.begin();
+        let c2 = std::sync::Arc::clone(&c);
+        let h = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            c2.finish();
+        });
+        let t = Instant::now();
+        assert!(c.on_event(CtrlEvent::Shutdown, Duration::from_secs(5)));
+        assert!(t.elapsed() < Duration::from_secs(2));
+        h.join().unwrap();
+        // No script running: no wait at all.
+        let c = CtrlStop::new();
+        let t = Instant::now();
+        assert!(c.on_event(CtrlEvent::Logoff, Duration::from_secs(5)));
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_stop_during_the_hold_still_posts_the_up_and_nothing_after_the_down() {
+        // Ctrl+C arrives after the down went out: the script ends with a release.
+        struct StopsAtHold<'a>(Wit, &'a CtrlStop);
+        impl Witness for StopsAtHold<'_> {
+            fn now(&self) -> Instant {
+                self.0.now()
+            }
+            fn sleep(&mut self, d: Duration) {
+                if d == CLICK_HOLD {
+                    self.1.on_event(CtrlEvent::CtrlC, Duration::ZERO);
+                }
+            }
+            fn check(&mut self, w: &BgWindow) -> Result<(), Refusal> {
+                self.0.check(w)
+            }
+        }
+        let stop = CtrlStop::new();
+        stop.begin();
+        let w0 = Wit::new();
+        let perm = permit(&w0, ProbeStep::Click, (5, 5));
+        let mut inner = StopsAtHold(w0, &stop);
+        let mut guarded = StopGuarded {
+            inner: &mut inner,
+            stop: &stop,
+        };
+        let mut p = Mock::default();
+        let r = send(perm, &mut p, &mut guarded).unwrap();
+        assert_eq!(r.posted.last(), Some(&ProbeMessage::Up));
+        assert_eq!(p.log.len(), 3);
+        // A stop before the first message posts nothing.
+        let w0 = Wit::new();
+        let perm = permit(&w0, ProbeStep::Click, (5, 5));
+        let mut inner = StopsAtHold(w0, &stop);
+        let mut guarded = StopGuarded {
+            inner: &mut inner,
+            stop: &stop,
+        };
+        let mut p = Mock::default();
+        let e = send(perm, &mut p, &mut guarded).unwrap_err();
+        assert!(matches!(
+            e,
+            SendError::Refused {
+                at: 0,
+                why: Refusal::StopRequested,
+                ..
+            }
+        ));
+        assert!(p.log.is_empty());
     }
 }

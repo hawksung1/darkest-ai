@@ -19,7 +19,8 @@ $stage = Join-Path $OutDir $name
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
-# Tools. dd-memscan (research tool) is deliberately not shipped.
+# Tools. dd-memscan (research tool) and dd-bgprobe (background-input
+# diagnostic, CI artifact only) are deliberately not shipped.
 foreach ($b in 'dd-data-check', 'dd-save-dump', 'dd-hud-demo', 'dd-advisor') {
   $f = Join-Path $BinDir "$b.exe"
   if (Test-Path $f) { Copy-Item $f $stage } else { Write-Warning "$b.exe not present, skipped" }

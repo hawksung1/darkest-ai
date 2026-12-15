@@ -8,6 +8,7 @@ pub mod bgprobe_win;
 pub mod clickflow;
 pub mod hudbox;
 pub mod live;
+pub mod paths;
 pub mod popup;
 pub mod scoring;
 pub mod screen;

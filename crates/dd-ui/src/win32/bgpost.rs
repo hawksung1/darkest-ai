@@ -1,43 +1,52 @@
 //! The ONE place that hands a window message to the OS (design
-//! `docs/design/background-input.md`; investor decision pending, see the
-//! "proposed decision" in that document; CI allows the API name only in this
-//! file).
+//! `docs/design/background-input.md`; the investor decision is pending, see
+//! the proposed decision in that document; CI allows the API name only in
+//! this file).
 //!
-//! It implements [`crate::bgmsg::Poster`] for the diagnostic `dd-advisor
-//! bg-probe`. It cannot be used without a [`crate::bgmsg::BgPermit`] (which
-//! needs a hardware F10 press) because the only caller is
-//! [`crate::bgmsg::send`]; the message number comes from
-//! [`crate::bgmsg::ProbeMessage`], which has three mouse values and nothing
-//! else (a unit test pins this, and CI checks that this file passes the
-//! caller's `msg` argument and names no key, character or activation message).
+//! Sealing (security review B1):
+//! * the poster type is private to this file and has a private field, so no
+//!   other module can build one; the poster trait is crate-private and
+//!   sealed;
+//! * the poster receives a [`ProbeMessage`] (three mouse values) and works out
+//!   the message number and flags itself, so no caller can pass a number;
+//! * the only public entry is [`send_with_permit`], which needs a
+//!   [`BgPermit`] (made from a hardware F10 press and consumed by the call),
+//!   installs a console control handler for the whole script (Ctrl+C,
+//!   Ctrl+Break, and a closing console stop the script and still release a
+//!   pressed button, review B2), and checks the caller's witness before every
+//!   message.
 //!
-//! Right before the call it re-checks that the handle still is a window of the
-//! process the permit was made for (a closed game's handle value can be
-//! reused by another program).
+//! Right before the call the poster re-checks that the handle still is a
+//! window of the process the permit was made for (a closed game's handle
+//! value can be reused by another program).
 
 use windows_sys::Win32::Foundation::{GetLastError, HWND};
+use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, IsWindow, PostMessageW,
 };
+use windows_sys::core::BOOL;
 
-use crate::bgmsg::{BgWindow, PostError, Poster};
+use crate::bgmsg::{
+    BgPermit, BgWindow, CTRL_CLOSE_WAIT, CtrlEvent, CtrlStop, PostError, Poster, ProbeMessage,
+    Refusal, SendError, SendReport, StopGuarded, Witness, sealed,
+};
 
 /// Error code reported when the handle is gone or belongs to another process.
 pub const ERR_WINDOW_CHANGED: u32 = 0xFFFF_0001;
 
-/// Hands messages to the OS (`Ok` = queued, not "handled").
-#[derive(Debug, Default)]
-pub struct Win32Poster;
+/// The console handler's shared state (one script at a time).
+static CTRL: CtrlStop = CtrlStop::new();
+
+/// Hands messages to the OS (`Ok` = queued, not "handled"). Private field:
+/// only this file can make one.
+struct Win32Poster(());
+
+impl sealed::Sealed for Win32Poster {}
 
 impl Poster for Win32Poster {
-    fn post(
-        &mut self,
-        window: &BgWindow,
-        msg: u32,
-        wparam: usize,
-        lparam: isize,
-    ) -> Result<(), PostError> {
-        let h = window.hwnd as HWND;
+    fn post(&mut self, window: &BgWindow, m: ProbeMessage, lparam: isize) -> Result<(), PostError> {
+        let h: HWND = std::ptr::without_provenance_mut(window.hwnd.cast_unsigned());
         // SAFETY: read-only window queries on a handle value; a stale value
         // only makes the calls fail. The queued message carries no pointers.
         unsafe {
@@ -53,7 +62,7 @@ impl Poster for Win32Poster {
                     code: ERR_WINDOW_CHANGED,
                 });
             }
-            if PostMessageW(h, msg, wparam, lparam) == 0 {
+            if PostMessageW(h, m.code(), m.wparam(), lparam) == 0 {
                 return Err(PostError {
                     code: GetLastError(),
                 });
@@ -61,4 +70,58 @@ impl Poster for Win32Poster {
         }
         Ok(())
     }
+}
+
+/// The console control handler (runs on a system thread).
+unsafe extern "system" fn ctrl_handler(code: u32) -> BOOL {
+    BOOL::from(CTRL.on_event(CtrlEvent::from_code(code), CTRL_CLOSE_WAIT))
+}
+
+/// Installs the handler for the length of one script.
+struct CtrlGuard {
+    installed: bool,
+}
+
+impl CtrlGuard {
+    fn install() -> Self {
+        CTRL.begin();
+        // SAFETY: registers a handler function that lives for the whole
+        // process; removed again in `Drop`.
+        let installed = unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), 1) } != 0;
+        CtrlGuard { installed }
+    }
+}
+
+impl Drop for CtrlGuard {
+    fn drop(&mut self) {
+        // Release a waiting close/logoff handler first, then remove ours.
+        CTRL.finish();
+        if self.installed {
+            // SAFETY: removes the handler registered in `install`.
+            unsafe { SetConsoleCtrlHandler(Some(ctrl_handler), 0) };
+        }
+    }
+}
+
+/// Sends the permit's script (one hover, or one click) to its window. The
+/// permit is consumed. Ctrl+C, Ctrl+Break and closing the console end the
+/// script at the next message boundary; a pressed button is always released.
+/// Without a console control handler nothing is sent.
+pub fn send_with_permit(
+    permit: BgPermit,
+    witness: &mut impl Witness,
+) -> Result<SendReport, SendError> {
+    let guard = CtrlGuard::install();
+    if !guard.installed {
+        return Err(SendError::Refused {
+            at: 0,
+            why: Refusal::Other("console_handler_not_installed"),
+            posted: Vec::new(),
+        });
+    }
+    let mut guarded = StopGuarded {
+        inner: witness,
+        stop: &CTRL,
+    };
+    crate::bgmsg::send(permit, &mut Win32Poster(()), &mut guarded)
 }
