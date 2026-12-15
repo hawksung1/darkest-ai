@@ -8,6 +8,7 @@ pub mod live;
 pub mod popup;
 pub mod scoring;
 pub mod screen;
+pub mod screenrec;
 pub mod slot_quiet;
 pub mod start;
 pub mod walk;

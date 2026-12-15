@@ -35,13 +35,14 @@ dd-save.workspace = true
 dd-sim.workspace = true
 dd-brain.workspace = true
 dd-ui.workspace = true
+# Screen-probe calibration files (screenrec::calib); already in the lock file
+# through dd-data.
+serde_json = "1"
 
 [dev-dependencies]
 dd-app = { path = ".", features = ["test-support"] }
 # A hardware-press stand-in for the heartbeat tests (never in a release build).
 dd-ui = { workspace = true, features = ["test-support"] }
-# Only to check that the hand-written advice log lines are valid JSON.
-serde_json = "1"
 
 [lints]
 workspace = true
