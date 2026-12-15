@@ -58,8 +58,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, RegisterClassExW, SW_HIDE,
     SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowDisplayAffinity,
     SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow,
-    WDA_EXCLUDEFROMCAPTURE, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_QUIT, WNDCLASSEXW, WS_CAPTION,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WDA_EXCLUDEFROMCAPTURE, WM_ENDSESSION, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_QUERYENDSESSION,
+    WM_QUIT, WNDCLASSEXW, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use crate::display::{
@@ -420,6 +421,15 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     match msg {
         WM_NCHITTEST => HTTRANSPARENT as LRESULT,
         WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        // Logoff or shutdown (review A-c of PR #86): latch the stop and
+        // release a held button before the session ends. Console control
+        // events for logoff and shutdown reach only services, so the
+        // overlay window is where an interactive process hears of it.
+        WM_QUERYENDSESSION | WM_ENDSESSION => {
+            safety::session_ending();
+            // allow the session to end (a non-zero result)
+            1
+        }
         // SAFETY: forwarding the unchanged arguments of this window procedure.
         _ => unsafe { DefWindowProcW(h, msg, w, l) },
     }

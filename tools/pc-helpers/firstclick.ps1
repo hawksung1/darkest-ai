@@ -1,5 +1,19 @@
 # D-064 helper, dot-sourced by act2.ps1 and act_msg.ps1 (no input here).
 
+# One advisor (review F1 of PR #86). The helpers trust the heartbeat in the
+# advice log, so exactly one dd-advisor process may exist and it must be the
+# process the heartbeat names; a second advisor (maybe with another flag
+# set, maybe live) could otherwise leave a heartbeat that says act_live
+# false while another process clicks. $runningIds: the ids of every running
+# dd-advisor process; $hbPid: the heartbeat's pid. Returns "" or the reason.
+function Test-SingleAdvisor($runningIds, $hbPid) {
+  $ids = @($runningIds | Where-Object { $null -ne $_ })
+  if ($null -eq $hbPid) { return "the heartbeat names no advisor process" }
+  if ($ids.Count -ne 1) { return "expected exactly one dd-advisor process, found $($ids.Count)" }
+  if ([int]$ids[0] -ne [int]$hbPid) { return "the running dd-advisor is not the process the heartbeat names" }
+  return ""
+}
+
 # Single clicker (security review B1 of PR #86). While dd-advisor runs the
 # Actuator wiring live (`--act`), the advisor's own Actuator is the only
 # clicker: its heartbeat says "act_live":true (and publishes slot_live and

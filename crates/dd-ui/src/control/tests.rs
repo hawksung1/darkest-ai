@@ -1183,7 +1183,7 @@ fn a_console_close_stops_and_waits_until_the_held_button_is_released() {
             while !self.stop.is_stopped() && t0.elapsed() < Duration::from_secs(2) {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(20));
             self.ended_at = Some(Instant::now());
             let _ = self.rec; // the held button is released by the gate, not here
             Ok(())
@@ -1224,6 +1224,13 @@ fn a_console_close_stops_and_waits_until_the_held_button_is_released() {
     assert!(idle, "the close did not see the gate idle");
     assert_eq!(held, 0, "button still held when the close returned");
     assert!(t.root.stop.is_stopped());
+    // The close itself latched the stop. Without that, only the gate's own
+    // perform deadline (150 ms in tests) would have stopped the click, and it
+    // records a safety stop; none was recorded (review A-b, mutation M15).
+    assert!(
+        t.gate().view().last_safety_stop.is_none(),
+        "the stop came from the deadline, not from the close"
+    );
     let ended = act.ended_at.expect("perform ended");
     assert!(
         returned_at >= ended,

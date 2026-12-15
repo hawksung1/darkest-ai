@@ -158,6 +158,14 @@ $ordinary = [pscustomobject]@{ act_live = $false; slot_live = $true; agree = $tr
 CheckLike "act_live: the ordinary path opens without it (control)" (GateWithActLive $hist $ordinary $now $proc 0 ([int64]3020000)) "ordinary"
 CheckLike "act_live: the ordinary D-061 path (slot_live, fresh agree, raid write) is refused" (GateWithActLive $hist (HbWith $ordinary @{ act_live = $true }) $now $proc 0 ([int64]3020000)) "refused: the advisor's Actuator is live"
 CheckLike "act_live: the first-click path is refused" (GateWithActLive $hist (HbWith $hbF @{ act_live = $true }) $now $proc 0 ([int64]3020000)) "refused: the advisor's Actuator is live"
+# Review F1 of PR #86: exactly one dd-advisor process, the heartbeat's own.
+Check "one advisor: the heartbeat's own process" (Test-SingleAdvisor @(4242) 4242) ""
+CheckLike "one advisor: none running" (Test-SingleAdvisor @() 4242) "expected exactly one"
+CheckLike "one advisor: a second advisor" (Test-SingleAdvisor @(4242, 5) 4242) "expected exactly one"
+CheckLike "one advisor: a second advisor, even when the first is the heartbeat's" (Test-SingleAdvisor @(5, 4242) 4242) "expected exactly one"
+CheckLike "one advisor: another process than the heartbeat names" (Test-SingleAdvisor @(5) 4242) "not the process the heartbeat names"
+CheckLike "one advisor: no pid in the heartbeat" (Test-SingleAdvisor @(4242) $null) "names no advisor"
+CheckLike "one advisor: null ids count as none" (Test-SingleAdvisor @($null) 4242) "expected exactly one"
 # The checks of act2.ps1 and act_msg.ps1 cannot run on CI (game window), so
 # pin by source that each Heartbeat calls Test-ActLive (and fails on it)
 # before the first look at slot_live, i.e. before any path.
@@ -169,6 +177,9 @@ foreach ($f in @("act2.ps1", "act_msg.ps1")) {
     if ($iFail -lt 0 -and $src[$i] -match 'if \(\$actWhy\) \{ Fail \$actWhy \}') { $iFail = $i }
     if ($iSlot -lt 0 -and $src[$i] -match '^\s*(if \(\$j\.slot_live|if \(-not \$script:popup|if \(\$script:popup\) \{)') { $iSlot = $i }
   }
+  $iOne = -1
+  for ($i = 0; $i -lt $src.Count; $i++) { if ($iOne -lt 0 -and $src[$i] -match '^\s*\$oneWhy = Test-SingleAdvisor ') { $iOne = $i } }
+  Check "$f calls Test-SingleAdvisor right after the act_live check, before any path" ($iOne -eq $iAct + 3 -and $src[$iOne + 1] -match 'if \(\$oneWhy\) \{ Fail \$oneWhy \}' -and $iSlot -gt $iOne) $true
   Check "$f calls Test-ActLive in Heartbeat" ($iAct -ge 0) $true
   Check "$f fails on its verdict right after" ($iFail -eq $iAct + 1) $true
   Check "$f checks act_live before the first slot_live or popup path" ($iAct -ge 0 -and $iSlot -gt $iAct) $true

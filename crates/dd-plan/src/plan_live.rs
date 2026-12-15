@@ -1191,16 +1191,20 @@ mod tests {
         // reaches the world checks first and then stops at `meal_done`, which
         // is not a world field (filtered below), so only `f` can be the cause.
         let camp = crate::camp::Camp::new(Default::default(), Default::default());
+        // Likewise `dungeon` reads its own input after the world gate; an
+        // empty module stops at `dungeon_input`, which is not a world field
+        // (filtered below).
+        let dungeon = crate::dungeon::Dungeon::default();
         let mods: [&dyn PlanModule; 5] = [
             &town,
             &prep,
-            &crate::dungeon::Dungeon,
+            &dungeon,
             &camp,
             &crate::campaign::CampaignModule,
         ];
         mods.iter()
             .filter(|m| match m.rank(&out.world, &[]) {
-                Err(Unresolved::MissingInput(n)) => n != "meal_done",
+                Err(Unresolved::MissingInput(n)) => n != "meal_done" && n != "dungeon_input",
                 Err(Unresolved::MissingData(_)) => true,
                 _ => false,
             })

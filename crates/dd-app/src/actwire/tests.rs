@@ -1012,6 +1012,87 @@ fn a_popup_anchor_covers_one_popup_click() {
     assert_eq!(r.events().len(), sent);
 }
 
+/// Review A-b (mutations M7/M8 of the second review): the soft-retry
+/// screen check and the sub-screen check each stand alone. A read of
+/// ANOTHER screen with the SAME (empty) sub-screen must not retry (screen
+/// check); a read of the SAME screen with ANOTHER sub-screen must not retry
+/// (sub-screen check).
+#[test]
+fn the_soft_retry_checks_the_screen_and_the_sub_screen_each_on_its_own() {
+    let version_of = |r: &Rig| r.t.ctl.offered().map(|(l, _)| l.version());
+    let idle = |r: &mut Rig, ms: u64| {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            r.t.remote.beat();
+            r.t.ctl.tick(&r.run);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // (i) a combat offer (no sub-screen): a dungeon read has no sub-screen
+    // either, so only the screen check can refuse it
+    let mut r = rig(ActMode::Live, false);
+    r.reach_confirm();
+    let v0 = version_of(&r).expect("an offer");
+    r.t.mouse.user_moved_for_test();
+    r.live_gesture_pump();
+    assert!(r.notes().contains(&"act-refused-user-active".to_string()));
+    idle(&mut r, 1900);
+    assert_eq!(version_of(&r), Some(v0));
+    r.t.ctl
+        .note_screen(Some((Context::DungeonExplore, None, Instant::now())));
+    r.t.remote.beat();
+    r.t.ctl.tick(&r.run);
+    assert_eq!(version_of(&r), Some(v0), "retried on another screen");
+    r.t.ctl
+        .note_screen(Some((Context::Combat, None, Instant::now())));
+    r.t.remote.beat();
+    r.t.ctl.tick(&r.run);
+    assert_ne!(version_of(&r), Some(v0), "no retry on the right screen");
+    // (ii) a popup offer on the close button: a popup read of the other
+    // button is the same screen, so only the sub-screen check can refuse it
+    let mut r = rig(ActMode::Live, false);
+    r.screen_ctx = Context::Popup;
+    r.button = Some(PopupButton::Close);
+    r.model = model_with(AnchorId::PopupDismissClose, 100);
+    r.drawn = AnchorId::PopupDismissClose;
+    r.run.first_click_ok = false;
+    r.run.popup_anchor = Some(5);
+    r.t.ctl
+        .offer(popup_input(Some(PopupButton::Close)).unwrap());
+    r.pump(900);
+    assert!(
+        r.notes().contains(&"act-confirm".to_string()),
+        "{:?}",
+        r.notes()
+    );
+    let v0 = version_of(&r).expect("an offer");
+    r.t.mouse.user_moved_for_test();
+    r.live_gesture_pump();
+    assert!(
+        r.notes().contains(&"act-refused-user-active".to_string()),
+        "{:?}",
+        r.notes()
+    );
+    idle(&mut r, 1900);
+    assert_eq!(version_of(&r), Some(v0));
+    r.t.ctl.note_screen(Some((
+        Context::Popup,
+        Some(PopupButton::BottomCentre),
+        Instant::now(),
+    )));
+    r.t.remote.beat();
+    r.t.ctl.tick(&r.run);
+    assert_eq!(version_of(&r), Some(v0), "retried on another sub-screen");
+    r.t.ctl.note_screen(Some((
+        Context::Popup,
+        Some(PopupButton::Close),
+        Instant::now(),
+    )));
+    r.t.remote.beat();
+    r.t.ctl.tick(&r.run);
+    assert_ne!(version_of(&r), Some(v0), "no retry on the right sub-screen");
+}
+
 #[test]
 fn a_two_step_skill_continues_with_the_target_badge_and_its_own_confirm() {
     let mut r = rig(ActMode::Live, false);

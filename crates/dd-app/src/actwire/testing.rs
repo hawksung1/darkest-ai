@@ -63,6 +63,34 @@ pub fn window() -> WindowFacts {
     }
 }
 
+/// A pass decision at `pct` percent for the combat screen (the entry point's
+/// tests may not name `dd_act`, so the input is built here).
+pub fn pass_input(pct: u8) -> ActInput {
+    let a = Action::new("pass");
+    ActInput {
+        screen: Screen::Combat,
+        sub: None,
+        obs: Observation::empty(Phase::Combat),
+        legal: vec![a.clone()],
+        ranked: vec![RankedAction::new(a, 1.0)],
+        lookups: Lookups::default(),
+        pcts: vec![("ui.pass".into(), pct)],
+        selected_slot: None,
+    }
+}
+
+/// Run facts that open the first-click route of the fake world.
+pub fn open_run_gate() -> RunGate {
+    RunGate {
+        first_click_ok: true,
+        popup_anchor: None,
+        identity: Some((PID, START_KEY)),
+        party_ok: true,
+        hud_visible: true,
+        service_alive: true,
+    }
+}
+
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// A controller over the fake world.

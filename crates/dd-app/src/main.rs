@@ -526,6 +526,22 @@ fn presented_confirm_text(drawn_note_keys: &[String]) -> bool {
         .any(|k| matches!(k.as_str(), "act-confirm" | "act-confirm-auto"))
 }
 
+/// The dd-advisor processes other than this one (review F1 of PR #86).
+#[cfg_attr(not(any(windows, feature = "win32-typecheck", test)), allow(dead_code))]
+fn other_advisor_pids(all: &[u32], me: u32) -> Vec<u32> {
+    all.iter().copied().filter(|p| *p != me).collect()
+}
+
+/// Appends `,"key":value` pairs to a one-line JSON object. Exactly one
+/// closing brace is removed: a field that ends in a nested object (the walk
+/// target) keeps its own brace. (`trim_end_matches('}')` removed both and
+/// made every heartbeat with a walk target invalid JSON, so the PC helpers
+/// could not parse it.)
+fn append_json_fields(line: &str, fields: &str) -> String {
+    let body = line.strip_suffix('}').unwrap_or(line);
+    format!("{body}{fields}}}")
+}
+
 /// One `heartbeat` line (see `Session::heartbeat`).
 ///
 /// `act_live` (security review B1 of PR #86): while the Actuator wiring is
@@ -579,6 +595,10 @@ fn next_state_sig(prev: Option<(u64, u128)>, sig: u64, now: u128) -> (u64, u128)
 /// Slack for the raid write that starts a battle versus the moment the
 /// screen first showed that battle (the write can land a little earlier).
 const BATTLE_START_SLACK_MS: u128 = 2000;
+
+/// How long the reading must stay "unknown" before the overlay shows the
+/// n/a box (transitions and animations flicker through it).
+const UNKNOWN_BOX_AFTER: Duration = Duration::from_secs(2);
 
 /// Whether the battle on screen is being played in the watched slot
 /// (review P15-B3, combat-scoped, fail closed): the screen shows a battle,
@@ -786,6 +806,12 @@ struct Session {
     foreground: Option<(bool, Instant)>,
     combat_badge_since: Option<Instant>,
     auto_first_click: bool,
+    /// `--act` was given: the process is a live Actuator run from its
+    /// start to its end (review A-e of PR #86). Derived from the arguments,
+    /// not from whether the controller exists, so the heartbeat tells the
+    /// helpers to stand down before the controller is installed and after
+    /// it could ever be dropped.
+    act_requested_live: bool,
     /// D-081 review B3: the F10 popup route's latch
     /// (`start::POPUP_F10_ANCHOR_LATCH`, false); a field only so tests can
     /// flip it.
@@ -804,6 +830,16 @@ struct Session {
     act: Option<ActController>,
     first_click_verdict: Option<(bool, Instant)>,
     popup_verdict: Option<(u128, Instant)>,
+    /// A screen the reader does not recognise has been steady long enough
+    /// that the overlay shows the n/a box (`hudbox::not_recognised_model`).
+    na_view: bool,
+    /// Since when the reading has been "unknown" without a break.
+    unknown_since: Option<Instant>,
+    /// What the last presented frame showed (any view): the box clock and
+    /// the rows really drawn. Heartbeat `box_*` fields come from here.
+    box_view: Option<dd_app::hudbox::View>,
+    box_clock: dd_app::hudbox::BoxClock,
+    box_drawn: Option<dd_ui::Presented>,
     /// Precompute worker: jobs out, results back.
     pre_tx: std::sync::mpsc::Sender<PrecomputeJob>,
     pre_rx: std::sync::mpsc::Receiver<PrecomputeResult>,
@@ -930,6 +966,7 @@ impl Session {
             foreground: None,
             combat_badge_since: None,
             auto_first_click: args.auto_first_click,
+            act_requested_live: args.act.mode == ActMode::Live,
             f10_popup_latch: dd_app::start::POPUP_F10_ANCHOR_LATCH,
             game_identity: None,
             popup_display: dd_app::popup::PopupDisplay::default(),
@@ -938,6 +975,11 @@ impl Session {
             act: None,
             first_click_verdict: None,
             popup_verdict: None,
+            na_view: false,
+            unknown_since: None,
+            box_view: None,
+            box_clock: dd_app::hudbox::BoxClock::default(),
+            box_drawn: None,
         })
     }
 
@@ -1372,29 +1414,29 @@ impl Session {
                 .slot_root
                 .as_deref()
                 .is_some_and(|root| other_slots_quiet_before_expiry(root, self.started_ms, now)),
+            act_live,
         });
-        let line = format!("{}{walk_fields}}}", line.trim_end_matches('}'));
-        let line = format!("{}{popup_fields}}}", line.trim_end_matches('}'));
+        let line = append_json_fields(&line, &walk_fields);
+        let line = append_json_fields(&line, &popup_fields);
         let f10_fields = self.f10_fields();
-        let line = format!("{}{f10_fields}}}", line.trim_end_matches('}'));
+        let line = append_json_fields(&line, &f10_fields);
+        let box_fields = self.box_fields(act_live);
+        let line = append_json_fields(&line, &box_fields);
         if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
         }
         self.apply_f10_note(now, screen)
     }
 
-    /// The Actuator wiring is installed and live (not dry-run).
+    /// `--act` was given (for the whole process lifetime) or the controller
+    /// installed is live (not dry-run).
     fn act_live(&self) -> bool {
-        self.act.as_ref().is_some_and(|a| a.mode() == ActMode::Live)
+        self.act_requested_live || self.act.as_ref().is_some_and(|a| a.mode() == ActMode::Live)
     }
 
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn set_act(&mut self, act: ActController) {
         self.act = Some(act);
-    }
-
-    fn has_act_note(&self) -> bool {
-        self.model.notes.iter().any(|m| m.key.starts_with("act-"))
     }
 
     fn act_note_screen(&mut self, r: &ScreenRead, at: Instant) {
@@ -1729,9 +1771,21 @@ impl Session {
         self.actor_source = source;
         let key = r.key();
         self.track_state_sig(&key, unix_ms());
+        // A screen the reader does not recognise (town, prep, camp, menus,
+        // loading): the overlay is hidden at first (animations flicker
+        // through "unknown"), and once the reading has been steady for
+        // `UNKNOWN_BOX_AFTER` it shows the n/a box that says no click is
+        // ranked here. Leaving "unknown" drops that box.
+        let unknown = r.context == screen::Context::Unknown;
+        if !unknown {
+            self.unknown_since = None;
+            if std::mem::take(&mut self.na_view) {
+                self.visible = false;
+            }
+        }
         // Dungeon walking: the map is on screen, no battle. The plan comes
-        // from the map and raid saves; the badge is drawn only for verified
-        // anchors (none today), so this shows rows and notes only.
+        // from the map and raid saves; the box shows every candidate with
+        // its percent, or the named reason when there is no plan.
         if r.context == screen::Context::DungeonExplore {
             self.popup_view = false;
             self.popup_display.clear();
@@ -1739,10 +1793,11 @@ impl Session {
             self.screen = Some((r, started));
             self.act_offer_planner(dd_core::Screen::DungeonExplore);
             match self.walk.on_dungeon_frame(unix_ms()) {
-                dd_app::walk::WalkFrame::Unchanged => return false,
-                dd_app::walk::WalkFrame::Hide => {
-                    // No readable map: nothing to show over the dungeon.
-                    return std::mem::replace(&mut self.visible, false);
+                dd_app::walk::WalkFrame::Unchanged => {
+                    // Nothing new to compute, but the overlay must really
+                    // be showing the walk box (a save arriving meanwhile
+                    // must not have replaced it).
+                    return !std::mem::replace(&mut self.visible, true);
                 }
                 dd_app::walk::WalkFrame::Show(b) => {
                     let (model, line) = *b;
@@ -1754,6 +1809,29 @@ impl Session {
             return true;
         }
         self.walk.clear();
+        if unknown {
+            let since = *self.unknown_since.get_or_insert_with(Instant::now);
+            if !self.na_view && since.elapsed() >= UNKNOWN_BOX_AFTER {
+                self.popup_view = false;
+                self.popup_display.clear();
+                self.screen_key = Some(key);
+                self.screen = Some((r, started));
+                self.model = dd_app::hudbox::not_recognised_model();
+                self.na_view = true;
+                self.visible = true;
+                let _ = writeln!(
+                    self.log,
+                    "{{\"kind\":\"screen_na\",\"unix_ms\":{},\"none\":\"screen_not_recognised\"}}",
+                    unix_ms()
+                );
+                return true;
+            }
+            if self.na_view {
+                // Still unrecognised and already showing the box.
+                self.screen = Some((r, started));
+                return false;
+            }
+        }
         if self.screen_key == Some(key) {
             if let Some(s) = &mut self.screen {
                 s.1 = started;
@@ -1884,10 +1962,20 @@ impl Session {
         // unchanged popup reading never re-asserts them (live run
         // 2026-12-13: badge never presented with the advisor started under
         // a popup).
-        let popup_on_screen = screen.is_some_and(|r| r.context == screen::Context::Popup);
-        if !popup_on_screen {
+        // The dungeon map (walk box) and the unrecognised-screen box own the
+        // overlay the same way (live run 2026-12-15: every save written
+        // while walking replaced the walk box with a hidden combat model, so
+        // no box or badge was ever on screen on `dungeon_explore`).
+        let screen_owns_overlay = screen.is_some_and(|r| {
+            matches!(
+                r.context,
+                screen::Context::Popup | screen::Context::DungeonExplore
+            ) || (r.context == screen::Context::Unknown && self.na_view)
+        });
+        if !screen_owns_overlay {
             self.visible = rec.status.shows_panel() && screen_says_combat;
             self.model = model;
+            self.walk.view = false;
             // The decision the HUD now shows is the one on offer to the
             // Actuator (off: nothing happens).
             if self.act.is_some() {
@@ -1995,21 +2083,44 @@ impl Session {
         out
     }
 
+    /// Which model the overlay shows now (one per recognised screen).
+    fn current_view(&self) -> dd_app::hudbox::View {
+        use dd_app::hudbox::View;
+        if self.popup_view {
+            View::Popup
+        } else if self.na_view {
+            View::NotRecognised
+        } else if self.walk.view {
+            View::Walk
+        } else {
+            View::Combat
+        }
+    }
+
+    /// Whether a screen-area copy (which contains our overlay) may be read:
+    /// not while the overlay shows the popup or the not-recognised box.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn screen_copy_allowed(&self) -> bool {
+        !(self.visible
+            && matches!(
+                self.current_view(),
+                dd_app::hudbox::View::Popup | dd_app::hudbox::View::NotRecognised
+            ))
+    }
+
     fn frame_inner(&mut self, w: u32, h: u32, dpi: u32) -> Vec<u8> {
         if !self.visible {
             // An empty frame hides the overlay (run_until).
             self.note_overlay_hidden();
             return Vec::new();
         }
-        let mut layout = self.layout.clone();
-        // A popup draws no panel, except to say what the Actuator wiring
-        // says about it (its confirm text must be on screen to count).
-        layout.show_panel = !self.popup_view || self.has_act_note();
-        layout.min_scale = dd_ui::display::min_scale_for_dpi(dpi);
+        let view = self.current_view();
+        let layout = dd_app::hudbox::layout_for(view, &self.layout, dpi);
         let anchors = AnchorSet::dd1_for_client(w, h);
         // M3: what the frame handed to the overlay really shows decides the
-        // popup badge clock, not what the model asked for.
-        match dd_ui::render_hud_presented(
+        // badge clocks and the heartbeat's badge numbers, not what the
+        // model asked for.
+        match dd_ui::render_hud_frame(
             &mut self.renderer,
             &self.model,
             &self.cat,
@@ -2018,26 +2129,32 @@ impl Session {
             h,
             &layout,
         ) {
-            Some((pm, badges, note_keys)) => {
-                self.presented_badges = badges;
+            Some((pm, presented)) => {
+                self.presented_badges = presented.badge_anchors.clone();
                 // Review A3 of PR #86: the confirm text counts as shown only
                 // if the renderer really drew it in this frame (a note the
-                // layout dropped, or a hidden panel, is not shown).
-                let confirm_visible = presented_confirm_text(&note_keys);
+                // layout dropped is not shown). Taken from what the frame
+                // presented, never from the model's notes.
+                let confirm_visible = presented_confirm_text(&presented.note_keys);
                 let drawn = self.presented_badges.clone();
                 if let Some(act) = self.act.as_mut() {
                     act.on_frame(&self.model, &drawn, confirm_visible);
                 }
-                if !self.popup_view && !self.presented_badges.is_empty() {
+                if view == dd_app::hudbox::View::Combat && !self.presented_badges.is_empty() {
                     self.combat_badge_since.get_or_insert_with(Instant::now);
                 } else {
                     self.combat_badge_since = None;
                 }
-                if self.popup_view {
+                if view == dd_app::hudbox::View::Popup {
                     self.popup_display.on_presented(&self.presented_badges);
                 } else {
                     self.popup_display.on_hidden();
                 }
+                self.walk
+                    .note_presented((view == dd_app::hudbox::View::Walk).then_some(&presented));
+                self.box_view = Some(view);
+                self.box_clock.on_presented(&presented);
+                self.box_drawn = Some(presented);
                 dd_ui::to_bgra_premultiplied(&pm)
             }
             None => {
@@ -2058,6 +2175,10 @@ impl Session {
         self.presented_badges.clear();
         self.combat_badge_since = None;
         self.popup_display.on_hidden();
+        self.walk.note_presented(None);
+        self.box_view = None;
+        self.box_clock.on_hidden();
+        self.box_drawn = None;
     }
 
     /// D-081: a hardware F10 press (OS event time `at`) reached the overlay
@@ -2156,6 +2277,48 @@ impl Session {
             popup_latch_open: self.f10_popup_latch,
         };
         self.start.update(&input);
+    }
+
+    /// The `box_*` heartbeat fields: what the last presented frame really
+    /// showed of the ranked-action box (the view, how long its top number has
+    /// been up, that number, the sum of every number drawn, the row count,
+    /// and the named n/a reason when nothing is ranked). All null while no
+    /// frame is presented.
+    fn box_fields(&self, act_live: bool) -> String {
+        // Closed (all null) while the advisor's own Actuator is live: no
+        // helper may read a drawn number then (review A-a of PR #86).
+        let shown = self.visible && self.box_drawn.is_some() && !act_live;
+        let view = self
+            .box_view
+            .filter(|_| shown)
+            .map_or("null".to_string(), |v| format!("\"{}\"", v.name()));
+        let num = |v: Option<u128>| v.map_or("null".to_string(), |v| v.to_string());
+        let (ms, pct, sum) = if shown {
+            (
+                self.box_clock.ms(),
+                self.box_clock.pct().map(u128::from),
+                self.box_clock.sum().map(u128::from),
+            )
+        } else {
+            (None, None, None)
+        };
+        let rows = self
+            .box_drawn
+            .as_ref()
+            .filter(|_| shown)
+            .map_or("null".to_string(), |p| p.rows.len().to_string());
+        let na = self
+            .box_drawn
+            .as_ref()
+            .filter(|_| shown)
+            .and_then(|p| p.na_reason.as_ref())
+            .map_or("null".to_string(), |t| dd_app::hudbox::json_string(t));
+        format!(
+            ",\"box_view\":{view},\"box_ms\":{},\"box_pct\":{},\"box_sum\":{},\"box_rows\":{rows},\"box_na\":{na}",
+            num(ms),
+            num(pct),
+            num(sum)
+        )
     }
 
     /// The `f10_*` heartbeat fields (D-081), as `,"key":value` pairs.
@@ -2367,6 +2530,23 @@ fn build_act(
         )?;
         actwire::arm_spare_slot(&root.slot, &remote, profile)?;
     }
+    if flags.mode == ActMode::Live {
+        // Review F1 of PR #86: the helpers trust one advisor's heartbeat, so
+        // a live Actuator run starts only when it is the only dd-advisor.
+        let ids = dd_ui::win32::safety::process_ids_named("dd-advisor.exe")
+            .map_err(|e| format!("cannot list the running processes: {e}"))?;
+        let others = other_advisor_pids(&ids, std::process::id());
+        if !others.is_empty() {
+            return Err(format!(
+                "--act needs to be the only dd-advisor process; another one is running (pid {})",
+                others
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
     let (parts, hooks) = actwire::split_root(root);
     if flags.mode == ActMode::Live {
         // Ctrl+C / console close / logoff / shutdown latch the stop and
@@ -2538,7 +2718,15 @@ fn overlay(
             // Still busy with an earlier frame (the game's window did not
             // answer in time): skip this poll, never block the HUD.
             None => return Some(dirty),
-            Some(Err(_)) if in_front && win32::window_is_unobstructed(gw, g.client) => {
+            // A screen-area copy contains our own overlay, so while the popup
+            // or the not-recognised box is up it is not read (the popup
+            // probes would see the box; `dd-hud.md` 5.3). The box also sits
+            // in the one corner the probes do not use.
+            Some(Err(_))
+                if in_front
+                    && tick_session.borrow().screen_copy_allowed()
+                    && win32::window_is_unobstructed(gw, g.client) =>
+            {
                 own_window = false;
                 match win32::capture_screen_rect(g.client) {
                     Ok(px) => px,
@@ -2939,6 +3127,16 @@ mod tests {
     }
 
     #[test]
+    fn appended_fields_keep_a_nested_object_closed() {
+        let l = append_json_fields("{\"a\":1}", ",\"t\":{\"x\":2}");
+        let l = append_json_fields(&l, ",\"b\":3");
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["a"], 1);
+        assert_eq!(v["t"]["x"], 2);
+        assert_eq!(v["b"], 3);
+    }
+
+    #[test]
     fn heartbeat_line_is_json_with_slot_and_screen() {
         let l = heartbeat_line(
             1_797_000_000_000,
@@ -2970,6 +3168,60 @@ mod tests {
         assert!(v["agree_age_ms"].is_null());
     }
 
+    /// Review A3 / mutation M5 of PR #86, through the real `frame_inner`:
+    /// a request is marked shown only when the frame the renderer drew
+    /// contains the confirm text. A model that lists the note but whose
+    /// layout dropped it (60 notes ahead of it) does not count; the same
+    /// note in a short list does.
+    #[test]
+    fn frame_inner_marks_the_request_shown_only_when_the_frame_drew_the_confirm_text() {
+        use dd_app::actwire::{ActMode, testing};
+        let (mut s, dir, w, _stop) = f10_session("m5", false);
+        let testing::TestRig { ctl, remote, .. } = testing::build(ActMode::Live, false);
+        s.set_act(ctl);
+        s.visible = true;
+        s.popup_view = false;
+        s.model = dd_ui::HudModel::empty();
+        s.model.badges = Some(vec![dd_ui::model::Highlight {
+            anchor: dd_ui::AnchorId::PassButton,
+            rank: 1,
+            prob: Some(0.30),
+            pct: Some(30),
+            badge: true,
+        }]);
+        let run = testing::open_run_gate();
+        s.act.as_mut().unwrap().offer(testing::pass_input(30));
+        let pending = |s: &Session| s.act.as_ref().unwrap().confirm_pending();
+        // Run until the gate asked for the user's F9 (the badge was drawn
+        // for its dwell by real frames, the text is not in the model yet).
+        for _ in 0..200 {
+            remote.beat();
+            let act = s.act.as_mut().unwrap();
+            act.note_screen(Some((screen::Context::Combat, None, Instant::now())));
+            act.tick(&run);
+            if pending(&s) {
+                break;
+            }
+            assert!(!s.frame_inner(1280, 720, 96).is_empty());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(pending(&s), "no confirm request was made");
+        // The model lists the confirm note, but 60 notes ahead of it push it
+        // out of the panel: the frame does not show it, so nothing is shown.
+        s.model.notes = (0..60).map(|_| "note-demo".into()).collect();
+        s.model.notes.push("act-confirm".into());
+        assert!(!s.frame_inner(1280, 720, 96).is_empty());
+        assert!(
+            pending(&s),
+            "marked shown although the frame did not draw it"
+        );
+        // Now the note is in the panel: shown.
+        s.model.notes = vec!["act-confirm".into()];
+        assert!(!s.frame_inner(1280, 720, 96).is_empty());
+        assert!(!pending(&s), "the drawn confirm text did not count");
+        cleanup(&dir, &w);
+    }
+
     /// Review A3 of PR #86: the confirm text counts only when the frame drew it.
     #[test]
     fn the_confirm_text_counts_only_when_the_frame_drew_it() {
@@ -2979,6 +3231,80 @@ mod tests {
         assert!(!presented_confirm_text(&keys(&["act-would-click", "x"])));
         // a panel that was not drawn, or notes the layout dropped: no keys
         assert!(!presented_confirm_text(&[]));
+    }
+
+    /// Review A-e / A-a of PR #86: `act_live` comes from the `--act` flag for
+    /// the whole process lifetime (no controller is installed here at all),
+    /// and then every helper-readable gate is closed in the same heartbeat
+    /// line: slot_live, agree, first_click_ok, popup_dismiss_ok, the walk
+    /// gate and the box fields. A dry run leaves them as they were.
+    #[test]
+    fn act_live_follows_the_flag_not_the_controller_and_closes_every_helper_gate() {
+        for (tag, extra, live) in [
+            ("acte-live", vec!["--overlay", "--act"], true),
+            ("acte-dry", vec!["--overlay", "--act-dry-run"], false),
+            ("acte-off", vec![], false),
+        ] {
+            let (mut s, dir) = scratch_session_with(tag, &extra);
+            assert!(s.act.is_none(), "no controller in this test");
+            s.visible = true;
+            // a presented frame with a drawn box (the box_* fields would
+            // carry its number when open), made by the real frame path
+            s.model.actions = vec![dd_ui::HudAction {
+                label: "action-pass".into(),
+                prob: Some(1.0),
+                reason: None,
+                highlights: Vec::new(),
+                pct: Some(100),
+                confirm: false,
+            }];
+            assert!(!s.frame_inner(1280, 720, 96).is_empty());
+            s.last_heartbeat = None;
+            s.heartbeat();
+            let hb = last_heartbeat(&dir);
+            assert_eq!(hb["act_live"], live, "{tag}: {hb}");
+            if !live {
+                assert_eq!(hb["box_view"], "combat", "{tag}: {hb}");
+                assert_eq!(hb["box_rows"], 1, "{tag}: {hb}");
+            }
+            if live {
+                assert_eq!(hb["slot_live"], false, "{hb}");
+                assert_eq!(hb["agree"], false, "{hb}");
+                assert_eq!(hb["first_click_ok"], false, "{hb}");
+                assert_eq!(hb["popup_dismiss_ok"], false, "{hb}");
+                assert_eq!(hb["walk_step_ok"], false, "{hb}");
+                for (k, list) in [
+                    ("first_click_blockers", &hb["first_click_blockers"]),
+                    ("popup_blockers", &hb["popup_blockers"]),
+                    ("walk_blockers", &hb["walk_blockers"]),
+                ] {
+                    assert!(
+                        list.as_array()
+                            .unwrap()
+                            .contains(&serde_json::json!("act_live")),
+                        "{k}: {hb}"
+                    );
+                }
+                for k in [
+                    "box_view", "box_ms", "box_pct", "box_sum", "box_rows", "box_na",
+                ] {
+                    assert!(hb[k].is_null(), "{k}: {hb}");
+                }
+                for k in ["walk_badge_ms", "walk_badge_pct", "walk_badge_area"] {
+                    assert!(hb[k].is_null(), "{k}: {hb}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Review F1 of PR #86: `--act` refuses to start beside another advisor.
+    #[test]
+    fn another_advisor_process_is_found_by_its_pid() {
+        assert!(other_advisor_pids(&[], 10).is_empty());
+        assert!(other_advisor_pids(&[10], 10).is_empty());
+        assert_eq!(other_advisor_pids(&[10, 11, 12], 10), vec![11, 12]);
+        assert_eq!(other_advisor_pids(&[11], 10), vec![11]);
     }
 
     /// Security review B1 (PR #86): while the Actuator is live the line
@@ -3213,6 +3539,287 @@ mod tests {
         r.popup_button = None;
         s.on_screen(r, Instant::now(), Vec::new());
         assert!(!s.visible && !s.popup_view);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- the ranked-action box on every recognised screen -------------------
+
+    fn dungeon_read() -> ScreenRead {
+        ScreenRead {
+            context: screen::Context::DungeonExplore,
+            popup_button: None,
+            ..popup_read()
+        }
+    }
+
+    fn unknown_read() -> ScreenRead {
+        ScreenRead {
+            context: screen::Context::Unknown,
+            popup_button: None,
+            ..popup_read()
+        }
+    }
+
+    fn walk_plan_3() -> dd_app::walk_plan::WalkPlan {
+        use dd_app::walk_plan::{Objective, WalkCandidate, WalkPlan};
+        WalkPlan {
+            objective: Objective::ExploreFrontier,
+            target: 9,
+            target_name: "rooT".into(),
+            candidates: [("corE", 0.5f32), ("rooB", 0.3), ("coBF", 0.2)]
+                .iter()
+                .enumerate()
+                .map(|(i, (n, p))| WalkCandidate {
+                    area: i as i32,
+                    name: (*n).into(),
+                    cost: 4,
+                    prob: *p,
+                })
+                .collect(),
+            objective_unmodeled: false,
+        }
+    }
+
+    /// Live run 2026-12-15 (`screen=dungeon_explore`, `walk_best=corE`,
+    /// `walk_plan_pct=100`, `walk_badge_ms=null`, no box on screen): the walk
+    /// box was set when the dungeon was read, then the next save arriving
+    /// (the raid file is written while walking) replaced the model with a
+    /// hidden combat model, and the unchanged dungeon reading never put the
+    /// box back. A save in any order must leave the box on screen, and the
+    /// frame that is drawn must feed the heartbeat.
+    #[test]
+    fn a_save_arriving_on_the_dungeon_screen_keeps_the_walk_box_on_screen() {
+        for order in [
+            vec!["screen", "save", "screen", "frame"],
+            vec!["save", "screen", "frame", "save", "screen", "frame"],
+            vec!["screen", "frame", "save", "frame", "screen", "frame"],
+        ] {
+            let (mut s, dir) = scratch_session("wb");
+            s.walk
+                .install_plan(Ok(walk_plan_3()), unix_ms().saturating_sub(500));
+            let mut hash = 0u64;
+            for what in &order {
+                match *what {
+                    "screen" => {
+                        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+                    }
+                    "save" => {
+                        // A different save each time, as the game writes them.
+                        let mut w = idle_save();
+                        hash += 1;
+                        w.snapshot.round = Some(hash as i32);
+                        s.on_snapshot(w);
+                    }
+                    _ => {
+                        let f = s.frame(1280, 720, 96);
+                        assert!(!f.is_empty(), "overlay frame, order {order:?}");
+                    }
+                }
+            }
+            assert!(s.visible && s.walk.view, "order {order:?}");
+            assert_eq!(s.current_view(), dd_app::hudbox::View::Walk);
+            assert_eq!(s.model.actions.len(), 3, "the walk rows, order {order:?}");
+            // The drawn frame feeds the clocks; the heartbeat reports the
+            // number that was drawn next to the plan's number.
+            let presented = s.box_drawn.clone().expect("a presented frame");
+            assert_eq!(presented.rows.len(), 3);
+            assert_eq!(presented.pct_sum(), 100);
+            s.heartbeat();
+            let hb = last_heartbeat(&dir);
+            assert_eq!(hb["screen"], "dungeon_explore");
+            assert_eq!(hb["box_view"], "walk");
+            assert_eq!(hb["box_pct"], 50);
+            assert_eq!(hb["box_sum"], 100);
+            assert_eq!(hb["box_rows"], 3);
+            assert!(hb["box_ms"].is_u64(), "{hb}");
+            assert_eq!(hb["walk_plan_pct"], 50);
+            assert_eq!(hb["walk_box_sum"], 100);
+            // D-070: the corner box is not the badge of a click. The walk
+            // anchors are unverified, so no badge sits on the target and the
+            // badge fields stay empty while the box is up.
+            assert!(hb["walk_badge_ms"].is_null(), "{hb}");
+            assert!(hb["walk_badge_pct"].is_null(), "{hb}");
+            let blockers = hb["walk_blockers"].to_string();
+            assert!(
+                blockers.contains("target_badge_not_presented"),
+                "{blockers}"
+            );
+            assert!(blockers.contains("badge_not_shown"), "{blockers}");
+            assert_eq!(hb["walk_target"]["area"], "corE");
+            // The step itself stays closed (the click target is unmeasured).
+            assert_eq!(hb["walk_step_ok"], false);
+            assert!(blockers.contains("target_unverified"), "{blockers}");
+            drop(s);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// No plan on the dungeon screen (unreadable saves): a box with the
+    /// named reason and "n/a", not nothing, and no badge number.
+    #[test]
+    fn the_dungeon_screen_without_a_plan_shows_the_named_reason() {
+        let (mut s, dir) = scratch_session("wn");
+        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+        assert!(s.visible && s.walk.view);
+        let f = s.frame(1280, 720, 96);
+        assert!(!f.is_empty());
+        let p = s.box_drawn.clone().unwrap();
+        assert!(p.rows.is_empty());
+        assert!(p.na_reason.as_deref().unwrap().contains("not readable"));
+        s.heartbeat();
+        let hb = last_heartbeat(&dir);
+        assert_eq!(hb["box_view"], "walk");
+        assert!(hb["box_na"].as_str().unwrap().contains("not readable"));
+        assert!(hb["box_pct"].is_null() && hb["box_ms"].is_null());
+        assert!(hb["walk_badge_ms"].is_null() && hb["walk_badge_pct"].is_null());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A popup shows its box with the one row at 100 %, top-left (off the
+    /// close button), alongside the badge on the verified close X.
+    #[test]
+    fn the_popup_shows_a_box_with_its_one_row() {
+        let (mut s, dir) = scratch_session("wp");
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        s.on_snapshot(idle_save());
+        let f = s.frame(1280, 720, 96);
+        assert!(!f.is_empty());
+        let p = s.box_drawn.clone().unwrap();
+        assert_eq!(p.top_pct(), Some(100));
+        assert_eq!(p.badge_anchors, vec![dd_ui::AnchorId::PopupDismissClose]);
+        s.heartbeat();
+        let hb = last_heartbeat(&dir);
+        assert_eq!(hb["box_view"], "popup");
+        assert_eq!(hb["box_pct"], 100);
+        assert!(hb["popup_badge_ms"].is_u64());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reading nothing recognises (town, prep, camp, menus): hidden while
+    /// it flickers, then the n/a box that says no click is ranked; a save
+    /// arriving does not hide it, and a recognised screen replaces it.
+    #[test]
+    fn an_unrecognised_screen_gets_the_na_box_after_it_is_steady() {
+        let (mut s, dir) = scratch_session("wu");
+        s.on_screen(unknown_read(), Instant::now(), Vec::new());
+        assert!(!s.visible && !s.na_view, "a flicker shows nothing");
+        s.unknown_since = Instant::now().checked_sub(Duration::from_secs(3));
+        assert!(s.on_screen(unknown_read(), Instant::now(), Vec::new()));
+        assert!(s.visible && s.na_view);
+        s.on_snapshot(idle_save());
+        assert!(s.visible && s.na_view, "a save must not hide the n/a box");
+        let f = s.frame(1280, 720, 96);
+        assert!(!f.is_empty());
+        let p = s.box_drawn.clone().unwrap();
+        assert!(p.na_reason.as_deref().unwrap().contains("not recognised"));
+        s.heartbeat();
+        let hb = last_heartbeat(&dir);
+        assert_eq!(hb["box_view"], "not_recognised");
+        assert!(hb["box_pct"].is_null());
+        // A recognised screen takes over.
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        assert!(!s.na_view && s.popup_view);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A session on the dungeon screen with the walk box presented once.
+    fn walk_session(tag: &str) -> (Session, PathBuf) {
+        let (mut s, dir) = scratch_session(tag);
+        s.walk
+            .install_plan(Ok(walk_plan_3()), unix_ms().saturating_sub(500));
+        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+        assert!(!s.frame(1280, 720, 96).is_empty());
+        assert!(s.walk.box_ms().is_some());
+        (s, dir)
+    }
+
+    /// Mutant killers for the presented-frame plumbing (security review A3).
+    #[test]
+    fn a_hidden_overlay_resets_the_walk_clock_even_when_nothing_else_does() {
+        let (mut s, dir) = walk_session("mh");
+        s.walk.backdate_clocks(5_000);
+        // The overlay is hidden (game minimized, not in front ...): the
+        // empty frame must clear the clock without `walk.clear()` running.
+        s.visible = false;
+        assert!(s.frame(1280, 720, 96).is_empty());
+        assert_eq!(
+            s.walk.box_ms(),
+            None,
+            "note_overlay_hidden clears the walk clock"
+        );
+        assert!(s.box_drawn.is_none());
+        // Hidden -> popup frame -> dungeon frame: the dwell starts again.
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        assert!(!s.frame(1280, 720, 96).is_empty());
+        assert_eq!(s.walk.box_ms(), None, "a popup frame feeds no walk clock");
+        // (leaving the dungeon forgot the plan; a real read brings it back)
+        s.walk
+            .install_plan(Ok(walk_plan_3()), unix_ms().saturating_sub(500));
+        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+        assert!(!s.frame(1280, 720, 96).is_empty());
+        assert!(s.walk.box_ms().unwrap() < 1_000, "{:?}", s.walk.box_ms());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_frame_of_the_walk_view_feeds_the_walk_clock() {
+        let (mut s, dir) = walk_session("mv");
+        s.walk.backdate_clocks(5_000);
+        // The walk model is still current for the walk state, but the
+        // session now shows another view: that frame is not a walk frame.
+        for other in ["popup", "na"] {
+            s.walk.backdate_clocks(5_000);
+            s.popup_view = other == "popup";
+            s.na_view = other == "na";
+            assert!(!s.frame(1280, 720, 96).is_empty());
+            assert_eq!(s.walk.box_ms(), None, "{other} frame");
+            assert!(s.box_view.is_some_and(|v| v != dd_app::hudbox::View::Walk));
+            // Back on the walk view the clock runs again from zero.
+            s.popup_view = false;
+            s.na_view = false;
+            assert!(!s.frame(1280, 720, 96).is_empty());
+            assert!(s.walk.box_ms().unwrap() < 1_000);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn leaving_the_na_box_hides_the_overlay_unless_the_new_screen_shows_something() {
+        let (mut s, dir) = scratch_session("ml");
+        s.unknown_since = Instant::now().checked_sub(Duration::from_secs(3));
+        s.on_screen(unknown_read(), Instant::now(), Vec::new());
+        assert!(s.visible && s.na_view);
+        // A battle reading with no save to advise from: nothing to show, so
+        // the n/a box must not linger over the game.
+        s.on_screen(combat_read(), Instant::now(), Vec::new());
+        assert!(!s.na_view);
+        assert!(
+            !s.visible,
+            "the n/a box must not stay up on a battle screen"
+        );
+        // Back to unknown and steady, then the dungeon: the walk box owns it.
+        s.unknown_since = Instant::now().checked_sub(Duration::from_secs(3));
+        s.on_screen(unknown_read(), Instant::now(), Vec::new());
+        assert!(s.visible && s.na_view);
+        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+        assert!(!s.na_view && s.visible && s.walk.view);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_popup_and_na_boxes_stop_screen_copy_reads() {
+        let (mut s, dir) = scratch_session("mc");
+        assert!(s.screen_copy_allowed());
+        s.on_screen(popup_read(), Instant::now(), Vec::new());
+        assert!(!s.screen_copy_allowed(), "popup box up");
+        s.on_screen(dungeon_read(), Instant::now(), Vec::new());
+        assert!(
+            s.screen_copy_allowed(),
+            "walk box sits top-right, off the probes"
+        );
+        s.unknown_since = Instant::now().checked_sub(Duration::from_secs(3));
+        s.on_screen(unknown_read(), Instant::now(), Vec::new());
+        assert!(!s.screen_copy_allowed(), "n/a box up");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3494,7 +4101,7 @@ mod tests {
         let keys: Vec<String> = s.model.notes.iter().map(|m| m.key.to_string()).collect();
         assert!(keys.contains(&"act-mode-dry-run".to_string()), "{keys:?}");
         assert!(keys.contains(&"act-would-click".to_string()), "{keys:?}");
-        assert!(s.has_act_note());
+        assert!(s.model.notes.iter().any(|m| m.key.starts_with("act-")));
         assert!(backend.events().is_empty());
         cleanup(&dir, &w);
     }
@@ -3642,6 +4249,7 @@ mod tests {
             reason: None,
             highlights: Vec::new(),
             pct: Some(100),
+            confirm: false,
         }];
         s.combat_badge_since = Instant::now().checked_sub(Duration::from_secs(2));
         pause();

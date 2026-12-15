@@ -31,11 +31,16 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WPARAM,
+};
 use windows_sys::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
 };
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::{
@@ -865,10 +870,12 @@ static CONSOLE_GATE: OnceLock<Arc<Gate>> = OnceLock::new();
 /// the stop; Windows gives a console handler about five seconds on a close.
 pub const CONSOLE_RELEASE_WAIT: Duration = Duration::from_millis(1500);
 
-/// Runs on a thread the OS creates for Ctrl+C, Ctrl+Break, console close,
-/// logoff and shutdown. Latches the stop and waits for the release; then
-/// returns FALSE so the default handler still ends the process (the user
-/// wanted it to end). Sends no input.
+/// Runs on a thread the OS creates for Ctrl+C, Ctrl+Break and console
+/// close (logoff and shutdown events are delivered to services only, so an
+/// interactive process hears of them as `WM_QUERYENDSESSION` /
+/// `WM_ENDSESSION` in the overlay window: [`session_ending`]). Latches the
+/// stop and waits for the release; then returns FALSE so the default handler
+/// still ends the process (the user wanted it to end). Sends no input.
 unsafe extern "system" fn console_ctrl(_ctrl_type: u32) -> BOOL {
     if let Some(gate) = CONSOLE_GATE.get() {
         let _ = gate.stop_and_wait_released(CONSOLE_RELEASE_WAIT);
@@ -876,8 +883,18 @@ unsafe extern "system" fn console_ctrl(_ctrl_type: u32) -> BOOL {
     0
 }
 
+/// Called from the overlay window procedure on `WM_QUERYENDSESSION` and
+/// `WM_ENDSESSION` (logoff, shutdown, restart; review A-c of PR #86): the
+/// same stop-and-release as the console handler. A no-op when no live
+/// Actuator installed it. Idempotent, sends no input.
+pub fn session_ending() {
+    if let Some(gate) = CONSOLE_GATE.get() {
+        let _ = gate.stop_and_wait_released(CONSOLE_RELEASE_WAIT);
+    }
+}
+
 /// Installs the console control handler: from now on Ctrl+C, closing the
-/// console window, logoff and shutdown latch the emergency stop and release
+/// console window (and, through [`session_ending`], logoff and shutdown) latch the emergency stop and release
 /// any held button or in-flight click before the process ends (a button
 /// still down when the process dies would stay down in the game). Live
 /// `--act` only; idempotent. Unverified on the PC until the first run
@@ -892,4 +909,34 @@ pub fn install_console_stop(gate: Arc<Gate>) -> std::io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+/// Process ids of every running process whose executable file name is
+/// `exe_name` (case-insensitive), from a process snapshot (review F1 of
+/// PR #86: `--act` must not start while another dd-advisor runs, because
+/// the PC helpers trust one advisor's heartbeat). Names only, no process
+/// is opened. `Err` when the snapshot cannot be taken (the caller refuses
+/// to start: fail closed).
+pub fn process_ids_named(exe_name: &str) -> std::io::Result<Vec<u32>> {
+    let mut out = Vec::new();
+    // SAFETY: the snapshot handle is closed on every path; the entry has
+    // its size set as the API requires.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut e) != 0;
+        while ok {
+            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+            if String::from_utf16_lossy(&e.szExeFile[..len]).eq_ignore_ascii_case(exe_name) {
+                out.push(e.th32ProcessID);
+            }
+            ok = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
+    }
+    Ok(out)
 }

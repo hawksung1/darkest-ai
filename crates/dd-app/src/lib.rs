@@ -4,6 +4,7 @@
 pub mod actwire;
 pub mod advice;
 pub mod clickflow;
+pub mod hudbox;
 pub mod live;
 pub mod popup;
 pub mod scoring;

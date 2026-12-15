@@ -79,6 +79,15 @@ pub struct HeroView<'a> {
 }
 
 impl<'a> HeroView<'a> {
+    /// A hero view over an inline hero object (a Stage Coach recruit in
+    /// `persist.town`, which has the same fields as an embedded roster hero).
+    pub(crate) fn from_object(guid: u64, root: &'a Object) -> Self {
+        HeroView {
+            guid,
+            root: Some(root),
+        }
+    }
+
     /// Roster guid (the key in `heroes`).
     pub fn guid(&self) -> u64 {
         self.guid

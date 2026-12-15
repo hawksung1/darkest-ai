@@ -155,6 +155,9 @@ function Heartbeat {
   # live (--act), no helper path may click, whatever slot_live/agree say.
   $actWhy = Test-ActLive $j
   if ($actWhy) { Fail $actWhy }
+  # One advisor (review F1 of PR #86): exactly one dd-advisor process, the one the heartbeat names.
+  $oneWhy = Test-SingleAdvisor @(Get-Process -Name "dd-advisor" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) $j.pid
+  if ($oneWhy) { Fail $oneWhy }
   # Battles only: the dungeon screen has no signal tied to the watched save
   # strong enough to rule out another profile (review P15), so it is refused.
   if ($script:popup) {
