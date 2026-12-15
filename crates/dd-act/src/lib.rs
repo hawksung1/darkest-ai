@@ -46,16 +46,18 @@ pub mod geometry;
 pub mod host;
 pub mod limits;
 pub mod plan;
+#[cfg(test)]
+mod plan_tier2_tests;
 pub mod target;
 #[cfg(any(windows, feature = "win32-typecheck"))]
 pub mod win;
 
-pub use actuator::{Actuator, ClickReport, ClickRequest, Config, Deps, PendingStep};
+pub use actuator::{Actuator, ClickReport, ClickRequest, Config, Deps, PendingStep, Preview};
 pub use error::Refusal;
 pub use geometry::{ClientGeometry, ScreenRect, normalize_absolute};
 pub use host::{
-    BadgeProof, BadgeSource, Host, NoConsent, ScreenProbe, ScreenRead, StartConsent, StopFile,
-    StopSignal, WindowFacts,
+    BadgeProof, BadgeSource, HardPress, Host, NoConsent, NoMouseHook, NoPress, ScreenProbe,
+    ScreenRead, StartConsent, StopFile, StopSignal, UserMouse, WindowFacts,
 };
 pub use plan::{ClickPlan, ClickStep, Lookups, PlanContext, SkillInfo, SkillSide, build_plan};
 pub use target::{ClickTarget, Dd1Layout, Effect, Layout, Own, SubScreen, TargetId};

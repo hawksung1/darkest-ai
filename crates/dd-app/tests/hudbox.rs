@@ -212,6 +212,40 @@ fn the_panel_off_never_counts_as_a_drawn_box() {
     assert!(p.rows.is_empty() && p.top_pct().is_none());
 }
 
+/// Review A3 of PR #86 on the merged HUD: every view keeps its panel on
+/// whatever the base options say, and an Actuator note on a popup, walk or
+/// not-recognised box is really drawn (listed in `Presented::note_keys`),
+/// which is what makes the confirm text count as shown.
+#[test]
+fn an_actuator_note_stays_on_the_panel_of_every_view_and_is_presented() {
+    let off = LayoutOptions {
+        show_panel: false,
+        ..Default::default()
+    };
+    let models = [
+        (
+            View::Popup,
+            dd_app::advice::popup_model(Some(dd_app::screen::PopupButton::Close)),
+        ),
+        (View::NotRecognised, not_recognised_model()),
+        (
+            View::Walk,
+            walk_model(&Ok(plan(Objective::ExploreFrontier, &[0.5, 0.5]))),
+        ),
+    ];
+    for (view, mut m) in models {
+        assert!(layout_for(view, &off, 96).show_panel, "{view:?}");
+        m.notes.insert(0, "act-confirm".into());
+        m.notes.insert(1, "act-mode-live".into());
+        let (_, p) = show(&m, view, 1280, 720);
+        assert!(
+            p.note_keys.iter().any(|k| k == "act-confirm"),
+            "{view:?}: {:?}",
+            p.note_keys
+        );
+    }
+}
+
 // ---- the heartbeat number equals the drawn number ---------------------------
 
 fn fixture_slot(tag: &str) -> PathBuf {
@@ -238,6 +272,7 @@ fn ctx() -> WalkCtx {
         screen_is_dungeon: true,
         slot_root_detected: true,
         other_slots_quiet: true,
+        act_live: false,
     }
 }
 

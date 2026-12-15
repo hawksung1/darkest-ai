@@ -313,6 +313,7 @@ mod tests {
                 .collect(),
             other_pct: other,
             na_reason: None,
+            note_keys: Vec::new(),
         }
     }
 

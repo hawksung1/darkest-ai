@@ -86,6 +86,20 @@ impl Host for FakeHost {
     }
 }
 
+struct FakeMouse(Mutex<Option<Duration>>);
+impl UserMouse for FakeMouse {
+    fn idle(&self) -> Option<Duration> {
+        *self.0.lock().unwrap()
+    }
+}
+
+struct FakePress(Mutex<Option<Instant>>);
+impl HardPress for FakePress {
+    fn latest(&self) -> Option<Instant> {
+        *self.0.lock().unwrap()
+    }
+}
+
 struct FakeScreen(Mutex<Option<ScreenRead>>);
 impl ScreenProbe for FakeScreen {
     fn current(&self) -> Option<ScreenRead> {
@@ -113,6 +127,8 @@ struct Rec {
     events: Mutex<Vec<InputEvent>>,
     fail_up: AtomicBool,
     fail_down: AtomicBool,
+    /// The user grabs the mouse as soon as our cursor move happened.
+    grab_after_move: Mutex<Option<Arc<FakeMouse>>>,
 }
 impl Sink for Rec {
     fn send(&self, ev: InputEvent) -> Result<(), Refusal> {
@@ -121,6 +137,11 @@ impl Sink for Rec {
             && !self.stuck.load(Ordering::SeqCst)
         {
             *self.cursor.lock().unwrap() = Some((x, y));
+        }
+        if let InputEvent::MoveTo { .. } = ev
+            && let Some(m) = self.grab_after_move.lock().unwrap().as_ref()
+        {
+            *m.0.lock().unwrap() = Some(Duration::from_millis(10));
         }
         match ev {
             InputEvent::ButtonUp(_) if self.fail_up.load(Ordering::SeqCst) => {
@@ -171,6 +192,7 @@ fn test_cfg() -> Config {
         progress_max_age: Duration::from_millis(400),
         idle_min: Duration::from_secs(60),
         max_anomalies: 3,
+        mouse_quiet: Duration::from_secs(3),
     }
 }
 
@@ -180,6 +202,8 @@ struct Fx {
     stop: Arc<FakeStop>,
     consent: Arc<FakeConsent>,
     host: Arc<FakeHost>,
+    mouse: Arc<FakeMouse>,
+    press: Arc<FakePress>,
     screen: Arc<FakeScreen>,
     badges: Arc<FakeBadges>,
     rec: Rec,
@@ -224,6 +248,8 @@ impl Fx {
         });
         let screen = Arc::new(FakeScreen(Mutex::new(None)));
         let badges = Arc::new(FakeBadges(Mutex::new(Vec::new()), AtomicBool::new(false)));
+        let mouse = Arc::new(FakeMouse(Mutex::new(Some(Duration::from_secs(600)))));
+        let press = Arc::new(FakePress(Mutex::new(None)));
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let stop_path =
             std::env::temp_dir().join(format!("dd-act-test-{}-{n}-STOP", std::process::id()));
@@ -235,6 +261,8 @@ impl Fx {
                 consent: consent.clone(),
                 stop: stop.clone(),
                 stop_file: StopFile::new(stop_path.clone()),
+                user_mouse: mouse.clone(),
+                presses: press.clone(),
                 clock: clock.watch(),
             },
             layout,
@@ -246,6 +274,8 @@ impl Fx {
             stop,
             consent,
             host,
+            mouse,
+            press,
             screen,
             badges,
             rec: Rec {
@@ -795,6 +825,217 @@ fn guard_user_presence() {
 }
 
 #[test]
+fn guard_user_mouse_hook() {
+    let fx = Fx::new();
+    let ctx = combat_ctx();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    // no hook answer: refuse (fail closed)
+    *fx.mouse.0.lock().unwrap() = None;
+    fx.refused(&fx.req(&l, &ctx, Some(100)), Refusal::UserActive);
+    // the user moved the mouse 1 s ago: refuse, however long the PC was idle
+    *fx.mouse.0.lock().unwrap() = Some(Duration::from_secs(1));
+    fx.refused(&fx.req(&l, &ctx, Some(100)), Refusal::UserActive);
+    // quiet for the configured time: click
+    *fx.mouse.0.lock().unwrap() = Some(Duration::from_secs(3));
+    fx.run(&fx.req(&l, &ctx, Some(100))).expect("click");
+}
+
+#[test]
+fn the_mouse_grabbed_during_the_cursor_move_aborts_before_the_button() {
+    let fx = Fx::new();
+    let ctx = combat_ctx();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    *fx.rec.grab_after_move.lock().unwrap() = Some(fx.mouse.clone());
+    assert_eq!(
+        fx.run(&fx.req(&l, &ctx, Some(100))),
+        Err(Refusal::UserActive)
+    );
+    let ev = fx.rec.events();
+    assert!(
+        matches!(ev.as_slice(), [InputEvent::MoveTo { .. }]),
+        "{ev:?}"
+    );
+}
+
+#[test]
+fn one_consent_key_press_covers_one_click_while_it_is_the_last_input() {
+    let fx = Fx::new();
+    let ctx = combat_ctx();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    // the user was active just now (their own key press): refused without
+    // a press
+    *fx.host.idle.lock().unwrap() = Some(Duration::from_millis(200));
+    fx.refused(&fx.req(&l, &ctx, Some(100)), Refusal::UserActive);
+    // a press 200 ms ago that is the last input: one click
+    let press = Instant::now()
+        .checked_sub(Duration::from_millis(200))
+        .unwrap();
+    *fx.press.0.lock().unwrap() = Some(press);
+    fx.run(&fx.req(&l, &ctx, Some(100))).expect("covered click");
+    // the press is spent: it never covers a second click, even when our own
+    // earlier input is not what the idle rule sees (forced here)
+    assert_eq!(fx.act.st().spent_press, Some(press));
+    fx.act.st().last_ours = None;
+    std::thread::sleep(Duration::from_millis(40));
+    let l2 = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    *fx.host.idle.lock().unwrap() = Some(Duration::from_millis(300));
+    let n = fx.rec.events().len();
+    assert_eq!(
+        fx.run(&fx.req(&l2, &ctx, Some(100))),
+        Err(Refusal::UserActive)
+    );
+    assert_eq!(fx.rec.events().len(), n);
+    // a new press covers a new click
+    *fx.press.0.lock().unwrap() = Some(
+        Instant::now()
+            .checked_sub(Duration::from_millis(250))
+            .unwrap(),
+    );
+    fx.run(&fx.req(&l2, &ctx, Some(100)))
+        .expect("second press, second click");
+}
+
+#[test]
+fn input_after_the_press_voids_it_and_an_old_press_covers_nothing() {
+    let fx = Fx::new();
+    let ctx = combat_ctx();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    // press 1 s ago, but other input only 50 ms ago: not the last input
+    *fx.press.0.lock().unwrap() = Some(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
+    *fx.host.idle.lock().unwrap() = Some(Duration::from_millis(50));
+    fx.refused(&fx.req(&l, &ctx, Some(100)), Refusal::UserActive);
+    // press 11 s ago and nothing since: too old to cover a click
+    *fx.press.0.lock().unwrap() =
+        Some(Instant::now().checked_sub(Duration::from_secs(11)).unwrap());
+    *fx.host.idle.lock().unwrap() = Some(Duration::from_secs(11));
+    fx.refused(&fx.req(&l, &ctx, Some(100)), Refusal::UserActive);
+    // a press in the future is nothing
+    *fx.press.0.lock().unwrap() = Some(Instant::now() + Duration::from_secs(5));
+    *fx.host.idle.lock().unwrap() = Some(Duration::from_millis(10));
+    fx.refused(&fx.req(&l, &ctx, Some(100)), Refusal::UserActive);
+}
+
+#[test]
+fn a_press_never_overrides_the_mouse_rule() {
+    let fx = Fx::new();
+    let ctx = combat_ctx();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    *fx.host.idle.lock().unwrap() = Some(Duration::from_millis(100));
+    *fx.press.0.lock().unwrap() = Some(
+        Instant::now()
+            .checked_sub(Duration::from_millis(100))
+            .unwrap(),
+    );
+    *fx.mouse.0.lock().unwrap() = Some(Duration::from_millis(500));
+    fx.refused(&fx.req(&l, &ctx, Some(100)), Refusal::UserActive);
+}
+
+#[test]
+fn pending_step_is_none_for_a_context_of_another_observation_or_a_stale_one() {
+    let fx = Fx::new();
+    let ctx = combat_ctx();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    // bound to its own observation: the badge to draw
+    let ok = fx.req(&l, &ctx, Some(100));
+    assert_eq!(
+        fx.act.pending_step(&ok).map(|p| p.badge_key),
+        Some(PASS_KEY.to_string())
+    );
+    // a context that names no observation
+    let unbound = ClickRequest {
+        legal: &l,
+        ctx: Box::leak(Box::new(ctx.clone())),
+        advice_pct: Some(100),
+    };
+    assert_eq!(fx.act.pending_step(&unbound), None);
+    // a context read from another observation
+    let other = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    let mismatched = ClickRequest {
+        legal: &l,
+        ctx: bound(&ctx, &other),
+        advice_pct: Some(100),
+    };
+    assert_eq!(fx.act.pending_step(&mismatched), None);
+    // the action's own observation is no longer the current one
+    assert_eq!(fx.act.pending_step(&ok), None);
+    // a version of another clock
+    let foreign_clock = StateClock::new();
+    let fl = legal_with(&foreign_clock, pass(), Phase::Combat);
+    assert_eq!(fx.act.pending_step(&fx.req(&fl, &ctx, Some(100))), None);
+}
+
+#[test]
+fn preview_sends_nothing_and_changes_nothing() {
+    let fx = Fx::new();
+    let ctx = combat_ctx();
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    let r = fx.req(&l, &ctx, Some(100));
+    for _ in 0..3 {
+        let p = fx.act.preview(&r, Some(1)).expect("preview");
+        assert_eq!(p.badge_key, PASS_KEY);
+        assert_eq!((p.index, p.total), (0, 1));
+        // the window sits at (100, 50), 1280x720 client: the point is the
+        // target's layout point shifted by the origin
+        assert_eq!(p.point.0 as f32, p.layout_point.0.round() + 100.0);
+        assert_eq!(p.point.1 as f32, p.layout_point.1.round() + 50.0);
+        assert!(p.blockers.is_empty(), "{:?}", p.blockers);
+    }
+    // no event, no consent spent, no rate record, no progress: the real
+    // click still works once
+    assert!(fx.rec.events().is_empty());
+    assert!(fx.consent.asked.lock().unwrap().is_empty());
+    fx.run(&r).expect("the real click after previews");
+}
+
+#[test]
+fn preview_names_the_gates_that_still_refuse_and_the_refusals_before_a_click() {
+    let fx = Fx::new();
+    let ctx = combat_ctx();
+    // no badge, the user's mouse is active, the PC was used
+    let l = legal_with(&fx.clock, pass(), Phase::Combat);
+    *fx.mouse.0.lock().unwrap() = Some(Duration::from_millis(100));
+    *fx.host.idle.lock().unwrap() = Some(Duration::from_secs(1));
+    let p = fx
+        .act
+        .preview(&fx.req(&l, &ctx, Some(100)), Some(1))
+        .expect("preview");
+    assert!(p.blockers.contains(&Refusal::NoBadge), "{:?}", p.blockers);
+    assert!(
+        p.blockers.contains(&Refusal::UserActive),
+        "{:?}",
+        p.blockers
+    );
+    // hard refusals are errors: unverified target, wrong screen, no slot,
+    // profile_0, stop
+    let retreat = fx.arm(&Action::new("retreat"), Phase::Combat, "ui.retreat", 100);
+    assert!(matches!(
+        fx.act.preview(&fx.req(&retreat, &ctx, Some(100)), Some(1)),
+        Err(Refusal::TargetUnverified(_))
+    ));
+    let l = fx.arm(&pass(), Phase::Combat, PASS_KEY, 100);
+    assert_eq!(
+        fx.act.preview(&fx.req(&l, &ctx, Some(100)), None),
+        Err(Refusal::NoSlot)
+    );
+    assert_eq!(
+        fx.act.preview(&fx.req(&l, &ctx, Some(100)), Some(0)),
+        Err(Refusal::ProfileZero)
+    );
+    fx.set_screen(Screen::Town, Some(SubScreen::Hamlet));
+    assert_eq!(
+        fx.act.preview(&fx.req(&l, &ctx, Some(100)), Some(1)),
+        Err(Refusal::WrongScreen)
+    );
+    fx.set_screen(Screen::Combat, None);
+    fx.stop.trigger();
+    assert_eq!(
+        fx.act.preview(&fx.req(&l, &ctx, Some(100)), Some(1)),
+        Err(Refusal::Stopped)
+    );
+    assert!(fx.rec.events().is_empty());
+}
+
+#[test]
 fn guard_rate_limit() {
     let fx = Fx::new();
     let ctx = combat_ctx();
@@ -1003,6 +1244,7 @@ fn config_cannot_go_below_the_safe_floors() {
         progress_max_age: Duration::from_secs(999),
         idle_min: Duration::ZERO,
         max_anomalies: 0,
+        mouse_quiet: Duration::ZERO,
     }
     .sanitized();
     assert!(c.badge_dwell >= dd_ui::control::MIN_CONFIRM_DWELL);
@@ -1013,6 +1255,7 @@ fn config_cannot_go_below_the_safe_floors() {
     assert!(c.progress_max_age <= Duration::from_secs(30));
     assert!(c.idle_min >= Duration::from_secs(30));
     assert_eq!(c.max_anomalies, 1);
+    assert!(c.mouse_quiet >= Duration::from_secs(1));
 }
 
 // ---- review fix round: frozen plans, resolve-all, twin pixel, e2e ----
@@ -1475,6 +1718,8 @@ mod e2e {
                 consent: consent.clone(),
                 stop: Arc::new(h.root.stop.clone()),
                 stop_file: StopFile::new(stop_path.clone()),
+                user_mouse: Arc::new(FakeMouse(Mutex::new(Some(Duration::from_secs(600))))),
+                presses: Arc::new(FakePress(Mutex::new(None))),
                 clock: h.root.state_clock.watch(),
             },
             Arc::new(Dd1Layout),

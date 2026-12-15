@@ -53,6 +53,8 @@ function Get-WalkPoint($hb) {
 #   (the re-check right before the click), else 0.
 function Test-WalkStepGate([string[]]$lines, $hb, [int64]$now, [int64]$ownCallMs) {
   if ($now -ge $WalkExpiresMs) { return "walk expired" }
+  # Single clicker (review B1 of PR #86), same rule as Test-ActLive in firstclick.ps1 (inline: this file is also read alone).
+  if ($null -ne $hb.PSObject.Properties["act_live"] -and ($hb.act_live -isnot [bool] -or $hb.act_live)) { return "the advisor's Actuator is live (act_live): it is the only clicker" }
   if ($hb.screen -ne "dungeon_explore") { return "screen is '$($hb.screen)', not the dungeon map" }
   if ($null -eq $hb.profile -or [int]$hb.profile -ne 1) { return "not profile_1" }
   if ($hb.walk_step_ok -ne $true) { return "the advisor's walk gate is closed: $(@($hb.walk_blockers) -join ',')" }

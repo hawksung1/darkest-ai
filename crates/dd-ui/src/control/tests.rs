@@ -20,8 +20,9 @@ use super::env::{Env, FakeOs};
 use super::exec::testing::Recording;
 use super::gate::min_dwell;
 use super::gesture::RawKeyEvent;
-use super::slot::{SlotState, TestSlotGuard};
+use super::slot::{SlotLister, SlotState, TestSlotGuard};
 use super::stop::{install_panic_stop_for_test, reset_min_delay};
+use super::test_lister::FsLister;
 use super::*;
 use crate::hotkeys::{VK_BACK, VK_CANCEL, VK_F9, VK_PAUSE};
 
@@ -1159,6 +1160,87 @@ fn stop_releases_held_input_while_perform_is_blocked() {
     );
 }
 
+/// Review A4 of PR #86: the console close / Ctrl+C path. A click is in
+/// flight with its button held; `stop_and_wait_released` (called from
+/// another thread, as the console handler is) latches the stop and does not
+/// return before the click is over and the button is up. It never sends
+/// input itself.
+#[test]
+fn a_console_close_stops_and_waits_until_the_held_button_is_released() {
+    use std::sync::atomic::AtomicBool;
+    struct Holding<'a> {
+        down: &'a AtomicBool,
+        stop: &'a EmergencyStop,
+        rec: &'a Recording,
+        ended_at: Option<Instant>,
+    }
+    impl Actuator for Holding<'_> {
+        fn perform(&mut self, exec: &Execution<'_>) -> Result<(), ActuateError> {
+            exec.send(InputEvent::ButtonDown(MouseButton::Left))?;
+            self.down.store(true, Ordering::SeqCst);
+            // A blocked call: the click only ends well after the stop.
+            let t0 = Instant::now();
+            while !self.stop.is_stopped() && t0.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            self.ended_at = Some(Instant::now());
+            let _ = self.rec; // the held button is released by the gate, not here
+            Ok(())
+        }
+    }
+    let mut t = harness();
+    t.ready();
+    t.auto();
+    let legal = t.legal(skill());
+    let p = t.allow(&legal);
+    assert!(!t.gate().input_in_flight());
+    let down = AtomicBool::new(false);
+    let stop = t.root.stop.clone();
+    let mut act = Holding {
+        down: &down,
+        stop: &stop,
+        rec: &t.rec,
+        ended_at: None,
+    };
+    let gate = t.gate();
+    let rec = &t.rec;
+    let (idle, held, returned_at) = std::thread::scope(|s| {
+        let closer = s.spawn(|| {
+            let t0 = Instant::now();
+            while !down.load(Ordering::SeqCst) && t0.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(
+                gate.input_in_flight(),
+                "a running click counts as in flight"
+            );
+            let idle = gate.stop_and_wait_released(Duration::from_secs(2));
+            (idle, rec.still_held().len(), Instant::now())
+        });
+        let _ = actuate(gate, &mut act, p, &legal);
+        closer.join().expect("close thread")
+    });
+    assert!(idle, "the close did not see the gate idle");
+    assert_eq!(held, 0, "button still held when the close returned");
+    assert!(t.root.stop.is_stopped());
+    // The close itself latched the stop. Without that, only the gate's own
+    // perform deadline (150 ms in tests) would have stopped the click, and it
+    // records a safety stop; none was recorded (review A-b, mutation M15).
+    assert!(
+        t.gate().view().last_safety_stop.is_none(),
+        "the stop came from the deadline, not from the close"
+    );
+    let ended = act.ended_at.expect("perform ended");
+    assert!(
+        returned_at >= ended,
+        "the close returned before the click was over"
+    );
+    assert!(!t.gate().input_in_flight());
+    // Nothing in flight: the answer is immediate.
+    assert!(t.gate().stop_and_wait_released(Duration::from_millis(50)));
+}
+
 /// `perform` hangs past the deadline: held input is released and the stop
 /// latched without `perform` returning.
 #[test]
@@ -1350,30 +1432,34 @@ impl Drop for TempRemote {
 
 use dd_save::ProfileId;
 
+fn fs_lister() -> Arc<FsLister> {
+    Arc::new(FsLister::default())
+}
+
 #[test]
 fn slot_guard_refuses_profile_zero_and_foreign_folders() {
     let r = TempRemote::new("refuse");
     assert!(matches!(
-        TestSlotGuard::arm_at(&r.0, ProfileId(0)),
+        TestSlotGuard::arm_at(&r.0, ProfileId(0), fs_lister()),
         Err(SlotError::ProfileZero)
     ));
     assert!(matches!(
-        TestSlotGuard::arm_at(r.0.parent().expect("parent"), ProfileId(1)),
+        TestSlotGuard::arm_at(r.0.parent().expect("parent"), ProfileId(1), fs_lister()),
         Err(SlotError::NotASaveFolder(_))
     ));
-    assert!(TestSlotGuard::arm_at(&r.0, ProfileId(7)).is_err());
+    assert!(TestSlotGuard::arm_at(&r.0, ProfileId(7), fs_lister()).is_err());
     #[cfg(unix)]
     {
         // A "profile_3" that is a link to profile_0.
         std::os::unix::fs::symlink(r.0.join("profile_0"), r.0.join("profile_3")).expect("link");
-        assert!(TestSlotGuard::arm_at(&r.0, ProfileId(3)).is_err());
+        assert!(TestSlotGuard::arm_at(&r.0, ProfileId(3), fs_lister()).is_err());
     }
 }
 
 #[test]
 fn slot_guard_needs_a_game_write_and_stops_on_other_slots() {
     let r = TempRemote::new("writes");
-    let mut g = TestSlotGuard::arm_at(&r.0, ProfileId(1)).expect("arm");
+    let mut g = TestSlotGuard::arm_at(&r.0, ProfileId(1), fs_lister()).expect("arm");
     assert_eq!(g.check(), SlotState::NotYetWritten);
     r.write(1, "persist.raid.json", b"dungeon");
     assert_eq!(g.check(), SlotState::Ready);
@@ -1381,7 +1467,7 @@ fn slot_guard_needs_a_game_write_and_stops_on_other_slots() {
     assert!(matches!(g.check(), SlotState::Violation(_)));
 
     let r = TempRemote::new("other");
-    let mut g = TestSlotGuard::arm_at(&r.0, ProfileId(1)).expect("arm");
+    let mut g = TestSlotGuard::arm_at(&r.0, ProfileId(1), fs_lister()).expect("arm");
     r.write(2, "persist.map.json", b"other slot");
     assert!(matches!(g.check(), SlotState::Violation(_)));
 }
@@ -1393,7 +1479,7 @@ fn slot_violation_latches_the_stop() {
     t.ready();
     t.os.slot_ok.store(false, Ordering::SeqCst);
     t.env().arm_slot(Some(
-        TestSlotGuard::arm_at(&r.0, ProfileId(1)).expect("arm"),
+        TestSlotGuard::arm_at(&r.0, ProfileId(1), fs_lister()).expect("arm"),
     ));
     assert!(matches!(t.gate().cycle_mode(), ModeChange::Refused(_)));
     assert!(
@@ -1409,6 +1495,62 @@ fn slot_violation_latches_the_stop() {
     assert!(t.gate().view().last_safety_stop.is_some());
 }
 
+/// Security review B2 (PR #86): the guard lists only through its lister,
+/// and the lister refuses after the D-064 expiry. Arming then fails, and an
+/// armed guard denies (an error is not a violation: no stop latch, but the
+/// gate's preconditions fail, so nothing is sent).
+#[test]
+fn slot_guard_denies_when_the_listing_is_refused_after_the_expiry() {
+    let r = TempRemote::new("expiry");
+    // Arming after the expiry fails, closed.
+    let late = fs_lister();
+    late.expired.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        TestSlotGuard::arm_at(&r.0, ProfileId(1), late),
+        Err(SlotError::Io(_))
+    ));
+    // An armed guard that can no longer list answers Error, never Ready.
+    let lister = fs_lister();
+    let mut g = TestSlotGuard::arm_at(&r.0, ProfileId(1), lister.clone()).expect("arm");
+    r.write(1, "persist.raid.json", b"dungeon");
+    assert_eq!(g.check(), SlotState::Ready);
+    lister.expired.store(true, Ordering::SeqCst);
+    assert!(matches!(g.check(), SlotState::Error(_)));
+    // Through the gate: refused and nothing is allowed, the stop is not the
+    // reason (an unlistable folder is not evidence of a write).
+    let r = TempRemote::new("expiry-gate");
+    let lister = fs_lister();
+    let mut t = harness();
+    t.ready();
+    t.os.slot_ok.store(false, Ordering::SeqCst);
+    t.env().arm_slot(Some(
+        TestSlotGuard::arm_at(&r.0, ProfileId(1), lister.clone()).expect("arm"),
+    ));
+    r.write(1, "persist.raid.json", b"dungeon");
+    t.auto();
+    lister.expired.store(true, Ordering::SeqCst);
+    let legal = t.legal(skill());
+    assert!(matches!(t.gate().propose(&legal), GateDecision::Deny(_)));
+}
+
+/// Security review B2: the guard sees entry names and modification times
+/// only. A same-size rewrite of an entry of another slot is still seen (by
+/// its time), and the stamps carry no size field at all.
+#[test]
+fn slot_guard_stamps_are_times_only_and_see_a_same_size_rewrite() {
+    let r = TempRemote::new("times");
+    r.write(2, "persist.map.json", b"aaaa");
+    let mut g = TestSlotGuard::arm_at(&r.0, ProfileId(1), fs_lister()).expect("arm");
+    assert_eq!(g.check(), SlotState::NotYetWritten);
+    // Same length, new time.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    r.write(2, "persist.map.json", b"bbbb");
+    assert!(matches!(g.check(), SlotState::Violation(_)));
+    // The listing type holds `Option<SystemTime>` and nothing else.
+    let stamps: super::slot::SlotStamps = fs_lister().list(&r.0).expect("list");
+    let _: &Option<std::time::SystemTime> = stamps.values().next().expect("one entry");
+}
+
 #[test]
 fn slot_control_arms_through_dd_save_detection() {
     let r = TempRemote::new("control");
@@ -1418,10 +1560,13 @@ fn slot_control_arms_through_dd_save_detection() {
         ..Default::default()
     };
     assert!(matches!(
-        t.root.slot.arm(&cfg, ProfileId(0)),
+        t.root.slot.arm(&cfg, ProfileId(0), fs_lister()),
         Err(SlotError::ProfileZero)
     ));
-    t.root.slot.arm(&cfg, ProfileId(1)).expect("arm");
+    t.root
+        .slot
+        .arm(&cfg, ProfileId(1), fs_lister())
+        .expect("arm");
     t.root.slot.disarm();
 }
 
@@ -1487,7 +1632,7 @@ fn an_external_backend_gets_events_only_through_a_permitted_execution() {
 fn d083_reversible_tier_is_off_by_default_and_exactly_the_approved_set() {
     use dd_core::ActionKind;
     let off = KindPolicy::default();
-    let on = KindPolicy::default().with_reversible_auto(true);
+    let on = super::tier2_tests::policy(true);
     assert!(!off.reversible_auto());
     assert!(on.reversible_auto());
     let approved: Vec<(Action, Phase)> = vec![
@@ -1625,9 +1770,7 @@ fn d083_the_gate_allows_a_reversible_action_only_when_the_setting_is_on() {
         .with("dir", "ahead")
         .with("room", "boss");
     for (on, want_allow) in [(false, false), (true, true)] {
-        let mut t = harness_with(GateConfig::new(
-            KindPolicy::default().with_reversible_auto(on),
-        ));
+        let mut t = harness_with(GateConfig::new(super::tier2_tests::policy(on)));
         t.ready();
         t.auto();
         t.beat(Phase::Dungeon);

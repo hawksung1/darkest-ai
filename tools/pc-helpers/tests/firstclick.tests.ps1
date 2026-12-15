@@ -136,4 +136,52 @@ Check "f10 idle: input 1 ms past the slack" (Test-F10Idle 0 $tn ([int64]998999))
 Check "f10 idle: the user moved the mouse after F10" (Test-F10Idle 500 ([int64]1002000) ([int64]999000)) $false
 Check "f10 idle: input long before the key (inconsistent)" (Test-F10Idle 5000 $tn ([int64]999000)) $false
 Check "f10 idle: no key time" (Test-F10Idle 1500 $tn $null) $false
+# Security review B1 (PR #86): single clicker. While the advisor's own
+# Actuator is live every helper path refuses on act_live, whatever the other
+# heartbeat fields say (the advisor also publishes slot_live and agree as
+# false then; both layers are tested: here the helper side).
+Check "act_live: absent field (a build without the Actuator wiring) is not a stand-down" (Test-ActLive ([pscustomobject]@{ slot_live = $true })) ""
+Check "act_live: false is not a stand-down" (Test-ActLive ([pscustomobject]@{ act_live = $false })) ""
+CheckLike "act_live: true stands the helpers down" (Test-ActLive ([pscustomobject]@{ act_live = $true })) "the advisor's Actuator is live"
+CheckLike "act_live: a string is not the boolean false" (Test-ActLive ([pscustomobject]@{ act_live = "false" })) "the advisor's Actuator is live"
+CheckLike "act_live: null is not the boolean false" (Test-ActLive ([pscustomobject]@{ act_live = $null })) "the advisor's Actuator is live"
+CheckLike "act_live: 0 is not the boolean false" (Test-ActLive ([pscustomobject]@{ act_live = 0 })) "the advisor's Actuator is live"
+# The ordinary D-061 path (slot_live true, agree fresh, a raid write after
+# our previous action) is the one the review found open: replay the order
+# of act2.ps1 / act_msg.ps1 (Test-ActLive first, before any path).
+function GateWithActLive($lines, $hb, [int64]$now, [int64]$proc, [int64]$own, $rec) {
+  $why = Test-ActLive $hb
+  if ($why) { return "refused: $why" }
+  return Gate $lines $hb $now $proc $own $rec
+}
+$ordinary = [pscustomobject]@{ act_live = $false; slot_live = $true; agree = $true; agree_age_ms = [int64]500; first_click_needs_f10 = $false; first_click_ok = $true; profile = 1; battle_seen_ms = [int64]3010000; raid_mtime_ms = [int64]1031000 }
+CheckLike "act_live: the ordinary path opens without it (control)" (GateWithActLive $hist $ordinary $now $proc 0 ([int64]3020000)) "ordinary"
+CheckLike "act_live: the ordinary D-061 path (slot_live, fresh agree, raid write) is refused" (GateWithActLive $hist (HbWith $ordinary @{ act_live = $true }) $now $proc 0 ([int64]3020000)) "refused: the advisor's Actuator is live"
+CheckLike "act_live: the first-click path is refused" (GateWithActLive $hist (HbWith $hbF @{ act_live = $true }) $now $proc 0 ([int64]3020000)) "refused: the advisor's Actuator is live"
+# Review F1 of PR #86: exactly one dd-advisor process, the heartbeat's own.
+Check "one advisor: the heartbeat's own process" (Test-SingleAdvisor @(4242) 4242) ""
+CheckLike "one advisor: none running" (Test-SingleAdvisor @() 4242) "expected exactly one"
+CheckLike "one advisor: a second advisor" (Test-SingleAdvisor @(4242, 5) 4242) "expected exactly one"
+CheckLike "one advisor: a second advisor, even when the first is the heartbeat's" (Test-SingleAdvisor @(5, 4242) 4242) "expected exactly one"
+CheckLike "one advisor: another process than the heartbeat names" (Test-SingleAdvisor @(5) 4242) "the running dd-advisor is not"
+CheckLike "one advisor: no pid in the heartbeat" (Test-SingleAdvisor @(4242) $null) "the heartbeat names no advisor"
+CheckLike "one advisor: null ids count as none" (Test-SingleAdvisor @($null) 4242) "expected exactly one"
+# The checks of act2.ps1 and act_msg.ps1 cannot run on CI (game window), so
+# pin by source that each Heartbeat calls Test-ActLive (and fails on it)
+# before the first look at slot_live, i.e. before any path.
+foreach ($f in @("act2.ps1", "act_msg.ps1")) {
+  $src = @(Get-Content (Join-Path (Split-Path -Parent $PSScriptRoot) $f))
+  $iAct = -1; $iSlot = -1; $iFail = -1
+  for ($i = 0; $i -lt $src.Count; $i++) {
+    if ($iAct -lt 0 -and $src[$i] -match '^\s*\$actWhy = Test-ActLive \$j') { $iAct = $i }
+    if ($iFail -lt 0 -and $src[$i] -match 'if \(\$actWhy\) \{ Fail \$actWhy \}') { $iFail = $i }
+    if ($iSlot -lt 0 -and $src[$i] -match '^\s*(if \(\$j\.slot_live|if \(-not \$script:popup|if \(\$script:popup\) \{)') { $iSlot = $i }
+  }
+  $iOne = -1
+  for ($i = 0; $i -lt $src.Count; $i++) { if ($iOne -lt 0 -and $src[$i] -match '^\s*\$oneWhy = Test-SingleAdvisor ') { $iOne = $i } }
+  Check "$f calls Test-SingleAdvisor right after the act_live check, before any path" ($iOne -eq $iAct + 3 -and $src[$iOne + 1] -match 'if \(\$oneWhy\) \{ Fail \$oneWhy \}' -and $iSlot -gt $iOne) $true
+  Check "$f calls Test-ActLive in Heartbeat" ($iAct -ge 0) $true
+  Check "$f fails on its verdict right after" ($iFail -eq $iAct + 1) $true
+  Check "$f checks act_live before the first slot_live or popup path" ($iAct -ge 0 -and $iSlot -gt $iAct) $true
+}
 exit $fail

@@ -126,6 +126,8 @@ function Test-PopupDismissGate([string[]]$lines, $hb, [int64]$now, [int64]$ownCa
   if ($now -ge $PopupExpiresMs) { return "D-073 expired" }
   if ($hb.screen -ne "popup") { return "screen is '$($hb.screen)', not a popup" }
   if ($null -eq $hb.profile -or [int]$hb.profile -ne 1) { return "not profile_1" }
+  # Single clicker (review B1 of PR #86), same rule as Test-ActLive in firstclick.ps1 (inline: this file is also read alone).
+  if ($null -ne $hb.PSObject.Properties["act_live"] -and ($hb.act_live -isnot [bool] -or $hb.act_live)) { return "the advisor's Actuator is live (act_live): it is the only clicker" }
   if ($hb.popup_dismiss_ok -ne $true) { return "the advisor's popup gate is closed: $(@($hb.popup_blockers) -join ',')" }
   # H1: the identity chain (the advisor's own gate repeats it): a recent
   # anchor (a battle proven in the watched slot by THIS Darkest process),

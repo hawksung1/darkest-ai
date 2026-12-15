@@ -67,7 +67,7 @@ jobs:
           if git grep -nE "\bInputBackend[[:space:]]+as\b" -- crates; then
             echo "::error::InputBackend aliased with use ... as"; bad=1
           fi
-          if git grep -nE "impl([[:space:]]*<[^{]*>)?[[:space:]]+([A-Za-z_]+[[:space:]]*::[[:space:]]*)*InputBackend[[:space:]]+for" -- crates ':!crates/dd-ui/src/control/tests.rs' ':!crates/dd-act/src/win/input.rs' ':!crates/dd-act/src/actuator/tests.rs'; then
+          if git grep -nE "impl([[:space:]]*<[^{]*>)?[[:space:]]+([A-Za-z_]+[[:space:]]*::[[:space:]]*)*InputBackend[[:space:]]+for" -- crates ':!crates/dd-ui/src/control/tests.rs' ':!crates/dd-ui/src/control/testing.rs' ':!crates/dd-act/src/win/input.rs' ':!crates/dd-act/src/actuator/tests.rs'; then
             echo "::error::InputBackend implemented outside dd-act/src/win/input.rs (and test code)"; bad=1
           fi
           if git grep -nE "install_with_backend" -- crates ':!crates/dd-ui/' ':!crates/dd-act/' ':!crates/dd-app/src/main.rs'; then
@@ -77,7 +77,7 @@ jobs:
           # called once by the advisor's entry point; the backend type is private.
           # Any path into dd_act::win (aliases, grouped imports, globs, a
           # re-export) and the install function by any spelling.
-          if git grep -nE "SendInputBackend|\bwin::install\b|\bdd_act[[:space:]]*::[[:space:]]*(\{[^}]*)?\bwin\b|\bdd_act[[:space:]]*::[[:space:]]*\*|\binstall[[:space:]]+as\b|extern[[:space:]]+crate[[:space:]]+dd_act" "${ex[@]}" ':!crates/dd-act/' ':!crates/dd-app/src/main.rs'; then
+          if git grep -nE "SendInputBackend|\bwin::install\b|\bdd_act[[:space:]]*::[[:space:]]*(\{[^}]*)?\bwin\b|\bdd_act[[:space:]]*::[[:space:]]*\*|\binstall[[:space:]]+as\b|\bwin[[:space:]]*::[[:space:]]*\{[^}]*\binstall\b|extern[[:space:]]+crate[[:space:]]+dd_act" "${ex[@]}" ':!crates/dd-act/' ':!crates/dd-app/src/main.rs'; then
             echo "::error::SendInputBackend / dd_act::win / win::install outside dd-act and the dd-app entry point"; bad=1
           fi
           # The bare identifier InputBackend (the trait that carries events
@@ -125,6 +125,64 @@ jobs:
           if git grep -nE "\bSetWindowsHookEx[AW]?\b" "${ex[@]}" ':!crates/dd-ui/src/win32/safety.rs'; then
             echo "::error::SetWindowsHookEx outside crates/dd-ui/src/win32/safety.rs"; bad=1
           fi
+          # Act wiring (docs/design/dd-act.md section 12): the Actuator is
+          # reachable from the advisor's entry point and its wiring module
+          # only. dd-act is a dependency of dd-app alone (and not a workspace
+          # dependency that another crate could inherit); the identifier
+          # dd_act appears nowhere else outside dd-act itself; the opt-in
+          # reversible auto tier (D-083) is never turned on outside tests
+          # and the policy's own definition. The wiring module's tests may
+          # use the recording backend of dd-ui's test harness, which is why
+          # that file is the one InputBackend implementation exempted above.
+          deps=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; m=json.load(sys.stdin); print(" ".join(sorted(p["name"] for p in m["packages"] if any(d["name"]=="dd-act" for d in p["dependencies"]))))')
+          if [ "$deps" != "dd-app" ]; then
+            echo "::error::dd-act must be a dependency of dd-app only (found: $deps)"; bad=1
+          fi
+          # ... and under its own name: a renamed dependency (`act = { package =
+          # "dd-act" }`) makes the crate path `act::`, which no name grep sees
+          # (re-review A2 of PR #86).
+          renamed=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; m=json.load(sys.stdin); print(" ".join(sorted(p["name"]+":"+str(d.get("rename")) for p in m["packages"] for d in p["dependencies"] if d["name"]=="dd-act" and d.get("rename") is not None)))')
+          if [ -n "$renamed" ]; then
+            echo "::error::dd-act dependency renamed (found: $renamed)"; bad=1
+          fi
+          if git grep -nE "^dd-act[[:space:]]*=" -- Cargo.toml; then
+            echo "::error::dd-act listed in [workspace.dependencies]"; bad=1
+          fi
+          # Named files only (a new file in actwire/ is not exempt), and the
+          # entry point may name the crate in exactly its three call shapes
+          # (review A5/G11 of PR #86).
+          if git grep -nE "\bdd_act\b" "${ex[@]}" ':!crates/dd-act/' ':!crates/dd-app/src/main.rs' ':!crates/dd-app/src/actwire.rs' ':!crates/dd-app/src/actwire/testing.rs' ':!crates/dd-app/src/actwire/tests.rs'; then
+            echo "::error::dd_act named outside dd-act, the dd-app entry point and the named actwire files"; bad=1
+          fi
+          if git grep -nE "\bdd_act\b" -- crates/dd-app/src/main.rs | grep -vE "dd_act::win::install\(actwire::gate_config\(\)\)|dd_act::StopFile::default_path\(\)|Arc::new\(dd_act::win::WinHost\)"; then
+            echo "::error::main.rs names dd_act in a shape other than win::install, StopFile::default_path and win::WinHost"; bad=1
+          fi
+          # Re-exports and aliases of the Actuator crate: nowhere, the exempt
+          # wiring files included (a `pub use dd_act as x;` would hand every
+          # other file a path past the guards above; review A5/G15).
+          if git grep -nE "pub(\([a-z: ]+\))?[[:space:]]+(use|extern[[:space:]]+crate)[[:space:]]+(::)?dd_act\b|\b(use|extern[[:space:]]+crate)[[:space:]]+(::)?dd_act[[:space:]]+as\b|\bdd_act[[:space:]]*::[^;{]*\bas[[:space:]]+[A-Za-z_]" -- crates ':!crates/dd-act/'; then
+            echo "::error::dd_act re-exported or aliased (pub use / use ... as / extern crate)"; bad=1
+          fi
+          # Type aliases and bare-path bindings of the crate (a `type X =
+          # dd_act::..;`, `let f = dd_act::win::install;`, a const or static
+          # holding a function pointer) hand out a name or a function without
+          # the crate being spelled at the use site (review G15 of PR #86).
+          if git ls-files -z -- 'crates/*.rs' ':!crates/dd-act/' | xargs -0 grep -lPz "\btype\s+\w+\s*(<[^>]*>)?\s*=\s*(::)?dd_act\b|=\s*(::)?dd_act(::\w+)+\s*[;,)]"; then
+            echo "::error::dd_act type alias or bare-path binding (re-export by another name)"; bad=1
+          fi
+          # (multi-line: GNU grep -z reads each file as one record)
+          if git ls-files -z -- 'crates/*.rs' ':!crates/dd-act/' | xargs -0 grep -lPz "\buse\s+(::)?dd_act::\{[^}]*\bas\s+[A-Za-z_]|\bpub(\([a-z: ]+\))?\s+use\s+\{[^}]*\bdd_act\b"; then
+            echo "::error::dd_act aliased or re-exported inside a use group"; bad=1
+          fi
+          # Exactly three files may name it: the definition and one cfg(test)
+          # helper file per crate that tests the tier (review A5/G10 of
+          # PR #86; the big test files and shipped modules are not exempt).
+          if git grep -nE "with_reversible_auto" -- crates ':!crates/dd-ui/src/control/policy.rs' ':!crates/dd-ui/src/control/tier2_tests.rs' ':!crates/dd-act/src/plan_tier2_tests.rs'; then
+            echo "::error::with_reversible_auto outside the policy definition and the two tier2_tests helper files"; bad=1
+          fi
+          if ! git grep -qE "^#\[cfg\(test\)\]" -- crates/dd-ui/src/control/mod.rs || ! grep -B1 -E "^mod tier2_tests;" crates/dd-ui/src/control/mod.rs | grep -q "^#\[cfg(test)\]" || ! grep -B1 -E "^mod plan_tier2_tests;" crates/dd-act/src/lib.rs | grep -q "^#\[cfg(test)\]"; then
+            echo "::error::the tier2_tests helper modules must be declared #[cfg(test)]"; bad=1
+          fi
           # D-062: bringing a window to the front only in the focus helper.
           if git grep -nE "\b(SetForegroundWindow)\b" "${ex[@]}" ':!tools/pc-helpers/focus.ps1'; then
             echo "::error::SetForegroundWindow outside tools/pc-helpers/focus.ps1"; bad=1
@@ -161,8 +219,18 @@ jobs:
           # slot folders in dd-app is dd_app::slot_quiet (names and times).
           # A name grep (partial; backed by review and the clippy
           # disallowed-methods entry in crates/dd-app/clippy.toml).
-          if git grep -nE "\b(read_dir|walkdir|WalkDir|glob)\b" -- crates/dd-app ':!crates/dd-app/src/slot_quiet.rs' ':!crates/dd-app/clippy.toml'; then
-            echo "::error::directory listing in dd-app outside src/slot_quiet.rs"; bad=1
+          # dd-ui (the test-slot guard) and dd-act list nothing either: the
+          # guard gets its listing from slot_quiet through a lister handed in
+          # by the entry point (review B2 of PR #86); the one exception is
+          # dd-ui's test-only lister file.
+          if git grep -nE "\b(read_dir|walkdir|WalkDir|glob)\b" -- crates/dd-app crates/dd-ui crates/dd-act ':!crates/dd-app/src/slot_quiet.rs' ':!crates/dd-app/clippy.toml' ':!crates/dd-ui/clippy.toml' ':!crates/dd-ui/src/control/test_lister.rs'; then
+            echo "::error::directory listing in dd-app/dd-ui/dd-act outside src/slot_quiet.rs (and dd-ui's test-only lister)"; bad=1
+          fi
+          if git grep -nE "disallowed_methods" -- crates ':!crates/dd-app/src/slot_quiet.rs' ':!crates/dd-ui/src/control/test_lister.rs'; then
+            echo "::error::disallowed_methods allowed outside slot_quiet.rs and dd-ui's test-only lister"; bad=1
+          fi
+          if ! grep -q "std::fs::read_dir" crates/dd-ui/clippy.toml crates/dd-app/clippy.toml 2>/dev/null || [ "$(grep -l "std::fs::read_dir" crates/dd-ui/clippy.toml crates/dd-app/clippy.toml 2>/dev/null | wc -l)" != 2 ]; then
+            echo "::error::the read_dir clippy entry is missing from dd-app or dd-ui clippy.toml"; bad=1
           fi
           if git grep -nE "profile_" -- crates/dd-app ':!crates/dd-app/src/slot_quiet.rs' | grep -E "File::open|fs::read|fs::metadata|symlink_metadata|canonicalize|OpenOptions"; then
             echo "::error::file access with a profile_ path in dd-app outside src/slot_quiet.rs"; bad=1

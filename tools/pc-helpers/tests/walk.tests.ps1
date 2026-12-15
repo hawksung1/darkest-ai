@@ -24,6 +24,9 @@ Check "closed with a perfect heartbeat" (Test-WalkStepGate $none (Hb @{}) $now 0
 # 2. With a point injected (tests only), every other condition counts.
 $WalkTargets["walk_target_1"] = @(700, 640)
 Check "open gate" (Test-WalkStepGate $none (Hb @{}) $now 0) ""
+# Security review B1 (PR #86): the advisor's live Actuator is the only clicker.
+$hAct = Hb @{}; $hAct | Add-Member -NotePropertyName act_live -NotePropertyValue $true
+Check "act_live true refuses even with an open gate" (Test-WalkStepGate $none $hAct $now 0) "act_live"
 Check "expired" (Test-WalkStepGate $none (Hb @{}) ([int64]1798210800000) 0) "expired"
 Check "battle screen" (Test-WalkStepGate $none (Hb @{ screen = "combat" }) $now 0) "not the dungeon map"
 Check "popup screen" (Test-WalkStepGate $none (Hb @{ screen = "popup" }) $now 0) "not the dungeon map"

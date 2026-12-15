@@ -309,8 +309,8 @@ impl WalkState {
             .as_ref()
             .and_then(|p| p.as_ref().ok())
             .and_then(|p| whole_percents(p).first().map(|v| u32::from(*v)));
-        let badge_ms = self.badge_ms();
-        let blockers = walk_step_blockers(&WalkGate {
+        let badge_ms = self.badge_ms().filter(|_| !c.act_live);
+        let mut blockers = walk_step_blockers(&WalkGate {
             now_ms: c.now_ms,
             uptime_ms: c.uptime_ms,
             profile: c.profile,
@@ -336,13 +336,20 @@ impl WalkState {
             // box's): another number than the plan, or none, is a mismatch.
             badge_pct: self
                 .badge_pct()
-                .filter(|_| self.view && c.screen_is_dungeon),
+                .filter(|_| self.view && c.screen_is_dungeon && !c.act_live),
         });
+        if c.act_live {
+            blockers.push("act_live");
+        }
         heartbeat_fields(
             &blockers,
             self,
-            target.map(|k| (k.name, k.cx as i32, k.cy as i32, k.verified)),
-            if self.view && c.screen_is_dungeon {
+            // Published plan facts a helper could read as a target: null
+            // under act_live (the blockers above were computed with them).
+            target
+                .filter(|_| !c.act_live)
+                .map(|k| (k.name, k.cx as i32, k.cy as i32, k.verified)),
+            if self.view && c.screen_is_dungeon && !c.act_live {
                 DrawnBox {
                     ms: badge_ms,
                     pct: self.badge_pct(),
@@ -352,8 +359,8 @@ impl WalkState {
             } else {
                 DrawnBox::default()
             },
-            plan_pct,
-            best.map(|b| b.name.as_str()),
+            plan_pct.filter(|_| !c.act_live),
+            best.filter(|_| !c.act_live).map(|b| b.name.as_str()),
         )
     }
 }
@@ -376,6 +383,10 @@ pub struct WalkCtx {
     pub screen_is_dungeon: bool,
     pub slot_root_detected: bool,
     pub other_slots_quiet: bool,
+    /// The advisor's own Actuator is live (`--act`, review A-a of PR #86):
+    /// it is the only clicker, so the walk gate is closed with the blocker
+    /// `act_live` and the drawn-badge fields a helper could read are null.
+    pub act_live: bool,
 }
 
 /// The advice-log record of a walk decision (D-070: a click needs a logged
@@ -983,6 +994,7 @@ mod tests {
             screen_is_dungeon: true,
             slot_root_detected: true,
             other_slots_quiet: true,
+            act_live: false,
         });
         let v: serde_json::Value = serde_json::from_str(&format!("{{\"x\":0{f}}}")).unwrap();
         assert_eq!(v["walk_step_ok"], false);
@@ -1032,6 +1044,7 @@ mod tests {
                 .collect(),
             other_pct: 0,
             na_reason: None,
+            note_keys: Vec::new(),
         }
     }
 
@@ -1051,6 +1064,7 @@ mod tests {
             screen_is_dungeon,
             slot_root_detected: true,
             other_slots_quiet: true,
+            act_live: false,
         });
         serde_json::from_str(&format!("{{\"x\":0{f}}}")).unwrap()
     }
@@ -1076,6 +1090,58 @@ mod tests {
         for a in [AnchorId::WalkMapTarget(2), AnchorId::MapPanel] {
             s.note_presented(Some(&presented(&[("corE", 50)], &[(a, 50)])));
             assert_eq!(s.badge_ms(), None, "{a:?}");
+        }
+    }
+
+    /// Review A-a of PR #86: while the advisor's own Actuator is live the
+    /// walk gate is closed with the blocker `act_live` and the drawn-badge
+    /// fields are null, whatever the presented frame showed.
+    #[test]
+    fn a_live_actuator_closes_the_walk_gate_and_its_badge_fields() {
+        let mut s = live_state();
+        let p = presented(
+            &[("corE", 50), ("rooB", 50)],
+            &[(AnchorId::WalkMapTarget(1), 50)],
+        );
+        s.note_presented(Some(&p));
+        s.backdate_clocks(2_000);
+        s.note_presented(Some(&p));
+        let ctx = |act_live| WalkCtx {
+            now_ms: 1_000_000_000_000,
+            uptime_ms: 120_000,
+            profile: Some(1),
+            screen_is_dungeon: true,
+            slot_root_detected: true,
+            other_slots_quiet: true,
+            act_live,
+        };
+        let json = |c: WalkCtx| -> serde_json::Value {
+            serde_json::from_str(&format!("{{\"x\":0{}}}", s.heartbeat_json(&c))).unwrap()
+        };
+        let off = json(ctx(false));
+        assert_eq!(
+            off["walk_badge_pct"], 50,
+            "the control case shows the badge"
+        );
+        assert!(off["walk_badge_ms"].as_u64().unwrap() >= 2_000);
+        // the control case publishes the plan (best area, number, target)
+        for k in ["walk_best", "walk_plan_pct", "walk_target"] {
+            assert!(!off[k].is_null(), "{k} missing in the control: {off}");
+        }
+        let on = json(ctx(true));
+        // review A6: the published plan facts are null under act_live
+        for k in ["walk_best", "walk_plan_pct", "walk_target"] {
+            assert!(on[k].is_null(), "{k} published under act_live: {on}");
+        }
+        assert_eq!(on["walk_step_ok"], false);
+        assert!(on["walk_blockers"].to_string().contains("act_live"), "{on}");
+        for k in [
+            "walk_badge_ms",
+            "walk_badge_pct",
+            "walk_badge_area",
+            "walk_box_sum",
+        ] {
+            assert!(on[k].is_null(), "{k} open under act_live: {on}");
         }
     }
 

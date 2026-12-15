@@ -66,6 +66,10 @@ pub struct Presented {
     pub other_pct: u32,
     /// The named reason drawn instead of rows.
     pub na_reason: Option<String>,
+    /// Keys of the notes the frame drew, in order (review A3 of PR #86: the
+    /// Actuator's confirm text counts as shown only if it is in this list;
+    /// empty when no panel was drawn).
+    pub note_keys: Vec<String>,
 }
 
 impl Presented {
@@ -107,6 +111,7 @@ pub fn render_hud_frame(
             rows: scene.rows,
             other_pct: scene.other_drawn,
             na_reason: scene.na_drawn,
+            note_keys: scene.note_keys,
         },
     ))
 }

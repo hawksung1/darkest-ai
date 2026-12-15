@@ -59,10 +59,15 @@ mod policy;
 mod slot;
 mod start_key;
 mod stop;
+#[cfg(test)]
+mod test_lister;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tier2_tests;
+mod user_mouse;
 
 pub use dd_core::{LegalAction, StateVersion};
 pub use env::{
@@ -78,12 +83,13 @@ pub use gate::{
 };
 pub use gesture::{GESTURE_MAX_AGE, GestureFilter, GestureKind, OUR_EXTRA_INFO_TAG, UserGesture};
 pub use policy::{KindClass, KindPolicy};
-pub use slot::{SlotControl, SlotError};
+pub use slot::{SlotControl, SlotError, SlotLister, SlotStamps};
 pub use start_key::{START_PRESS_MAX_AGE, StartKeyEvent, StartPress};
 pub use stop::{
     AlreadyInstalled, EmergencyStop, RESET_MIN_DELAY, ResetError, ResetTicket, SafetyRoot,
     StopEpoch, StopReset,
 };
+pub use user_mouse::{MOUSE_HOOK_BEAT_MAX, UserMouseWatch};
 
 // Used by the Win32 hook and hotkey layer (and the unit tests).
 #[cfg(any(windows, feature = "win32-typecheck"))]
@@ -92,6 +98,8 @@ pub(crate) use env::Env;
 pub(crate) use gesture::{RawKeyEvent, is_relevant_vk};
 #[cfg(any(windows, feature = "win32-typecheck"))]
 pub(crate) use start_key::StartKeyFilter;
+#[cfg(any(windows, feature = "win32-typecheck"))]
+pub(crate) use user_mouse::RawMouseEvent;
 
 // Held keys and buttons are released on unwind (drop guard), which a
 // `panic = "abort"` build would silently remove (review B-6).

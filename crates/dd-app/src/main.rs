@@ -16,6 +16,7 @@ use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use dd_app::actwire::{self, ActController, ActFlags, ActMode};
 use dd_app::advice::AdviceOptions;
 use dd_app::live::{self, AdviceRecord, SaveWatch};
 use dd_app::screen::{self, ScreenRead};
@@ -65,6 +66,19 @@ const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [opt
                      combat click that needs no F10. Without this flag the
                      first combat click of a run needs the user's F10 press
                      (docs/design/f10-start.md)
+  --act-dry-run      Windows, with --overlay: show on the HUD what the Actuator
+                     WOULD click (target, pixel, percent, the gates that would
+                     still refuse). Sends no input and installs no input backend
+  --act              Windows, with --overlay (default OFF): carry out the chosen
+                     action with the mouse, one click at a time, in single-step
+                     mode, only in a spare slot. Every click needs the HUD badge
+                     first and your hardware F9 press; the emergency stop key,
+                     the STOP file and moving the mouse stop it (docs/design/
+                     dd-act.md section 12). Targets that were not measured stay
+                     refused with a reason on the HUD
+  --act-auto         with --act: ask to turn on auto-play (needs one more F9;
+                     irreversible actions still need F9 each time)
+
   --screen-recog FILE
                      default OFF: also recognise the hamlet, building panels,
                      roster, preparation, camp, loot, curio and menu from the
@@ -107,6 +121,9 @@ struct Args {
     /// `--auto-first-click` (D-081, default off): the D-064 first click
     /// needs no F10 (the behaviour before D-081).
     auto_first_click: bool,
+    /// `--act` / `--act-dry-run` / `--act-auto`: the Actuator wiring (off by
+    /// default; `dd_app::actwire`).
+    act: ActFlags,
     /// `--screen-recog FILE` (default off): calibrated screen probes.
     screen_recog: Option<PathBuf>,
 }
@@ -214,8 +231,10 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         popup_first_start: false,
         no_f10: false,
         auto_first_click: false,
+        act: ActFlags::default(),
         screen_recog: None,
     };
+    let (mut act_live, mut act_dry, mut act_auto) = (false, false, false);
     while let Some(arg) = it.next() {
         let mut val = |name: &str| it.next().ok_or(format!("{name} needs a value"));
         match arg.as_str() {
@@ -261,6 +280,9 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--popup-first-start" => a.popup_first_start = true,
             "--no-f10" => a.no_f10 = true,
             "--auto-first-click" => a.auto_first_click = true,
+            "--act" => act_live = true,
+            "--act-dry-run" => act_dry = true,
+            "--act-auto" => act_auto = true,
             "--screen-recog" => a.screen_recog = Some(PathBuf::from(val("--screen-recog")?)),
             "--dump-frames" => {
                 a.dump_frames = val("--dump-frames")?
@@ -279,6 +301,13 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     }
     if a.save_dir.is_some() == a.once.is_some() {
         return Err("give exactly one of --save-dir and --once".into());
+    }
+    a.act = ActFlags::from_switches(act_live, act_dry, act_auto)?;
+    if a.act.mode != ActMode::Off && (!a.overlay || a.save_dir.is_none() || !a.screen) {
+        return Err(
+            "--act and --act-dry-run need --overlay with --save-dir (and a screen reader: no --no-screen)"
+                .into(),
+        );
     }
     Ok(a)
 }
@@ -501,7 +530,22 @@ fn first_party_matches(
 /// written without one (see `Session::flush_unrendered`).
 const PENDING_MAX: Duration = Duration::from_millis(500);
 
-/// One `heartbeat` line (see `Session::heartbeat`).
+/// Whether a presented frame drew the Actuator's confirm text. The small
+/// adapter between the renderer's report (`Scene::note_keys`, the keys of the
+/// notes it drew) and the controller's `confirm_visible`; when the renderer
+/// gets a richer presented-frame report this is the one place to change.
+fn presented_confirm_text(drawn_note_keys: &[String]) -> bool {
+    drawn_note_keys
+        .iter()
+        .any(|k| matches!(k.as_str(), "act-confirm" | "act-confirm-auto"))
+}
+
+/// The dd-advisor processes other than this one (review F1 of PR #86).
+#[cfg_attr(not(any(windows, feature = "win32-typecheck", test)), allow(dead_code))]
+fn other_advisor_pids(all: &[u32], me: u32) -> Vec<u32> {
+    all.iter().copied().filter(|p| *p != me).collect()
+}
+
 /// Appends `,"key":value` pairs to a one-line JSON object. Exactly one
 /// closing brace is removed: a field that ends in a nested object (the walk
 /// target) keeps its own brace. (`trim_end_matches('}')` removed both and
@@ -512,6 +556,15 @@ fn append_json_fields(line: &str, fields: &str) -> String {
     format!("{body}{fields}}}")
 }
 
+/// One `heartbeat` line (see `Session::heartbeat`).
+///
+/// `act_live` (security review B1 of PR #86): while the Actuator wiring is
+/// live (`--act`) it is the only clicker. The line then says
+/// `"act_live":true` and publishes `slot_live:false` and `agree:false`
+/// (the real values stay inside this process), so no helper can take its
+/// ordinary D-061 path either: the helpers also refuse on `act_live`
+/// itself before any path (`Test-ActLive` in `firstclick.ps1`).
+#[allow(clippy::too_many_arguments)]
 fn heartbeat_line(
     unix_ms: u128,
     profile: Option<u8>,
@@ -520,9 +573,12 @@ fn heartbeat_line(
     agree: Option<(bool, u128)>,
     raid_mtime_ms: Option<u128>,
     panel_visible: bool,
+    act_live: bool,
 ) -> String {
+    let slot_live = slot_live && !act_live;
+    let agree = agree.filter(|_| !act_live);
     format!(
-        "{{\"kind\":\"heartbeat\",\"unix_ms\":{unix_ms},\"profile\":{},\"screen\":\"{screen}\",\"slot_live\":{slot_live},\"agree\":{},\"agree_age_ms\":{},\"raid_mtime_ms\":{},\"panel_visible\":{panel_visible},\"pid\":{}}}",
+        "{{\"kind\":\"heartbeat\",\"unix_ms\":{unix_ms},\"act_live\":{act_live},\"profile\":{},\"screen\":\"{screen}\",\"slot_live\":{slot_live},\"agree\":{},\"agree_age_ms\":{},\"raid_mtime_ms\":{},\"panel_visible\":{panel_visible},\"pid\":{}}}",
         profile.map_or("null".into(), |p| p.to_string()),
         agree.is_some_and(|(a, _)| a),
         agree.map_or("null".into(), |(_, age)| age.to_string()),
@@ -766,6 +822,12 @@ struct Session {
     foreground: Option<(bool, Instant)>,
     combat_badge_since: Option<Instant>,
     auto_first_click: bool,
+    /// `--act` was given: the process is a live Actuator run from its
+    /// start to its end (review A-e of PR #86). Derived from the arguments,
+    /// not from whether the controller exists, so the heartbeat tells the
+    /// helpers to stand down before the controller is installed and after
+    /// it could ever be dropped.
+    act_requested_live: bool,
     /// D-081 review B3: the F10 popup route's latch
     /// (`start::POPUP_F10_ANCHOR_LATCH`, false); a field only so tests can
     /// flip it.
@@ -777,6 +839,13 @@ struct Session {
     popup_display: dd_app::popup::PopupDisplay,
     presented_badges: Vec<dd_ui::AnchorId>,
     popup_view: bool,
+    /// The Actuator wiring (`--act`, `--act-dry-run`); None = off. Plus the
+    /// latest D-064 first-click verdict and D-073 popup anchor of the
+    /// heartbeat that it needs (it replaces the helpers as the one clicker
+    /// when live, see `heartbeat`).
+    act: Option<ActController>,
+    first_click_verdict: Option<(bool, Instant)>,
+    popup_verdict: Option<(u128, Instant)>,
     /// A screen the reader does not recognise has been steady long enough
     /// that the overlay shows the n/a box (`hudbox::not_recognised_model`).
     na_view: bool,
@@ -914,11 +983,15 @@ impl Session {
             foreground: None,
             combat_badge_since: None,
             auto_first_click: args.auto_first_click,
+            act_requested_live: args.act.mode == ActMode::Live,
             f10_popup_latch: dd_app::start::POPUP_F10_ANCHOR_LATCH,
             game_identity: None,
             popup_display: dd_app::popup::PopupDisplay::default(),
             presented_badges: Vec::new(),
             popup_view: false,
+            act: None,
+            first_click_verdict: None,
+            popup_verdict: None,
             na_view: false,
             unknown_since: None,
             box_view: None,
@@ -1213,6 +1286,18 @@ impl Session {
                 .is_some(),
         );
         let first_click_ok = blockers.is_empty();
+        // The Actuator wiring (when live) is the one clicker: it keeps the
+        // real verdict for its own run gate and tells the PC helpers that
+        // they must not click (`act_live`), so two clickers never act.
+        self.first_click_verdict = Some((first_click_ok, Instant::now()));
+        let act_live = self.act_live();
+        let (first_click_ok, blockers) = if act_live {
+            let mut b = blockers;
+            b.push("act_live");
+            (false, b)
+        } else {
+            (first_click_ok, blockers)
+        };
         // The battle anchor wins; an F10 grant (D-081) is next; the
         // process_save anchor (D-076) exists only without either (the
         // first-start tracker is blind to them).
@@ -1265,6 +1350,18 @@ impl Session {
                 .filter(|_| self.visible && self.popup_view && screen == "popup")
                 .map(|t| t.elapsed().as_millis()),
         });
+        self.popup_verdict = pblock
+            .is_empty()
+            .then_some(anchor_ms)
+            .flatten()
+            .map(|a| (a, Instant::now()));
+        let pblock = if act_live {
+            let mut b = pblock;
+            b.push("act_live");
+            b
+        } else {
+            pblock
+        };
         let fs_quiet_since = identity.filter(|_| fs_quiet).map(|(_, c)| c);
         let popup_fields = format!(
             ",\"popup_dismiss_ok\":{},\"popup_anchor_ms\":{},\"popup_anchor_kind\":{},\"popup_episode_ok\":{},\"popup_game_pid\":{},\"popup_game_start_ms\":{},\"popup_blockers\":[{}],\"popup_badge_ms\":{},\"popup_streak\":{},\"popup_since_ms\":{},\"popup_button\":{},\"popup_first_start_enabled\":{},\"popup_first_start_stable\":{},\"popup_first_start_quiet_since_ms\":{},\"popup_first_start_blockers\":[{}]",
@@ -1306,6 +1403,7 @@ impl Session {
             agree,
             raid_mtime,
             self.visible,
+            act_live,
         );
         // D-064 fields appended to the same line, then D-066's.
         let line = format!(
@@ -1333,17 +1431,132 @@ impl Session {
                 .slot_root
                 .as_deref()
                 .is_some_and(|root| other_slots_quiet_before_expiry(root, self.started_ms, now)),
+            act_live,
         });
         let line = append_json_fields(&line, &walk_fields);
         let line = append_json_fields(&line, &popup_fields);
         let f10_fields = self.f10_fields();
         let line = append_json_fields(&line, &f10_fields);
-        let box_fields = self.box_fields();
+        let box_fields = self.box_fields(act_live);
         let line = append_json_fields(&line, &box_fields);
         if let Err(e) = writeln!(self.log, "{line}").and_then(|()| self.log.flush()) {
             eprintln!("warning: advice log: {e}");
         }
         self.apply_f10_note(now, screen)
+    }
+
+    /// `--act` was given (for the whole process lifetime) or the controller
+    /// installed is live (not dry-run).
+    fn act_live(&self) -> bool {
+        self.act_requested_live || self.act.as_ref().is_some_and(|a| a.mode() == ActMode::Live)
+    }
+
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn set_act(&mut self, act: ActController) {
+        self.act = Some(act);
+    }
+
+    fn act_note_screen(&mut self, r: &ScreenRead, at: Instant) {
+        if let Some(act) = self.act.as_mut() {
+            act.note_screen(Some((r.context, r.popup_button, at)));
+        }
+    }
+
+    /// The decision the combat HUD shows becomes the Actuator's offer.
+    fn act_offer_combat(&mut self, rec: &AdviceRecord, read: Option<&ScreenRead>) {
+        if let Some(act) = self.act.as_mut() {
+            match actwire::combat_input(rec, read) {
+                Some(input) => act.offer(input),
+                None => act.offer_none(None),
+            }
+        }
+    }
+
+    fn act_offer_popup(&mut self, button: Option<screen::PopupButton>) {
+        if let Some(act) = self.act.as_mut() {
+            match actwire::popup_input(button) {
+                Some(input) => act.offer(input),
+                None => act.offer_none(None),
+            }
+        }
+    }
+
+    /// A planner screen: the router has nothing to read from (the reader
+    /// fills none of the planner's fields today), so the HUD says why.
+    fn act_offer_planner(&mut self, screen: dd_core::Screen) {
+        if let Some(act) = self.act.as_mut() {
+            match actwire::planner_input(screen, None, None, &[], &[]) {
+                Ok(input) => act.offer(input),
+                Err(wait) => act.offer_none(Some(
+                    dd_ui::Message::new("act-refused-planner-unread").arg("why", wait.0),
+                )),
+            }
+        }
+    }
+
+    fn act_offer_none(&mut self, status: Option<dd_ui::Message>) {
+        if let Some(act) = self.act.as_mut() {
+            act.offer_none(status);
+        }
+    }
+
+    /// A hardware confirm gesture from the safety service.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn act_gesture(&mut self, g: dd_ui::control::UserGesture) {
+        if let Some(act) = self.act.as_mut() {
+            act.on_gesture(g);
+        }
+    }
+
+    /// One poll of the Actuator wiring: the run gate's facts, then the
+    /// controller's tick, then the HUD lines. Returns true when the HUD
+    /// lines changed.
+    #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
+    fn act_tick(&mut self, service_alive: bool) -> bool {
+        if self.act.is_none() {
+            return false;
+        }
+        let fresh = |at: Instant, secs: u64| at.elapsed() < Duration::from_secs(secs);
+        let run = actwire::RunGate {
+            first_click_ok: self
+                .first_click_verdict
+                .is_some_and(|(ok, at)| ok && fresh(at, 5)),
+            popup_anchor: self
+                .popup_verdict
+                .filter(|(_, at)| fresh(*at, 5))
+                .map(|(a, _)| a),
+            identity: self
+                .game_identity
+                .filter(|(_, at)| fresh(*at, 3))
+                .map(|(id, _)| id),
+            party_ok: self.first_party.is_some_and(|(ok, at)| ok && fresh(at, 10)),
+            hud_visible: self.visible,
+            service_alive,
+        };
+        if let Some(act) = self.act.as_mut() {
+            act.tick(&run);
+        }
+        self.apply_act_note()
+    }
+
+    /// Puts the Actuator wiring's lines at the top of the panel's notes
+    /// (like the F10 line). Returns true when they changed.
+    fn apply_act_note(&mut self) -> bool {
+        let want: Vec<dd_ui::Message> = self.act.as_ref().map(|a| a.notes()).unwrap_or_default();
+        let is_act = |m: &dd_ui::Message| m.key.starts_with("act-");
+        let same = {
+            let have: Vec<&dd_ui::Message> =
+                self.model.notes.iter().filter(|m| is_act(m)).collect();
+            have.len() == want.len() && have.iter().zip(&want).all(|(a, b)| *a == b)
+        };
+        if same {
+            return false;
+        }
+        self.model.notes.retain(|m| !is_act(m));
+        for (i, m) in want.into_iter().enumerate() {
+            self.model.notes.insert(i, m);
+        }
+        true
     }
 
     /// D-081 review A1: the F10 status line of the combat panel (popups draw
@@ -1533,6 +1746,7 @@ impl Session {
         // for 40 s while a third hero was acting). Only an actor seen in
         // 3 consecutive reads is used; until then the screen gives no
         // actor and the save decides.
+        self.act_note_screen(&r, started);
         self.track_battle(&r);
         self.check_party(&r);
         let mut r = r;
@@ -1594,6 +1808,7 @@ impl Session {
             self.popup_display.clear();
             self.screen_key = Some(key);
             self.screen = Some((r, started));
+            self.act_offer_planner(dd_core::Screen::DungeonExplore);
             match self.walk.on_dungeon_frame(unix_ms()) {
                 dd_app::walk::WalkFrame::Unchanged => {
                     // Nothing new to compute, but the overlay must really
@@ -1649,6 +1864,7 @@ impl Session {
             self.model = dd_app::advice::popup_model(r.popup_button);
             self.popup_view = true;
             self.visible = true;
+            self.act_offer_popup(r.popup_button);
             // One log line per change of the button (L6), not per frame.
             if self.popup_display.on_read(r.popup_button) {
                 let line = format!(
@@ -1694,9 +1910,11 @@ impl Session {
             // the battle screen is back (play-test: badges over a tip).
             let was = self.visible;
             self.visible = false;
+            self.act_offer_none(None);
             return was;
         }
         if self.save.is_none() {
+            self.act_offer_none(None);
             return false;
         }
         self.advise(timings, started)
@@ -1775,6 +1993,15 @@ impl Session {
             self.visible = rec.status.shows_panel() && screen_says_combat;
             self.model = model;
             self.walk.view = false;
+            // The decision the HUD now shows is the one on offer to the
+            // Actuator (off: nothing happens).
+            if self.act.is_some() {
+                if screen_says_combat && matches!(rec.status, live::AdviceStatus::Advised) {
+                    self.act_offer_combat(&rec, screen.as_ref());
+                } else {
+                    self.act_offer_none(None);
+                }
+            }
         }
         if self.defer_log {
             // A record that never got a frame is written, not replaced.
@@ -1935,6 +2162,15 @@ impl Session {
         ) {
             Some((pm, presented)) => {
                 self.presented_badges = presented.badge_anchors.clone();
+                // Review A3 of PR #86: the confirm text counts as shown only
+                // if the renderer really drew it in this frame (a note the
+                // layout dropped is not shown). Taken from what the frame
+                // presented, never from the model's notes.
+                let confirm_visible = presented_confirm_text(&presented.note_keys);
+                let drawn = self.presented_badges.clone();
+                if let Some(act) = self.act.as_mut() {
+                    act.on_frame(&self.model, &drawn, confirm_visible);
+                }
                 if view == dd_app::hudbox::View::Combat && !self.presented_badges.is_empty() {
                     self.combat_badge_since.get_or_insert_with(Instant::now);
                 } else {
@@ -1964,6 +2200,9 @@ impl Session {
     /// no badge is presented any more (M3).
     #[cfg_attr(not(any(windows, feature = "win32-typecheck")), allow(dead_code))]
     fn note_overlay_hidden(&mut self) {
+        if let Some(act) = self.act.as_mut() {
+            act.on_hidden();
+        }
         self.presented_badges.clear();
         self.combat_badge_since = None;
         self.popup_display.on_hidden();
@@ -1981,6 +2220,10 @@ impl Session {
         let ms = unix_ms().saturating_sub(press.at().elapsed().as_millis());
         self.start.note_key(ms);
         self.f10_press_pending.get_or_insert(ms);
+        if let Some(act) = self.act.as_ref() {
+            // a hardware key of the user's own: covers at most one click
+            act.note_start_press(press.at());
+        }
     }
 
     /// D-081: any other hardware F10 event (release, repeat, refused press).
@@ -2072,8 +2315,10 @@ impl Session {
     /// been up, that number, the sum of every number drawn, the row count,
     /// and the named n/a reason when nothing is ranked). All null while no
     /// frame is presented.
-    fn box_fields(&self) -> String {
-        let shown = self.visible && self.box_drawn.is_some();
+    fn box_fields(&self, act_live: bool) -> String {
+        // Closed (all null) while the advisor's own Actuator is live: no
+        // helper may read a drawn number then (review A-a of PR #86).
+        let shown = self.visible && self.box_drawn.is_some() && !act_live;
         let view = self
             .box_view
             .filter(|_| shown)
@@ -2115,19 +2360,24 @@ impl Session {
                 .collect::<Vec<_>>()
                 .join(",")
         };
-        let g = self.start.grant();
+        // Under --act (re-review A6 of PR #86) the helpers stand down, and the
+        // published F10 grant, key and press times are null and the listener
+        // reads as off: nothing a helper could mistake for a usable grant.
+        // The advisor's own state (and the Actuator's run gate) is unchanged.
+        let act_live = self.act_live();
+        let g = self.start.grant().filter(|_| !act_live);
         let num = |v: Option<u128>| v.map_or("null".to_string(), |v| v.to_string());
         format!(
             ",\"f10_enabled\":{},\"f10_grant_kind\":{},\"f10_press_ms\":{},\"f10_grant_expires_ms\":{},\"f10_quiet_since_ms\":{},\"f10_last_key_ms\":{},\"f10_last_press_ms\":{},\"f10_stable\":{},\"f10_blockers\":[{}],\"f10_last_refusal\":[{}],\"first_click_needs_f10\":{},\"f10_popup_latched\":{}",
-            self.f10_listening,
+            self.f10_listening && !act_live,
             g.map_or("null".into(), |g| format!("\"{}\"", g.kind.name())),
             num(g.map(|g| g.press_ms)),
             num(g.map(dd_app::start::Grant::expires_ms)),
             // A live grant means every other slot was verified quiet since
             // the game process start at this heartbeat (names and times).
             num(g.and_then(|g| g.identity()).map(|(_, c)| u128::from(c))),
-            num(self.start.last_key_ms()),
-            num(self.start.last_press_ms()),
+            num(self.start.last_key_ms().filter(|_| !act_live)),
+            num(self.start.last_press_ms().filter(|_| !act_live)),
             self.start.stable(),
             list(self.start.blockers()),
             list(self.start.last_refusal()),
@@ -2281,6 +2531,96 @@ impl CaptureWorker {
     }
 }
 
+/// Sets up the Actuator wiring for `--act` / `--act-dry-run`: the safety
+/// root (with the sealed mouse-input backend only when live; dry-run keeps the
+/// backend that refuses every event), the spare-slot designation (live), the
+/// hook thread (stop hotkeys, hardware confirm key, mouse hook, heartbeat) and
+/// the controller. Any failure is fatal: the user asked for the Actuator, so
+/// the advisor does not silently run without its gates.
+#[cfg(any(windows, feature = "win32-typecheck"))]
+fn build_act(
+    args: &Args,
+    session: &Rc<RefCell<Session>>,
+) -> Result<Option<dd_ui::win32::safety::SafetyService>, String> {
+    let flags = args.act;
+    if flags.mode == ActMode::Off {
+        return Ok(None);
+    }
+    let (profile, remote, out_dir) = {
+        let s = session.borrow();
+        (s.profile, s.slot_root.clone(), s.out_dir.clone())
+    };
+    let profile = profile.filter(|p| *p != 0).ok_or(
+        "--act needs --save-dir of a spare slot (profile_1 or higher); profile_0 is never played",
+    )?;
+    let root = if flags.mode == ActMode::Live {
+        // The one place the sealed input backend is installed.
+        dd_act::win::install(actwire::gate_config())
+    } else {
+        dd_ui::control::SafetyRoot::install(actwire::gate_config())
+    }
+    .map_err(|_| "the safety root was already installed in this process")?;
+    if flags.mode == ActMode::Live {
+        let remote = remote.ok_or(
+            "--act needs the Steam save folder of the watched slot (Steam detection did not report it)",
+        )?;
+        actwire::arm_spare_slot(&root.slot, &remote, profile)?;
+    }
+    if flags.mode == ActMode::Live {
+        // Review F1 of PR #86: the helpers trust one advisor's heartbeat, so
+        // a live Actuator run starts only when it is the only dd-advisor.
+        let ids = dd_ui::win32::safety::process_ids_named("dd-advisor.exe")
+            .map_err(|e| format!("cannot list the running processes: {e}"))?;
+        let others = other_advisor_pids(&ids, std::process::id());
+        if !others.is_empty() {
+            return Err(format!(
+                "--act needs to be the only dd-advisor process; another one is running (pid {})",
+                others
+                    .iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+    }
+    let (parts, hooks) = actwire::split_root(root);
+    if flags.mode == ActMode::Live {
+        // Ctrl+C / console close / logoff / shutdown latch the stop and
+        // release a held button or an in-flight click before the process
+        // ends (review A4 of PR #86). Fatal if it cannot be installed.
+        dd_ui::win32::safety::install_console_stop(parts.gate.clone())
+            .map_err(|e| format!("the console-close stop could not be installed: {e}"))?;
+    }
+    let service =
+        dd_ui::win32::safety::SafetyService::start(hooks.stop, hooks.hotkeys, hooks.gestures)
+            .map_err(|e| format!("the safety hooks could not start: {e}"))?;
+    let stop_file = dd_act::StopFile::default_path()
+        .ok_or("no user profile folder: the STOP file location is unknown")?;
+    let ctl = ActController::new(
+        flags,
+        actwire::ActEnv {
+            host: std::sync::Arc::new(dd_act::win::WinHost),
+            mouse: service.mouse(),
+            stop_file,
+            log_dir: out_dir,
+            profile,
+        },
+        parts,
+    )?;
+    println!(
+        "act: {} (spare slot profile_{profile}; input log {}); emergency stop and STOP file armed",
+        if flags.mode == ActMode::Live {
+            "LIVE, single-step, F9 confirms each click"
+        } else {
+            "dry-run, no input"
+        },
+        ctl.log_path()
+            .map_or_else(String::new, |p| p.display().to_string()),
+    );
+    session.borrow_mut().set_act(ctl);
+    Ok(Some(service))
+}
+
 #[cfg(any(windows, feature = "win32-typecheck"))]
 fn overlay(
     args: &Args,
@@ -2302,6 +2642,13 @@ fn overlay(
             "error: no single running Darkest Dungeon process with a window under {game_dir}"
         );
         return ExitCode::FAILURE;
+    };
+    let act_service = match build_act(args, &session) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::FAILURE;
+        }
     };
     let mut capture = CaptureWorker::new();
     let mut last_identity_check = Instant::now();
@@ -2376,7 +2723,20 @@ fn overlay(
         tick_session.borrow_mut().note_foreground(
             geom.is_some_and(|g| g.state.foreground_is_game && !g.minimized && g.state.visible),
         );
-        let mut dirty = save_tick()?;
+        // The Actuator wiring: hardware confirm presses first, then one poll.
+        let act_dirty = match act_service.as_ref() {
+            Some(svc) => {
+                let gestures = svc.poll();
+                let alive = svc.is_alive();
+                let mut s = tick_session.borrow_mut();
+                for g in gestures {
+                    s.act_gesture(g);
+                }
+                s.act_tick(alive)
+            }
+            None => false,
+        };
+        let mut dirty = save_tick()? | act_dirty;
         // The followed window must still belong to DD1 (a closed game's
         // window handle can be reused by another program).
         if last_identity_check.elapsed() >= Duration::from_secs(2) {
@@ -2518,10 +2878,14 @@ fn overlay(
 
 #[cfg(not(any(windows, feature = "win32-typecheck")))]
 fn overlay(
-    _args: &Args,
+    args: &Args,
     _session: Rc<RefCell<Session>>,
     mut tick: impl FnMut() -> Option<bool>,
 ) -> ExitCode {
+    if args.act.mode != ActMode::Off {
+        eprintln!("error: --act and --act-dry-run are Windows-only");
+        return ExitCode::FAILURE;
+    }
     let _ = screen::read; // the screen reader needs the Windows capture
     eprintln!("(the overlay is Windows-only; writing PNG frames and the log instead)");
     while tick().is_some() {
@@ -2846,8 +3210,10 @@ mod tests {
             Some((true, 120)),
             Some(1_796_999_999_000),
             true,
+            false,
         );
         let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["act_live"], false);
         assert_eq!(v["kind"], "heartbeat");
         assert_eq!(v["profile"], 1);
         assert_eq!(v["screen"], "combat");
@@ -2857,12 +3223,176 @@ mod tests {
         assert_eq!(v["raid_mtime_ms"], 1_796_999_999_000u64);
         assert_eq!(v["panel_visible"], true);
         assert!(v["pid"].as_u64().is_some());
-        let v: serde_json::Value =
-            serde_json::from_str(&heartbeat_line(1, None, "none", false, None, None, false))
-                .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&heartbeat_line(
+            1, None, "none", false, None, None, false, false,
+        ))
+        .unwrap();
         assert!(v["profile"].is_null());
         assert_eq!(v["agree"], false);
         assert!(v["agree_age_ms"].is_null());
+    }
+
+    /// Review A3 / mutation M5 of PR #86, through the real `frame_inner`:
+    /// a request is marked shown only when the frame the renderer drew
+    /// contains the confirm text. A model that lists the note but whose
+    /// layout dropped it (60 notes ahead of it) does not count; the same
+    /// note in a short list does.
+    #[test]
+    fn frame_inner_marks_the_request_shown_only_when_the_frame_drew_the_confirm_text() {
+        use dd_app::actwire::{ActMode, testing};
+        let (mut s, dir, w, _stop) = f10_session("m5", false);
+        let testing::TestRig { ctl, remote, .. } = testing::build(ActMode::Live, false);
+        s.set_act(ctl);
+        s.visible = true;
+        s.popup_view = false;
+        s.model = dd_ui::HudModel::empty();
+        s.model.badges = Some(vec![dd_ui::model::Highlight {
+            anchor: dd_ui::AnchorId::PassButton,
+            rank: 1,
+            prob: Some(0.30),
+            pct: Some(30),
+            badge: true,
+        }]);
+        let run = testing::open_run_gate();
+        s.act.as_mut().unwrap().offer(testing::pass_input(30));
+        let pending = |s: &Session| s.act.as_ref().unwrap().confirm_pending();
+        // Run until the gate asked for the user's F9 (the badge was drawn
+        // for its dwell by real frames, the text is not in the model yet).
+        for _ in 0..200 {
+            remote.beat();
+            let act = s.act.as_mut().unwrap();
+            act.note_screen(Some((screen::Context::Combat, None, Instant::now())));
+            act.tick(&run);
+            if pending(&s) {
+                break;
+            }
+            assert!(!s.frame_inner(1280, 720, 96).is_empty());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(pending(&s), "no confirm request was made");
+        // The model lists the confirm note, but 60 notes ahead of it push it
+        // out of the panel: the frame does not show it, so nothing is shown.
+        s.model.notes = (0..60).map(|_| "note-demo".into()).collect();
+        s.model.notes.push("act-confirm".into());
+        assert!(!s.frame_inner(1280, 720, 96).is_empty());
+        assert!(
+            pending(&s),
+            "marked shown although the frame did not draw it"
+        );
+        // Now the note is in the panel: shown.
+        s.model.notes = vec!["act-confirm".into()];
+        assert!(!s.frame_inner(1280, 720, 96).is_empty());
+        assert!(!pending(&s), "the drawn confirm text did not count");
+        cleanup(&dir, &w);
+    }
+
+    /// Review A3 of PR #86: the confirm text counts only when the frame drew it.
+    #[test]
+    fn the_confirm_text_counts_only_when_the_frame_drew_it() {
+        let keys = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(presented_confirm_text(&keys(&["x", "act-confirm"])));
+        assert!(presented_confirm_text(&keys(&["act-confirm-auto"])));
+        assert!(!presented_confirm_text(&keys(&["act-would-click", "x"])));
+        // a panel that was not drawn, or notes the layout dropped: no keys
+        assert!(!presented_confirm_text(&[]));
+    }
+
+    /// Review A-e / A-a of PR #86: `act_live` comes from the `--act` flag for
+    /// the whole process lifetime (no controller is installed here at all),
+    /// and then every helper-readable gate is closed in the same heartbeat
+    /// line: slot_live, agree, first_click_ok, popup_dismiss_ok, the walk
+    /// gate and the box fields. A dry run leaves them as they were.
+    #[test]
+    fn act_live_follows_the_flag_not_the_controller_and_closes_every_helper_gate() {
+        for (tag, extra, live) in [
+            ("acte-live", vec!["--overlay", "--act"], true),
+            ("acte-dry", vec!["--overlay", "--act-dry-run"], false),
+            ("acte-off", vec![], false),
+        ] {
+            let (mut s, dir) = scratch_session_with(tag, &extra);
+            assert!(s.act.is_none(), "no controller in this test");
+            s.visible = true;
+            // a presented frame with a drawn box (the box_* fields would
+            // carry its number when open), made by the real frame path
+            s.model.actions = vec![dd_ui::HudAction {
+                label: "action-pass".into(),
+                prob: Some(1.0),
+                reason: None,
+                highlights: Vec::new(),
+                pct: Some(100),
+                confirm: false,
+            }];
+            assert!(!s.frame_inner(1280, 720, 96).is_empty());
+            s.last_heartbeat = None;
+            s.heartbeat();
+            let hb = last_heartbeat(&dir);
+            assert_eq!(hb["act_live"], live, "{tag}: {hb}");
+            if !live {
+                assert_eq!(hb["box_view"], "combat", "{tag}: {hb}");
+                assert_eq!(hb["box_rows"], 1, "{tag}: {hb}");
+            }
+            if live {
+                assert_eq!(hb["slot_live"], false, "{hb}");
+                assert_eq!(hb["agree"], false, "{hb}");
+                assert_eq!(hb["first_click_ok"], false, "{hb}");
+                assert_eq!(hb["popup_dismiss_ok"], false, "{hb}");
+                assert_eq!(hb["walk_step_ok"], false, "{hb}");
+                for (k, list) in [
+                    ("first_click_blockers", &hb["first_click_blockers"]),
+                    ("popup_blockers", &hb["popup_blockers"]),
+                    ("walk_blockers", &hb["walk_blockers"]),
+                ] {
+                    assert!(
+                        list.as_array()
+                            .unwrap()
+                            .contains(&serde_json::json!("act_live")),
+                        "{k}: {hb}"
+                    );
+                }
+                for k in [
+                    "box_view", "box_ms", "box_pct", "box_sum", "box_rows", "box_na",
+                ] {
+                    assert!(hb[k].is_null(), "{k}: {hb}");
+                }
+                for k in ["walk_badge_ms", "walk_badge_pct", "walk_badge_area"] {
+                    assert!(hb[k].is_null(), "{k}: {hb}");
+                }
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// Review F1 of PR #86: `--act` refuses to start beside another advisor.
+    #[test]
+    fn another_advisor_process_is_found_by_its_pid() {
+        assert!(other_advisor_pids(&[], 10).is_empty());
+        assert!(other_advisor_pids(&[10], 10).is_empty());
+        assert_eq!(other_advisor_pids(&[10, 11, 12], 10), vec![11, 12]);
+        assert_eq!(other_advisor_pids(&[11], 10), vec![11]);
+    }
+
+    /// Security review B1 (PR #86): while the Actuator is live the line
+    /// says `act_live:true` and publishes `slot_live:false` and
+    /// `agree:false` even when the real values are true, so the helpers'
+    /// ordinary D-061 path cannot open either.
+    #[test]
+    fn a_live_actuator_publishes_slot_live_and_agree_false() {
+        let l = heartbeat_line(
+            1_797_000_000_000,
+            Some(1),
+            "combat",
+            true,
+            Some((true, 120)),
+            Some(1_796_999_999_000),
+            true,
+            true,
+        );
+        let v: serde_json::Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["act_live"], true);
+        assert_eq!(v["slot_live"], false, "{l}");
+        assert_eq!(v["agree"], false, "{l}");
+        assert!(v["agree_age_ms"].is_null(), "{l}");
+        assert_eq!(v["screen"], "combat");
     }
 
     /// Review P15-B3 (third round): the user plays profile_0 with the same
@@ -3549,6 +4079,136 @@ mod tests {
     }
 
     #[test]
+    fn a_live_actuator_is_the_one_clicker_and_the_helpers_are_told_to_stand_down() {
+        use dd_app::actwire::{ActMode, testing};
+        let (mut s, dir, w, _stop) = f10_session("actlive", false);
+        let t = testing::build(ActMode::Live, false);
+        s.set_act(t.ctl);
+        f10_warm(&mut s, &dir, &w, 4);
+        s.f10_press(&dd_ui::control::StartPress::for_test(Instant::now()));
+        let hb = f10_beat(&mut s, &dir, &w);
+        // the gates are open (the controller keeps the real verdict) ...
+        assert!(s.popup_verdict.is_some(), "{hb}");
+        assert!(s.start.grant().is_some(), "the internal grant stays: {hb}");
+        // ... but the heartbeat the PC helpers read says they must not click
+        // and publishes no grant (review A6 of the PR #86 re-review)
+        assert!(hb["f10_grant_kind"].is_null(), "{hb}");
+        assert!(hb["f10_press_ms"].is_null(), "{hb}");
+        assert_eq!(hb["popup_dismiss_ok"], false, "{hb}");
+        assert_eq!(hb["first_click_ok"], false, "{hb}");
+        assert!(
+            hb["popup_blockers"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("act_live")),
+            "{hb}"
+        );
+        assert!(
+            hb["first_click_blockers"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("act_live")),
+            "{hb}"
+        );
+        cleanup(&dir, &w);
+    }
+
+    /// Security review B1 (PR #86): with the Actuator live the published
+    /// heartbeat has `act_live:true`, `slot_live:false` and `agree:false`
+    /// although the session itself holds both true; without the Actuator
+    /// (and in dry run) the same world publishes true.
+    #[test]
+    fn slot_live_and_agree_are_published_false_while_the_actuator_is_live() {
+        use dd_app::actwire::{ActMode, testing};
+        let open_world = |tag: &str| {
+            let (mut s, dir, w) = combat_world(tag);
+            // a raid write after the battle appeared on screen
+            s.save.as_mut().unwrap().raid_mtime_ms = Some(unix_ms() + 10);
+            s.agree = Some((true, Instant::now()));
+            (s, dir, w)
+        };
+        for (tag, mode, live) in [
+            ("b1off", None, false),
+            ("b1dry", Some(ActMode::DryRun), false),
+            ("b1live", Some(ActMode::Live), true),
+        ] {
+            let (mut s, dir, w) = open_world(tag);
+            if let Some(m) = mode {
+                s.set_act(testing::build(m, false).ctl);
+            }
+            let hb = combat_beat(&mut s, &dir, &w, true);
+            assert_eq!(hb["screen"], "combat", "{hb}");
+            assert_eq!(hb["act_live"], live, "{tag}: {hb}");
+            assert_eq!(hb["slot_live"], !live, "{tag}: {hb}");
+            assert_eq!(hb["agree"], !live, "{tag}: {hb}");
+            assert_eq!(hb["agree_age_ms"].is_null(), live, "{tag}: {hb}");
+            // the session's own gates keep the real values
+            assert!(s.slot_live(true), "{tag}");
+            assert!(s.agree.is_some_and(|(a, _)| a), "{tag}");
+            cleanup(&dir, &w);
+        }
+    }
+
+    #[test]
+    fn a_dry_run_actuator_leaves_the_helpers_gates_alone() {
+        use dd_app::actwire::{ActMode, testing};
+        let (mut s, dir, w, _stop) = f10_session("actdry", false);
+        let t = testing::build(ActMode::DryRun, false);
+        let backend = t.backend.clone();
+        s.set_act(t.ctl);
+        // the popup reading already seen is read again by the controller
+        s.screen_key = None;
+        f10_warm(&mut s, &dir, &w, 4);
+        s.f10_press(&dd_ui::control::StartPress::for_test(Instant::now()));
+        let hb = f10_beat(&mut s, &dir, &w);
+        assert_eq!(hb["popup_dismiss_ok"], true, "{hb}");
+        // the popup's one dismiss button is on offer to the dry-run
+        // controller: the HUD says what would be clicked, nothing is sent
+        assert!(s.act_tick(true));
+        let keys: Vec<String> = s.model.notes.iter().map(|m| m.key.to_string()).collect();
+        assert!(keys.contains(&"act-mode-dry-run".to_string()), "{keys:?}");
+        assert!(keys.contains(&"act-would-click".to_string()), "{keys:?}");
+        assert!(s.model.notes.iter().any(|m| m.key.starts_with("act-")));
+        assert!(backend.events().is_empty());
+        cleanup(&dir, &w);
+    }
+
+    #[test]
+    fn the_act_flags_are_off_by_default_and_need_the_overlay_and_a_slot() {
+        let base = |extra: &[&str]| {
+            parse(
+                ["--save-dir", "/x/profile_1"]
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .map(String::from),
+            )
+        };
+        assert_eq!(base(&[]).unwrap().act.mode, dd_app::actwire::ActMode::Off);
+        assert!(base(&["--act"]).is_err(), "needs --overlay");
+        assert!(base(&["--act-dry-run"]).is_err(), "needs --overlay");
+        let a = base(&["--overlay", "--act-dry-run"]).unwrap();
+        assert_eq!(a.act.mode, dd_app::actwire::ActMode::DryRun);
+        let a = base(&["--overlay", "--act"]).unwrap();
+        assert_eq!(a.act.mode, dd_app::actwire::ActMode::Live);
+        assert!(!a.act.auto);
+        assert!(
+            base(&["--overlay", "--act", "--act-auto"])
+                .unwrap()
+                .act
+                .auto
+        );
+        assert!(base(&["--overlay", "--act", "--act-dry-run"]).is_err());
+        assert!(base(&["--overlay", "--act-auto"]).is_err());
+        assert!(base(&["--overlay", "--act", "--no-screen"]).is_err());
+        let once = parse(
+            ["--once", "/x", "--overlay", "--act"]
+                .into_iter()
+                .map(String::from),
+        );
+        assert!(once.is_err(), "act watches a live slot, not a copy");
+    }
+
+    #[test]
     fn an_f10_press_is_refused_when_a_gate_it_does_not_satisfy_fails() {
         // (name, expected refusal) per scenario; each builds its own world.
         // 1. Another slot was written after the game started.
@@ -3731,6 +4391,49 @@ mod tests {
         cleanup(&dir2, &w2);
     }
 
+    /// Review A1 of the PR #86 re-review: with every D-064 gate open and the
+    /// F10 press given, the first-click verdict is open for the Actuator's own
+    /// run gate, but the heartbeat the PC helpers read says closed (act_live
+    /// blocker): two clickers never act (kills the unmasked-verdict mutant).
+    #[test]
+    fn an_open_first_click_verdict_is_published_closed_while_act_is_live() {
+        let (mut s, dir, w) = combat_world("f10act");
+        s.act_requested_live = true;
+        let mut hb = serde_json::Value::Null;
+        for _ in 0..6 {
+            hb = combat_beat(&mut s, &dir, &w, true);
+        }
+        s.f10_press(&dd_ui::control::StartPress::for_test(Instant::now()));
+        let hb2 = combat_beat(&mut s, &dir, &w, true);
+        // the Actuator's own gate keeps the real verdict ...
+        assert!(
+            s.first_click_verdict.is_some_and(|(ok, _)| ok),
+            "internal verdict open: {hb2}"
+        );
+        // ... the published one is closed, with the stand-down blocker
+        assert_eq!(hb2["act_live"], true, "{hb2}");
+        assert_eq!(hb2["first_click_ok"], false, "{hb2}");
+        assert!(
+            hb2["first_click_blockers"].to_string().contains("act_live"),
+            "{hb2}"
+        );
+        assert_eq!(hb["first_click_ok"], false);
+        // review A6: no grant a helper could read (the same press gives a
+        // "combat" grant in the test above, without --act)
+        for k in [
+            "f10_grant_kind",
+            "f10_press_ms",
+            "f10_grant_expires_ms",
+            "f10_quiet_since_ms",
+            "f10_last_press_ms",
+            "f10_last_key_ms",
+        ] {
+            assert!(hb2[k].is_null(), "{k}: {hb2}");
+        }
+        assert_eq!(hb2["f10_enabled"], false, "{hb2}");
+        cleanup(&dir, &w);
+    }
+
     #[test]
     fn a_press_never_opens_a_closed_d064_gate() {
         let (mut s, dir, w) = combat_world("f10l");
@@ -3800,6 +4503,7 @@ mod tests {
         ));
         // One expiry for all trial rules.
         assert_eq!(FIRST_CLICK_EXPIRES_MS, dd_app::start::F10_EXPIRES_MS);
+        assert_eq!(FIRST_CLICK_EXPIRES_MS, dd_app::slot_quiet::D064_EXPIRES_MS);
         assert_eq!(FIRST_CLICK_EXPIRES_MS, dd_app::popup::POPUP_EXPIRES_MS);
         cleanup(&dir, &w);
     }

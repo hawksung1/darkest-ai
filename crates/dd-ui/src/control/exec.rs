@@ -296,6 +296,15 @@ pub trait Actuator {
     fn perform(&mut self, exec: &Execution<'_>) -> Result<(), ActuateError>;
 }
 
+/// Marks an execution as over when dropped (after its release).
+struct InFlight<'a>(&'a Gate);
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.execution_over();
+    }
+}
+
 /// Releases on every exit of `perform` (return or unwind) and latches the
 /// stop on a panic.
 struct ExecGuard<'a> {
@@ -354,6 +363,10 @@ pub fn actuate<A: Actuator + ?Sized>(
     expected: &LegalAction,
 ) -> Result<(), ActuateError> {
     let exec = gate.begin(permit, expected).map_err(ActuateError::Gate)?;
+    // Counted until the held input is released (the guard below releases it
+    // first, this one is dropped last).
+    gate.execution_started();
+    let _in_flight = InFlight(gate);
     let run = exec.run.clone();
     let deadline = Instant::now() + perform_deadline();
     let (epoch, generation) = (exec.epoch, exec.generation);

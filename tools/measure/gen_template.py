@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Regenerate docs/playtest/button-coordinates.template.json from docs/design/dd-act.md section 6.2
-(the 58 `Own` buttons; a Rust test keeps that table equal to `dd_act::target::Own::ALL`)
+(the 58 `Own` buttons; a Rust test keeps that table equal to `target::Own::ALL` of the dd-act crate)
 plus the registry targets that are still unverified. Usage:
   python3 -I gen_template.py <repo-root> > docs/playtest/button-coordinates.template.json
 """

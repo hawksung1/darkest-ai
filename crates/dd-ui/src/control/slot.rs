@@ -5,17 +5,24 @@
 //! - at arming, the designated slot is resolved through `dd-save`'s
 //!   `ProfileSelector` (which refuses `profile_0` by id and by resolved
 //!   path); `profile_0` is refused here too, with no opt-in;
-//! - the size and modification time of every file in every `profile_*`
-//!   folder of the save folder is recorded;
-//! - every check rescans: any change outside the designated slot (any
+//! - the entry names and modification times (never sizes, never contents)
+//!   of every `profile_*` folder of the save folder are recorded;
+//! - every check lists again: any change outside the designated slot (any
 //!   write to `profile_0` included) is a **violation** and latches the
 //!   stop; until the game has written the designated slot at least once
 //!   since arming (dungeon load writes `persist.map/raid/roster`
 //!   [reported, E3]) the guard is not ready.
 //!
-//! Read-only: metadata only, no file is opened. Which files the game
-//! touches on slot load is still an experiment on the user's PC (rule 8,
-//! `docs/phase0-recon.md`).
+//! **This module lists nothing itself** (security review B2 of PR #86,
+//! CLAUDE.md rule 1, D-064). The listing is a [`SlotLister`] handed in by
+//! the entry point: `dd_app::slot_quiet` is the only implementation (the
+//! one place that lists slot folders, entry names and modification times
+//! only, never contents, and only before the D-064 expiry; at or after it
+//! the lister fails and the guard denies, fail closed). CI keeps directory listing
+//! out of this crate except the test-only lister.
+//!
+//! Which files the game touches on slot load is still an experiment on
+//! the user's PC (rule 8, `docs/phase0-recon.md`).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -62,8 +69,23 @@ impl fmt::Display for SlotError {
 
 impl std::error::Error for SlotError {}
 
-/// Size and modification time of one file.
-type Stamp = (u64, Option<SystemTime>);
+/// Modification time of one entry (never a size, never contents).
+type Stamp = Option<SystemTime>;
+
+/// Entry names and modification times of every `profile_*` folder of a
+/// save folder: key `(folder name, entry name)`; the folder's own time is
+/// the entry `"."`.
+pub type SlotStamps = BTreeMap<(String, String), Stamp>;
+
+/// The only way the test-slot guard learns what the game wrote. An
+/// implementation lists entry names and modification times only (never
+/// opens a file, never reads sizes or contents) and must refuse once the
+/// D-064 listing exception has expired (`Err`: the guard then denies).
+/// The shipped implementation is `dd_app::slot_quiet::GuardLister`.
+pub trait SlotLister: Send + Sync + fmt::Debug {
+    /// Lists every `profile_*` folder directly inside `remote`.
+    fn list(&self, remote: &Path) -> std::io::Result<SlotStamps>;
+}
 
 /// Result of one guard check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +100,7 @@ pub(crate) enum SlotState {
 
 #[derive(Debug)]
 pub(crate) struct TestSlotGuard {
+    lister: Arc<dyn SlotLister>,
     remote: PathBuf,
     designated: String,
     designated_path: PathBuf,
@@ -85,41 +108,13 @@ pub(crate) struct TestSlotGuard {
     written: bool,
 }
 
-fn is_profile_like(name: &str) -> bool {
-    name.get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case("profile_"))
-}
-
-/// Every file of every `profile_*` folder (by folder and file name).
-fn scan(remote: &Path) -> std::io::Result<BTreeMap<(String, String), Stamp>> {
-    let mut out = BTreeMap::new();
-    for entry in std::fs::read_dir(remote)? {
-        let entry = entry?;
-        let dir_name = entry.file_name().to_string_lossy().into_owned();
-        if !is_profile_like(&dir_name) || !entry.file_type()?.is_dir() {
-            continue;
-        }
-        for file in std::fs::read_dir(entry.path())? {
-            let file = file?;
-            let meta = file.metadata()?;
-            if !meta.is_file() {
-                continue;
-            }
-            out.insert(
-                (
-                    dir_name.clone(),
-                    file.file_name().to_string_lossy().into_owned(),
-                ),
-                (meta.len(), meta.modified().ok()),
-            );
-        }
-    }
-    Ok(out)
-}
-
 impl TestSlotGuard {
     /// Designates `slot` inside the save folder `remote` (already found).
-    pub(crate) fn arm_at(remote: &Path, slot: ProfileId) -> Result<Self, SlotError> {
+    pub(crate) fn arm_at(
+        remote: &Path,
+        slot: ProfileId,
+        lister: Arc<dyn SlotLister>,
+    ) -> Result<Self, SlotError> {
         if slot.is_zero() {
             return Err(SlotError::ProfileZero);
         }
@@ -144,8 +139,9 @@ impl TestSlotGuard {
         if !named(&real, &designated) {
             return Err(SlotError::OutsideSaveFolder);
         }
-        let baseline = scan(&remote).map_err(SlotError::Io)?;
+        let baseline = lister.list(&remote).map_err(SlotError::Io)?;
         Ok(TestSlotGuard {
+            lister,
             remote,
             designated,
             designated_path: real,
@@ -167,7 +163,7 @@ impl TestSlotGuard {
         if verify_not_profile_zero(&self.designated_path).is_err() {
             return SlotState::Violation("designated slot now resolves to profile_0".into());
         }
-        let now = match scan(&self.remote) {
+        let now = match self.lister.list(&self.remote) {
             Ok(n) => n,
             Err(e) => return SlotState::Error(e.to_string()),
         };
@@ -206,7 +202,14 @@ impl SlotControl {
     /// Designates `slot` of the DD1 save folder that `dd-save` detects
     /// with `config` (the signed-in account, or the configured one).
     /// `profile_0` is always refused. Replaces any earlier designation.
-    pub fn arm(&self, config: &SteamConfig, slot: ProfileId) -> Result<(), SlotError> {
+    /// `lister` is the entry point's only listing capability (see
+    /// [`SlotLister`]); there is no default.
+    pub fn arm(
+        &self,
+        config: &SteamConfig,
+        slot: ProfileId,
+        lister: Arc<dyn SlotLister>,
+    ) -> Result<(), SlotError> {
         if slot.is_zero() {
             return Err(SlotError::ProfileZero);
         }
@@ -215,7 +218,7 @@ impl SlotControl {
             .account()
             .and_then(|a| a.remote_dir.clone())
             .ok_or(SlotError::NoSaveFolder)?;
-        let guard = TestSlotGuard::arm_at(&remote, slot)?;
+        let guard = TestSlotGuard::arm_at(&remote, slot, lister)?;
         self.env.arm_slot(Some(guard));
         Ok(())
     }

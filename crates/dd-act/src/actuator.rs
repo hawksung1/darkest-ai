@@ -32,7 +32,9 @@ use dd_ui::control::{
 };
 
 use crate::error::Refusal;
-use crate::host::{BadgeSource, Host, ScreenProbe, StartConsent, StopFile, StopSignal};
+use crate::host::{
+    BadgeSource, HardPress, Host, ScreenProbe, StartConsent, StopFile, StopSignal, UserMouse,
+};
 use crate::limits::{InFlight, RateLimiter};
 use crate::plan::{ClickPlan, PlanContext, build_plan, continues};
 use crate::target::{ClickTarget, Dd1Layout, Layout, TargetId};
@@ -59,7 +61,15 @@ pub struct Config {
     pub idle_min: Duration,
     /// Consecutive anomalies (wrong screen or process) that latch the stop.
     pub max_anomalies: u32,
+    /// The user's mouse (listen-only hook, P-5) must have been still this
+    /// long before a click.
+    pub mouse_quiet: Duration,
 }
+
+/// How long a consent key press may cover a click (the gate's permit lives
+/// about 10 s; the press is also a hardware gesture of at most 1 s old when
+/// the gate takes it).
+pub const PRESS_COVERS: Duration = Duration::from_secs(10);
 
 impl Default for Config {
     fn default() -> Self {
@@ -72,6 +82,7 @@ impl Default for Config {
             progress_max_age: Duration::from_secs(8),
             idle_min: Duration::from_secs(60),
             max_anomalies: 5,
+            mouse_quiet: Duration::from_secs(3),
         }
     }
 }
@@ -94,6 +105,7 @@ impl Config {
             progress_max_age: self.progress_max_age.min(Duration::from_secs(30)),
             idle_min: self.idle_min.max(Duration::from_secs(30)),
             max_anomalies: self.max_anomalies.clamp(1, 5),
+            mouse_quiet: self.mouse_quiet.max(Duration::from_secs(1)),
         }
     }
 }
@@ -106,6 +118,10 @@ pub struct Deps {
     pub consent: Arc<dyn StartConsent>,
     pub stop: Arc<dyn StopSignal>,
     pub stop_file: StopFile,
+    /// The listen-only mouse hook (P-5): the user's mouse use pauses clicks.
+    pub user_mouse: Arc<dyn UserMouse>,
+    /// The user's hardware consent-key presses (see [`HardPress`]).
+    pub presses: Arc<dyn HardPress>,
     /// The observation clock's read-only view (`SafetyRoot::state_clock`).
     pub clock: StateWatch,
 }
@@ -136,6 +152,36 @@ pub struct PendingStep {
     pub total: usize,
     /// Badge key of the target to draw.
     pub badge_key: String,
+}
+
+/// The result of [`Actuator::preview`] (the dry-run): the click that would
+/// be made now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preview {
+    /// Badge key of the target.
+    pub badge_key: String,
+    /// 0-based step of the plan and the plan's length.
+    pub index: usize,
+    pub total: usize,
+    /// Screen pixel that would be clicked.
+    pub point: (i32, i32),
+    /// The target's centre in layout space (1280x720).
+    pub layout_point: (f32, f32),
+    /// Gates that would still refuse the click now (badge, mouse, user
+    /// away, rate); empty = every check that can be made without sending
+    /// input passes.
+    pub blockers: Vec<Refusal>,
+}
+
+/// Facts shared by the preview and the click.
+struct Prepared {
+    kind: dd_core::ActionKind,
+    frozen: Vec<TargetId>,
+    index: usize,
+    targets: Vec<ClickTarget>,
+    key: String,
+    point: (i32, i32),
+    layout_point: (f32, f32),
 }
 
 /// What one call did.
@@ -185,6 +231,9 @@ struct State {
     progress: Option<Progress>,
     /// When our last input finished.
     last_ours: Option<Instant>,
+    /// The consent key press that already covered a click (one press, one
+    /// click).
+    spent_press: Option<Instant>,
     anomalies: u32,
 }
 
@@ -277,8 +326,19 @@ impl Actuator {
     }
 
     /// The click whose badge must be on screen before it is sent. No side
-    /// effects. `None` = nothing to click (empty plan).
+    /// effects. `None` = nothing to click (empty plan), or the request is
+    /// not one the Actuator would accept at all: a context that was not read
+    /// from the action's own observation, an observation of another clock,
+    /// or one that is no longer the current observation (so the HUD never
+    /// draws a badge for a click that cannot be sent).
     pub fn pending_step(&self, req: &ClickRequest<'_>) -> Option<PendingStep> {
+        let v = req.legal.version();
+        if req.ctx.version != Some(v)
+            || !self.d.clock.issued(v)
+            || self.d.clock.current() != Some(v)
+        {
+            return None;
+        }
         let plan = self.plan(req);
         if plan.is_empty() {
             return None;
@@ -400,18 +460,48 @@ impl Actuator {
         Ok(())
     }
 
-    /// The user has not touched the PC since our last input, or has been
-    /// away for [`Config::idle_min`]. Interim rule (`GetLastInputInfo`
-    /// based, as the PC helpers); see the design doc 5.
-    fn user_away(&self, now: Instant) -> Result<(), Refusal> {
-        let idle = self.d.host.user_idle().ok_or(Refusal::UserActive)?;
-        if idle >= self.cfg.idle_min {
-            return Ok(());
-        }
-        match self.st().last_ours {
-            Some(t) if now.saturating_duration_since(t) <= idle + IDLE_GRANULARITY => Ok(()),
+    /// The user's mouse has been still for [`Config::mouse_quiet`] (P-5).
+    fn mouse_still(&self) -> Result<(), Refusal> {
+        match self.d.user_mouse.idle() {
+            Some(m) if m >= self.cfg.mouse_quiet => Ok(()),
             _ => Err(Refusal::UserActive),
         }
+    }
+
+    /// The user is not at the PC. Two parts, both needed:
+    /// 1. the user's mouse (listen-only hook that ignores injected input,
+    ///    P-5) has been still for [`Config::mouse_quiet`];
+    /// 2. the interim `GetLastInputInfo` rule (see the design doc 5): the
+    ///    PC has been idle for [`Config::idle_min`], or our own input is the
+    ///    last input on it, or **one hardware consent-key press** is the last
+    ///    input on it (review A3: the press consents to this click, it is not
+    ///    an intervention; one press covers one click, for at most
+    ///    [`PRESS_COVERS`], and any input after the press voids it).
+    ///
+    /// Returns the press the exemption relied on, if any; the caller spends
+    /// it right before the first event.
+    fn user_away(&self, now: Instant) -> Result<Option<Instant>, Refusal> {
+        self.mouse_still()?;
+        let idle = self.d.host.user_idle().ok_or(Refusal::UserActive)?;
+        if idle >= self.cfg.idle_min {
+            return Ok(None);
+        }
+        let s = self.st();
+        if let Some(t) = s.last_ours
+            && now.saturating_duration_since(t) <= idle + IDLE_GRANULARITY
+        {
+            return Ok(None);
+        }
+        if let Some(p) = self.d.presses.latest()
+            && p <= now
+            && now.duration_since(p) <= PRESS_COVERS
+            && s.spent_press != Some(p)
+            // the press is the last input on the PC (nothing came after it)
+            && now.duration_since(p) <= idle + IDLE_GRANULARITY + IDLE_GRANULARITY
+        {
+            return Ok(Some(p));
+        }
+        Err(Refusal::UserActive)
     }
 
     /// Every check, then one click through `sink`. Crate-private: the
@@ -446,20 +536,22 @@ impl Actuator {
         r
     }
 
-    fn execute_inner(
+    /// Everything up to the badge: guards, plan, the whole rest of the plan
+    /// resolved, live facts. Sends nothing and changes nothing (except the
+    /// stop latch when the STOP file exists and the process binding on the
+    /// first read), so the dry-run preview and the real click share it.
+    fn prepare(
         &self,
         req: &ClickRequest<'_>,
         slot: Option<u8>,
-        sink: &dyn Sink,
-    ) -> Result<ClickReport, Refusal> {
-        let _flight = self.flight.acquire().ok_or(Refusal::InFlight)?;
+        now: Instant,
+    ) -> Result<Prepared, Refusal> {
         self.guards(req, slot)?;
         let plan = self.plan(req);
         if plan.is_empty() {
             return Err(Refusal::EmptyPlan);
         }
         let kind = plan.kind().ok_or(Refusal::EmptyPlan)?;
-        let now = Instant::now();
         let (frozen, index) = self.pick(req, &plan, now);
         // Resolve the whole rest of the plan before the first click: a plan
         // with a step that can never run is refused, not half done.
@@ -475,13 +567,82 @@ impl Actuator {
         // The screen and window checks come before the badge and user
         // checks so that a click aimed at the wrong place is never "almost
         // sent".
-        let (x, y) = self.live(req, &targets)?;
+        let point = self.live(req, &targets)?;
+        let layout_point = targets[0].point();
+        Ok(Prepared {
+            kind,
+            frozen,
+            index,
+            targets,
+            key,
+            point,
+            layout_point,
+        })
+    }
+
+    /// What [`Actuator::perform`] WOULD click for `req` right now, with the
+    /// gates that would still refuse it: **sends no input and cannot**: it
+    /// takes no gate, no permit and no sink, spends no consent, does not
+    /// count against the rate limit and does not move the plan's progress.
+    /// The checks that must hold before a click (stop, STOP file, spare slot,
+    /// observation, plan, every target verified and on the window, screen,
+    /// sub-screen, foreground, process, DPI, size) are the same ones, run
+    /// by the same code; a failure there is the `Err`. The checks that wait
+    /// on the user or the clock (badge shown with its number and dwell,
+    /// mouse still, user away, rate) are returned in
+    /// [`Preview::blockers`] instead, so the HUD can say what is missing.
+    /// This is the safe way to check targets on the user's PC (dry-run).
+    pub fn preview(&self, req: &ClickRequest<'_>, slot: Option<u8>) -> Result<Preview, Refusal> {
+        let now = Instant::now();
+        let p = self.prepare(req, slot, now)?;
+        let mut blockers = Vec::new();
+        if let Err(e) = self.badge(&p.key, req, now) {
+            blockers.push(e);
+        }
+        if let Err(e) = self.user_away(now) {
+            blockers.push(e);
+        }
+        if let Err(e) = self.rate.check(now) {
+            blockers.push(e);
+        }
+        Ok(Preview {
+            badge_key: p.key,
+            index: p.index,
+            total: p.frozen.len(),
+            point: p.point,
+            layout_point: p.layout_point,
+            blockers,
+        })
+    }
+
+    fn execute_inner(
+        &self,
+        req: &ClickRequest<'_>,
+        slot: Option<u8>,
+        sink: &dyn Sink,
+    ) -> Result<ClickReport, Refusal> {
+        let _flight = self.flight.acquire().ok_or(Refusal::InFlight)?;
+        let now = Instant::now();
+        let Prepared {
+            kind,
+            frozen,
+            index,
+            targets,
+            key,
+            point: (x, y),
+            ..
+        } = self.prepare(req, slot, now)?;
         self.badge(&key, req, now)?;
-        self.user_away(now)?;
+        let press = self.user_away(now)?;
         self.rate.check(now)?;
         // The start consent is single use and covers exactly this click.
         if !self.d.consent.consume(kind, &key, req.legal.version()) {
             return Err(Refusal::NoConsent);
+        }
+        // One consent-key press covers one click: spent before the first
+        // event, whatever happens next.
+        if press.is_some() {
+            self.st().spent_press = press;
         }
 
         sink.send(InputEvent::MoveTo { x, y })?;
@@ -491,9 +652,11 @@ impl Actuator {
             return Err(Refusal::CursorMoved);
         }
         // Re-check right before the button goes down (the window may have
-        // moved or lost focus during the move).
+        // moved or lost focus during the move, the user may have grabbed
+        // the mouse).
         match self
             .guards(req, slot)
+            .and_then(|()| self.mouse_still())
             .and_then(|()| self.live(req, &targets))
         {
             Ok(p) if p == (x, y) => {}

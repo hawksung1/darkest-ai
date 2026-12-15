@@ -151,6 +151,13 @@ function Heartbeat {
   # popup-dismiss reads the screen itself: a tighter bound (advisory 8).
   if ($script:popup -and $age -gt 2500) { Fail "advisor heartbeat is $age ms old (popup-dismiss needs <= 2500)" }
   if ($null -eq $j.profile -or [int]$j.profile -eq 0) { Fail "advisor is not watching a spare slot" }
+  # Single clicker (review B1 of PR #86): while the advisor's own Actuator is
+  # live (--act), no helper path may click, whatever slot_live/agree say.
+  $actWhy = Test-ActLive $j
+  if ($actWhy) { Fail $actWhy }
+  # One advisor (review F1 of PR #86): exactly one dd-advisor process, the one the heartbeat names.
+  $oneWhy = Test-SingleAdvisor @(Get-Process -Name "dd-advisor" -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) $j.pid
+  if ($oneWhy) { Fail $oneWhy }
   # Battles only: the dungeon screen has no signal tied to the watched save
   # strong enough to rule out another profile (review P15), so it is refused.
   if ($script:popup) {
