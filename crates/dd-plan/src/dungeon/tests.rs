@@ -1846,3 +1846,136 @@ fn only_three_walk_ranks_exist() {
     ));
     assert_eq!(MAX_WALK_RANK, 3);
 }
+
+// ---- walk marker and retreat triggers; neighbour and forward-search guards ----
+
+#[test]
+fn the_regular_marker_needs_the_retreat_triggers_decidable_and_clear() {
+    let dark = {
+        let mut w = world();
+        w.torch = Some(0);
+        w
+    };
+    let no_marker = |o: &DungeonOutput, what: &str| {
+        let w = walks(o);
+        assert!(!w.is_empty(), "{what}");
+        for e in w {
+            assert!(!has_marker(e), "{what}: {e:?}");
+            assert!(e.needs_confirm, "{what}");
+        }
+    };
+    // Dark with an unread torch stack: the abandon is skipped (undecidable)
+    // and the walk carries no marker.
+    let mut i = input();
+    i.inventory = Some(vec![unread_amount(0, "torch"), stack(1, "food", 8)]);
+    let o = run(&dark, &i).unwrap();
+    assert!(skipped_has(
+        &o,
+        "abandon",
+        Unresolved::MissingInput("inventory_stack")
+    ));
+    no_marker(&o, "unread torch stack");
+    // The whole pack unread while dark.
+    let mut i = input();
+    i.inventory = None;
+    let o = run(&dark, &i).unwrap();
+    no_marker(&o, "unread pack");
+    // Control: light left and a read pack keep the marker.
+    let o = run(&world(), &input()).unwrap();
+    assert!(walks(&o).iter().all(|e| has_marker(e)));
+    // Torch or food reading missing: the light/food trigger is undecidable.
+    for f in [
+        (|w: &mut WorldView| w.torch = None) as fn(&mut WorldView),
+        |w: &mut WorldView| w.food = None,
+    ] {
+        let mut w = world();
+        f(&mut w);
+        if let Ok(o) = run(&w, &input()) {
+            no_marker(&o, "unread torch/food");
+        }
+    }
+    // A hero below the HP threshold, or at the stress threshold: no marker.
+    for (hp, stress) in [(2, 10), (40, 100)] {
+        let mut i = input();
+        i.party = Some(vec![hero("1", hp, stress), hero("2", 40, 10)]);
+        let o = run(&world(), &i).unwrap();
+        assert!(find(&o, ActionKind::Abandon).is_some(), "{hp}/{stress}");
+        no_marker(&o, "hp/stress trigger");
+    }
+    // Food out (a trigger that needs no health read).
+    let mut w = world();
+    w.food = Some(0);
+    let o = run(&w, &input()).unwrap();
+    no_marker(&o, "no food");
+}
+
+#[test]
+fn an_unread_party_omits_the_rest_term_and_says_so() {
+    let mut i = input();
+    i.party = None;
+    let o = run(&world(), &i).unwrap();
+    assert!(skipped_has(
+        &o,
+        "walk:rest",
+        Unresolved::Pending("rest term omitted: health unread")
+    ));
+    assert!(walks(&o).iter().all(|e| !has_marker(e)));
+}
+
+/// rooA - coAF (here) - rooF (boss, seen) and rooF - rooT (seen); a second
+/// way to rooT: rooA - coAG - rooG - coGT - rooT.
+fn boss_neighbour_of_target() -> DungeonMap {
+    use AreaKind::{Hallway as H, Room as R};
+    DungeonMap {
+        areas: vec![
+            area(1, "rooA", R, 3, &[2, 4]),
+            area(2, "coAF", H, 3, &[1, 3]),
+            area(3, "rooF", R, 1, &[2, 7]),
+            area(4, "coAG", H, 3, &[1, 6]),
+            area(6, "rooG", R, 3, &[4, 8]),
+            area(8, "coGT", H, 3, &[6, 7]),
+            area(7, "rooT", R, 1, &[3, 8]),
+        ],
+        entrance: Some(1),
+        final_room: FinalRoom::Room(3),
+    }
+}
+
+#[test]
+fn the_boss_room_is_never_the_first_step_even_when_it_links_to_the_target() {
+    // Kills the mutant that drops the `Some(nid) == final_id` neighbour guard:
+    // rooF is a short way to rooT and would show up as a walk.
+    for quest in ["explore", "kill_monster"] {
+        let o = run(&world(), &at(2, quest, boss_neighbour_of_target())).unwrap();
+        let w = walks(&o);
+        assert!(!w.is_empty(), "{quest}");
+        for e in &w {
+            assert_ne!(e.target.as_deref(), Some("rooF"), "{quest}: {w:?}");
+        }
+        assert_eq!(w.len(), 1, "{quest}: {w:?}");
+        assert_eq!(w[0].target.as_deref(), Some("rooA"), "{quest}");
+    }
+}
+
+#[test]
+fn the_forward_search_is_blocked_at_the_boss_room() {
+    // Kills the mutant that lets the forward search run through the boss
+    // room: rooX is seen but reachable only through rooF, so it is no target.
+    use AreaKind::{Hallway as H, Room as R};
+    let m = DungeonMap {
+        areas: vec![
+            area(1, "rooA", R, 3, &[2]),
+            area(2, "coAF", H, 3, &[1, 3]),
+            area(3, "rooF", R, 1, &[2, 5]),
+            area(5, "coFX", H, 3, &[3, 7]),
+            area(7, "rooX", R, 1, &[5]),
+        ],
+        entrance: Some(1),
+        final_room: FinalRoom::Room(3),
+    };
+    let err = run(&world(), &at(1, "explore", m)).unwrap_err();
+    assert_eq!(
+        err,
+        Unresolved::Pending("no unexplored visible area to walk to")
+    );
+}
