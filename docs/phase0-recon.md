@@ -81,6 +81,21 @@ Rules for all: spare slot `profile_1` only, never `profile_0` or a slot the user
 - **E-ECO-5 Rewards and inventory screens**: capture frames and click anchors for loot pickup, rewards and inventory at 1280x720; feeds M-ACT-2 (`loot_take_all`, `loot.item`), M-ACT-4 and M-ACT-5.
 - **E-ECO-6 Hamlet value**: read building and upgrade prices and effects from install data first; observe live only where the data is silent.
 
+### 4c. Background-input experiment E-BG (rule 8; design `docs/design/background-input.md`; D-0xx proposed, NOT recorded; needs `security-reviewer` sign-off first)
+
+Question: does the game react to mouse input delivered as window messages while its window is NOT in front, and does it use the posted point or the real cursor? Agents never run this; the user (or the head with the user present) does, on a spare-slot session. Only our own CI-built `dd-advisor.exe` (hash checked as for D-064) is run.
+
+Setup: Windows, game windowed 1280x720, display scaling 100 %, spare slot `profile_1` loaded (never `profile_0`), no `dd-advisor advise` and no PC helper running (they also listen for F10). The log is `logs\bg-probe\bg-probe.jsonl` next to the exe (local only; numbers; nothing to commit).
+
+1. M-BG-0 (no input): `dd-advisor bg-probe --save-dir <...>\profile_1 --step hover --at 0.50,0.60 --note covered`; do NOT press F10 yet; the command prints what it will do; let it time out (nothing is sent without F10). Then run again for the real steps below. The first record of a run with a blocked precondition lists every blocker by name; send those if any.
+2. M-BG-1 hover, covered: game in front, press F10, put a browser/Notepad window over the game (not minimized), hands off the mouse. Record `verdict`, `region_*`, `outside_*`, `class`. Repeat with `--note monitor2` (game on a second monitor, another window in front) and `--note vdesktop` (game on another virtual desktop; `cloaked` should be true). Use a button that highlights on hover (a combat skill slot, `--at` its centre).
+3. M-BG-2 cursor source: repeat M-BG-1 twice with two different `--at` points while the REAL mouse cursor rests (untouched) over a different place that is on a different part of the game window in one run and outside the game in the other. If the highlight follows the posted point, the game uses the message point; if it follows the real cursor or nothing moves, record that (this decides whether a background backend is possible at all).
+4. M-BG-4 noise floor: compare `region_noise`/`outside_noise` of the covered, monitor2 and vdesktop records: nonzero means the game keeps animating and PrintWindow gives live frames there; exactly zero everywhere while the game visibly animates when uncovered means a stale capture (then capture must change before anything else).
+5. M-BG-3 click (only after a `likely_reacted` hover in the same game run, and with a tutorial popup on screen): `--step click --target popup_dismiss_close --note covered`, F10, cover the game, hands off. Record `verdict`, `ctx_before`/`ctx_after`, `others_quiet_after`. Afterwards move the real mouse over the other windows and click once in a text field to check that nothing was misrouted to the game (M-BG-5).
+6. Stop at any time: Ctrl+Shift+Backspace, Pause, or create `%USERPROFILE%\dd-watch\STOP`.
+
+Pass/fail meaning: hover `likely_reacted` at the posted point in the covered case = message input reaches the game (go on to the backend design, section 3 of the design doc); `no_visible_reaction` with a live noise floor = the game ignores posted messages (go to the VM option); `inconclusive` = the capture or the target was bad, fix that first. Results go to `docs/research/` (numbers only), not to the decision log.
+
 ## 5. Follow-up research tasks (no user PC needed)
 - R1 Check how DD1 state extraction/action interface works in the Orak repository.
 - R2 Check the `.darkest` format spec and monster brain documentation (external community docs).

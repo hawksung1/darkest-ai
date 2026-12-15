@@ -36,7 +36,7 @@ No loops and no auto-follow: a helper never plays the advisor's choice by itself
 CI forbids input-sending calls everywhere, with these narrow per-file exemptions:
 
 - `mouse_event` and `SetCursorPos` are allowed only in `tools/pc-helpers/act2.ps1`.
-- `PostMessage*` is allowed only in `tools/pc-helpers/act_msg.ps1` (D-063 experiment, mouse messages only).
+- `PostMessage*` is allowed only in `tools/pc-helpers/act_msg.ps1` (D-063 experiment, mouse messages only) and, once the investor decision proposed in `docs/design/background-input.md` is recorded, in the one Rust file `crates/dd-ui/src/win32/bgpost.rs` (the diagnostic `dd-advisor bg-probe`).
 - `SetWindowsHookEx*` is allowed only in `crates/dd-ui/src/win32/safety.rs`, the emergency-stop keyboard hook, which only listens.
 - `SetForegroundWindow` is allowed only in `tools/pc-helpers/focus.ps1`. The other focus or activation calls (`BringWindowToTop`, `SwitchToThisWindow`, `SetActiveWindow`, `AllowSetForegroundWindow`, `LockSetForegroundWindow`, `SetFocus`, `AttachThreadInput`, `OpenIcon`, `FlashWindow*`) are allowed nowhere. `ShowWindow` is allowed only in `focus.ps1` and, in `crates/dd-ui/src/win32.rs`, only as `ShowWindow(self.hwnd, ...)` on the overlay's own window.
 

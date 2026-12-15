@@ -10,7 +10,8 @@
 //!   sends mouse input to the window below), `WM_NCHITTEST` -> `HTTRANSPARENT`;
 //! - no input injection, hooks, hotkeys or cursor changes in this module
 //!   (the safety hook and stop hotkeys live in [`safety`], which sends no
-//!   input either);
+//!   input either; the diagnostic window-message poster lives in [`bgpost`]
+//!   and is reachable only through a hardware-confirmed permit);
 //! - not in the taskbar or Alt+Tab (`WS_EX_TOOLWINDOW`);
 //! - hidden while the followed game is not in the foreground, invisible,
 //!   cloaked or minimized (review M-6), and re-raised to topmost when the
@@ -23,6 +24,7 @@
 //! Unverified on real hardware (no Windows build in the sandbox): runs only
 //! in CI `windows-latest` (compile) and on the user's PC (behaviour).
 
+pub mod bgpost;
 pub mod safety;
 
 use std::ffi::c_void;
@@ -215,6 +217,16 @@ impl GameWindow {
         // SAFETY: read-only query.
         unsafe { GetWindowThreadProcessId(self.hwnd(), &mut pid) };
         process_image(pid)
+    }
+
+    /// The window class name (read-only; e.g. `SDL_app` for an SDL window).
+    /// `None` when it cannot be read.
+    pub fn class_name(self) -> Option<String> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+        let mut buf = [0u16; 256];
+        // SAFETY: the buffer is valid for 256 u16s; the call only reads.
+        let n = unsafe { GetClassNameW(self.hwnd(), buf.as_mut_ptr(), buf.len() as i32) };
+        (n > 0).then(|| String::from_utf16_lossy(&buf[..n as usize]))
     }
 
     /// The window's process identity: its id and creation time (unix ms),

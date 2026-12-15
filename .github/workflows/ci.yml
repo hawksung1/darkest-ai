@@ -110,9 +110,34 @@ jobs:
           if awk '/^\[/{s=$0} /test-support/{print s}' crates/dd-act/Cargo.toml | grep -v "^\[dev-dependencies\]"; then
             echo "::error::test-support in dd-act/Cargo.toml outside [dev-dependencies]"; bad=1
           fi
-          # D-063 experiment: posted mouse messages only in act_msg.ps1.
-          if git grep -nE "\bPostMessage[AW]?\b" "${ex[@]}" ':!tools/pc-helpers/act_msg.ps1'; then
-            echo "::error::PostMessage outside tools/pc-helpers/act_msg.ps1"; bad=1
+          # D-063 experiment: posted mouse messages only in act_msg.ps1, and
+          # (proposal docs/design/background-input.md, investor decision
+          # pending, security sign-off pending) in the one Rust file of the
+          # diagnostic `dd-advisor bg-probe`: crates/dd-ui/src/win32/bgpost.rs.
+          if git grep -nE "\bPostMessage[AW]?\b" "${ex[@]}" ':!tools/pc-helpers/act_msg.ps1' ':!crates/dd-ui/src/win32/bgpost.rs'; then
+            echo "::error::PostMessage outside tools/pc-helpers/act_msg.ps1 and crates/dd-ui/src/win32/bgpost.rs"; bad=1
+          fi
+          # bgpost.rs: exactly one call, with the caller's `msg` argument (the
+          # message numbers live in dd-ui bgmsg, where a unit test pins the three
+          # mouse values); no keyboard, character, activation or focus message.
+          if [ "$(git grep -cE "PostMessageW[[:space:]]*\(" -- crates/dd-ui/src/win32/bgpost.rs | cut -d: -f2)" != "1" ]; then
+            echo "::error::bgpost.rs must contain exactly one PostMessageW call"; bad=1
+          fi
+          if git grep -nE "PostMessageW[[:space:]]*\(" -- crates/dd-ui/src/win32/bgpost.rs | grep -vE "PostMessageW\(h,[[:space:]]*msg,[[:space:]]*wparam,[[:space:]]*lparam\)"; then
+            echo "::error::bgpost.rs posts something other than the caller's msg/wparam/lparam"; bad=1
+          fi
+          if git grep -niE "WM_[A-Z]+|\b0x0?10[0-9a-f]\b|\b0x0?11[0-2]\b|\b0x0?20[0-9a-f]\b|\b0x0?00?(06|07|08)\b" -- crates/dd-ui/src/win32/bgpost.rs; then
+            echo "::error::message constant in bgpost.rs (numbers belong to dd-ui bgmsg)"; bad=1
+          fi
+          # The poster and its permit core are named only by the diagnostic.
+          if git grep -nE "\bbgpost\b|\bWin32Poster\b" -- crates ':!crates/dd-ui/src/win32/bgpost.rs' ':!crates/dd-ui/src/win32.rs' ':!crates/dd-app/src/bgprobe_win.rs' ':!crates/dd-ui/src/bgmsg.rs' ':!crates/dd-ui/src/lib.rs'; then
+            echo "::error::bgpost / Win32Poster named outside the bg-probe runner"; bad=1
+          fi
+          if git grep -nE "\bbgmsg\b" -- crates ':!crates/dd-ui/src/bgmsg.rs' ':!crates/dd-ui/src/lib.rs' ':!crates/dd-ui/src/win32.rs' ':!crates/dd-ui/src/win32/bgpost.rs' ':!crates/dd-app/src/bgprobe.rs' ':!crates/dd-app/src/bgprobe_win.rs'; then
+            echo "::error::bgmsg named outside dd-ui and the bg-probe files"; bad=1
+          fi
+          if git grep -nE "\bbgprobe_win\b" -- crates ':!crates/dd-app/src/bgprobe_win.rs' ':!crates/dd-app/src/lib.rs' ':!crates/dd-app/src/main.rs'; then
+            echo "::error::bgprobe_win named outside lib.rs/main.rs"; bad=1
           fi
           # act_msg.ps1 posts only WM_MOUSEMOVE (0x200), WM_LBUTTONDOWN (0x201)
           # and WM_LBUTTONUP (0x202); no keyboard or character messages.

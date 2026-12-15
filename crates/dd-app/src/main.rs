@@ -24,6 +24,7 @@ use dd_sim::{Content, SimRules};
 use dd_ui::{AnchorSet, Catalog, FontSet, HudModel, LayoutOptions, Renderer, render_hud};
 
 const USAGE: &str = "usage: dd-advisor advise (--save-dir DIR | --once DIR) [options]
+       dd-advisor bg-probe --save-dir DIR --step hover|click ...   (diagnostic, Windows; see `bg-probe --help`)
 
   --save-dir DIR     spare save slot to watch (read-only; profile_0 is refused)
   --once DIR         advise the save files in DIR once and exit (e.g. a copy)
@@ -2360,11 +2361,50 @@ fn read_png(files: impl Iterator<Item = String>) -> ExitCode {
     code
 }
 
+/// `dd-advisor bg-probe` (diagnostic, default off, Windows only; design
+/// `docs/design/background-input.md`). Sends nothing unless the user presses
+/// F10 for each step; see `dd_app::bgprobe`.
+fn bg_probe(argv: impl Iterator<Item = String>) -> ExitCode {
+    let a = match dd_app::bgprobe::parse(argv, dd_app::bgprobe::default_out_dir()) {
+        Ok(a) => a,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("error: {e}");
+            }
+            eprintln!("{}", dd_app::bgprobe::USAGE);
+            return ExitCode::from(2);
+        }
+    };
+    bg_probe_run(&a)
+}
+
+#[cfg(any(windows, feature = "win32-typecheck"))]
+fn bg_probe_run(a: &dd_app::bgprobe::Args) -> ExitCode {
+    let game_dir = a.game_dir.clone().unwrap_or_else(default_game_dir);
+    if game_dir.as_os_str().is_empty() {
+        eprintln!("error: Darkest Dungeon was not found; pass --game-dir or set DD_GAME_DIR");
+        return ExitCode::FAILURE;
+    }
+    if let Err(e) = check_out_dir(&a.out_dir, Some(&a.save_dir), &game_dir) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
+    let root = detected_slot_root(&a.save_dir);
+    dd_app::bgprobe_win::run(a, &game_dir, root.as_deref())
+}
+
+#[cfg(not(any(windows, feature = "win32-typecheck")))]
+fn bg_probe_run(_a: &dd_app::bgprobe::Args) -> ExitCode {
+    eprintln!("error: bg-probe runs on Windows only");
+    ExitCode::from(2)
+}
+
 fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1);
     match argv.next().as_deref() {
         Some("advise") => {}
         Some("read-png") => return read_png(argv),
+        Some("bg-probe") => return bg_probe(argv),
         Some("--version") => {
             println!("dd-advisor {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
