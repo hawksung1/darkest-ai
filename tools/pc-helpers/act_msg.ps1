@@ -127,6 +127,10 @@ function Heartbeat {
   $age = (NowMs) - [int64]$j.unix_ms
   if ($age -gt 5000) { Fail "advisor heartbeat is $age ms old" }
   if ($null -eq $j.profile -or [int]$j.profile -eq 0) { Fail "advisor is not watching a spare slot" }
+  # Single clicker (review B1 of PR #86): while the advisor's own Actuator is
+  # live (--act), no helper path may click, whatever slot_live/agree say.
+  $actWhy = Test-ActLive $j
+  if ($actWhy) { Fail $actWhy }
   # Battles only: the dungeon screen has no signal tied to the watched save
   # strong enough to rule out another profile (review P15), so it is refused.
   if ($j.screen -ne "combat") { Fail "screen is '$($j.screen)': input only in a battle" }

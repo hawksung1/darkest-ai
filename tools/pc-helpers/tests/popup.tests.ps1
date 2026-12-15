@@ -23,6 +23,11 @@ function Hb($over) {
 }
 $none = @()
 Check "open gate" (Test-PopupDismissGate $none (Hb @{}) $now 0 $pid0 $pst0) ""
+# Security review B1 (PR #86): the advisor's live Actuator is the only clicker.
+$hAct = Hb @{}; $hAct | Add-Member -NotePropertyName act_live -NotePropertyValue $true
+Check "act_live true refuses even with an open gate" (Test-PopupDismissGate $none $hAct $now 0 $pid0 $pst0) "act_live"
+$hNo = Hb @{}; $hNo | Add-Member -NotePropertyName act_live -NotePropertyValue $false
+Check "act_live false changes nothing" (Test-PopupDismissGate $none $hNo $now 0 $pid0 $pst0) ""
 Check "continue button at its point" (Test-PopupDismissGate $none (Hb @{ popup_button = [pscustomobject]@{ name = "popup_dismiss_continue"; x = 640; y = 672; verified = $true } }) $now 0 $pid0 $pst0) ""
 Check "expired" (Test-PopupDismissGate $none (Hb @{}) ([int64]1798210800000) 0 $pid0 $pst0) "expired"
 Check "battle screen" (Test-PopupDismissGate $none (Hb @{ screen = "combat" }) $now 0 $pid0 $pst0) "not a popup"

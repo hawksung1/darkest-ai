@@ -1,4 +1,20 @@
 # D-064 helper, dot-sourced by act2.ps1 and act_msg.ps1 (no input here).
+
+# Single clicker (security review B1 of PR #86). While dd-advisor runs the
+# Actuator wiring live (`--act`), the advisor's own Actuator is the only
+# clicker: its heartbeat says "act_live":true (and publishes slot_live and
+# agree as false). Every helper path (ordinary D-061, first click, dismiss,
+# retry, walk) refuses on it, BEFORE any other path is considered. Returns
+# "" when the heartbeat does not say act_live, else the reason (fail
+# closed: a field that is present but is not the boolean false refuses; a
+# heartbeat WITHOUT the field comes from a build that has no Actuator
+# wiring at all and cannot act live).
+function Test-ActLive($hb) {
+  if ($null -eq $hb.PSObject.Properties["act_live"]) { return "" }
+  if ($hb.act_live -isnot [bool] -or $hb.act_live) { return "the advisor's Actuator is live (act_live): it is the only clicker, the PC helpers stand down" }
+  return ""
+}
+
 # Is the first click of the advisor run's first battle already used?
 #   $lines:       the whole actions log ("<unix ms> <KIND> ...")
 #   $battleMs:    that battle's start (heartbeat battle_seen_ms)
